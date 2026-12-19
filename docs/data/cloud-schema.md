@@ -16,11 +16,11 @@ Table users {
   username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form. M8: nullable, like email']
   password_hash varchar [not null, note: 'Argon2id PHC string. M8: nullable, like email']
   display_name varchar
-  profile_picture_blob_id uuid [null, note: 'created in M5 without its foreign key; M7 adds it with blobs']
+  profile_picture_blob_id uuid [null, note: 'created in M5 without its foreign key; the M7 migration (0003) adds it, NO ACTION, with a partial index. S1 writes nothing to it']
   profile_picture_updated_at timestamptz [null]
   default_visibility varchar [not null, default: 'public', note: 'public | private']
   private_mode_until timestamptz [null, note: 'private session; NULL = off, infinity = until turned off']
-  storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0. The M7 migration sets every NULL to 10 GiB; from M7 only an admin sets NULL']
+  storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0. The M7 migration sets every NULL to 10 GiB; from M7 only an admin sets NULL. 0 to 2^53 - 1 through the API']
   must_change_password boolean [not null, default: false, note: 'set when an admin resets the password']
   is_active boolean [not null, default: true]
   deletion_requested_at timestamptz [null, note: 'M8: a pending deletion; the purge runs GTT_TRASH_RETENTION_DAYS later']
@@ -232,10 +232,10 @@ Table device_game_mappings {
 Table blobs {
   id uuid [primary key]
   user_id uuid [not null]
-  sha256 char(64) [not null]
-  size bigint [not null]
+  sha256 char(64) [not null, note: 'lower-case hex (CHECK)']
+  size bigint [not null, note: 'at least 0 (CHECK)']
   storage_key uuid [unique, not null, note: 'server-generated; file name on disk']
-  unreferenced_since timestamptz [null, note: 'set on create and when the last reference goes; GC waits 24 h']
+  unreferenced_since timestamptz [null, note: 'set when the blob is stored, when the last reference goes, and when a client is told it exists; NULL while something references it. GC waits 24 h']
   created_at timestamptz [not null]
 
   indexes {
@@ -248,12 +248,12 @@ Table save_snapshots {
   id uuid [primary key]
   user_id uuid [not null]
   user_game_id uuid [not null]
-  device_id uuid [null, note: 'NULL if created from the web UI']
-  client_snapshot_id uuid [null]
-  trigger varchar [not null, note: 'auto | manual | pre_restore | cloud_restore']
-  file_count int [not null]
-  total_size bigint [not null]
-  client_created_at timestamptz [not null]
+  device_id uuid [null, note: 'NULL: made on the server, not by a desktop. S1 makes no such snapshot']
+  client_snapshot_id uuid [null, note: 'the desktop\'s idempotency key; CHECK: set whenever device_id is set']
+  trigger varchar [not null, note: 'auto | manual | pre_restore | cloud_restore (CHECK)']
+  file_count int [not null, note: 'at least 0 (CHECK). Each entry counts 256 bytes against the quota (ADR 0066)']
+  total_size bigint [not null, note: 'at least 0 (CHECK)']
+  client_created_at timestamptz [not null, note: 'the desktop\'s time; retention decides on it. CHECK: 2000-01-01 or later']
   deleted_at timestamptz [null, note: 'trash']
   kept boolean [not null, default: false, note: 'set by undelete; retention never expires a kept snapshot']
   created_at timestamptz [not null]
@@ -267,8 +267,8 @@ Table save_snapshots {
 }
 
 Table save_snapshot_entries {
-  snapshot_id uuid [not null]
-  path varchar [not null]
+  snapshot_id uuid [not null, note: 'ON DELETE CASCADE']
+  path varchar [not null, note: '1 to 1 024 bytes (CHECK, octet_length); the path rules of protocol are checked by the server']
   blob_id uuid [not null]
   mtime timestamptz [not null]
 
@@ -281,18 +281,19 @@ Table save_snapshot_entries {
 Table upload_sessions {
   id uuid [primary key]
   user_id uuid [not null]
-  device_id uuid [null, note: 'NULL for web uploads (avatar)']
-  expected_size bigint [not null]
-  expected_sha256 char(64) [not null]
-  received_size bigint [not null, default: 0]
+  device_id uuid [null, note: 'NULL for web uploads (the profile picture, S2)']
+  expected_size bigint [not null, note: 'at least 0 (CHECK)']
+  expected_sha256 char(64) [not null, note: 'lower-case hex (CHECK)']
+  received_size bigint [not null, default: 0, note: 'CHECK: 0 to expected_size']
   hash_state bytea [not null, note: 'serialized SHA-256 state after received_size bytes; any replica can take the next chunk']
-  status varchar [not null, note: 'open | completed | failed | expired']
-  blob_id uuid [null, note: 'set on completion']
-  expires_at timestamptz [not null]
+  status varchar [not null, note: 'open | completed | failed | expired (CHECK)']
+  blob_id uuid [null, note: 'set on completion; CHECK: set when status is completed']
+  expires_at timestamptz [not null, note: '24 h after creation, whatever the progress']
   created_at timestamptz [not null]
 
   indexes {
     (user_id, status)
+    (user_id, expected_sha256) [note: 'partial: WHERE status = \'open\'; a repeated create finds the open upload']
     device_id
     blob_id
     expires_at [note: 'partial: WHERE status = \'open\'']
@@ -371,13 +372,13 @@ Table admin_save_unlocks {
   id uuid [primary key]
   admin_user_id uuid [not null]
   user_game_id uuid [not null]
-  expires_at timestamptz [not null, note: '15 minutes']
+  expires_at timestamptz [not null, note: '15 minutes after the unlock']
   created_at timestamptz [not null]
 
   indexes {
     (admin_user_id, user_game_id)
     user_game_id
-    expires_at [note: 'for the job that deletes expired unlocks']
+    expires_at [note: 'for the job that deletes unlocks that expired a day ago']
   }
 }
 
@@ -460,9 +461,10 @@ Ref: admin_save_unlocks.user_game_id > user_games.id
 
 Postgres does not index foreign keys on its own. Every foreign key that a delete, a join or a cleanup job uses has an
 index above. Without one, deleting a user or a device scans the whole child table. The M7 tables follow the same rule:
-the indexes on `upload_sessions.device_id`, `upload_sessions.blob_id`, `save_snapshots.user_id`,
-`admin_save_unlocks.user_game_id` and `admin_save_unlocks.expires_at` serve the deletes and jobs that use those
-columns ([ADR 0062]).
+every foreign key column has an index or is the first column of one. The indexes on `upload_sessions.device_id`,
+`upload_sessions.blob_id`, `save_snapshots.user_id`, `save_snapshot_entries.blob_id`,
+`admin_save_unlocks.user_game_id` and `admin_save_unlocks.expires_at`, and the partial index on
+`users.profile_picture_blob_id`, serve the deletes and jobs that use those columns ([ADR 0062]).
 
 The M6 migration also repeats the server's input rules as `CHECK` constraints, where a bad row would be a bug:
 
@@ -480,12 +482,20 @@ The M6 migration also repeats the server's input rules as `CHECK` constraints, w
 - No `ON DELETE` rule except `oauth_refresh_grace.session_id` (`CASCADE`): M6 deletes no user, device, game or user
   game, so everything else is `NO ACTION`.
 
-The M7 migration adds `CHECK` constraints that repeat the rules of [ADR 0061] and [ADR 0062]: the `upload_sessions`
-status values, a lower-case hex `blobs.sha256` and `expected_sha256`, `0 <= received_size <= expected_size`, the `save_snapshots` trigger
-values, a path of 1 to 1 024 bytes in `save_snapshot_entries`, and sizes not below 0. It also adds the one `ON DELETE`
-rule for saves: `save_snapshot_entries.snapshot_id` is `CASCADE`, so purging a snapshot deletes its entries. The
-foreign key from `save_snapshot_entries.blob_id` to `blobs` stays `NO ACTION`, as the last guard against deleting a
-referenced blob.
+The M7 migration (`0003_save_storage.sql`) adds `CHECK` constraints that repeat the rules of [ADR 0061] and [ADR 0062]
+as follows:
+
+- `blobs`: `sha256` is 64 lower-case hex digits, `size >= 0`.
+- `save_snapshots`: the `trigger` values, `file_count >= 0`, `total_size >= 0`, `client_created_at` from
+  2000-01-01, and a snapshot with a `device_id` has a `client_snapshot_id`.
+- `save_snapshot_entries`: `octet_length(path)` from 1 to 1 024.
+- `upload_sessions`: the `status` values, `expected_size >= 0`, `expected_sha256` as lower-case hex,
+  `0 <= received_size <= expected_size`, and a `completed` upload has a `blob_id`.
+
+It also adds the one `ON DELETE` rule for saves: `save_snapshot_entries.snapshot_id` is `CASCADE`, so purging a
+snapshot deletes its entries in one statement. Every other new foreign key, among them `save_snapshot_entries.blob_id`
+to `blobs` and `users.profile_picture_blob_id` to `blobs`, is `NO ACTION`: a blob that an entry, an upload or a
+profile picture references cannot be deleted, so the foreign keys are the last guard behind blob GC.
 
 ## Migrations and tests
 
@@ -494,15 +504,16 @@ session-level advisory lock, so several replicas can start at once ([ADR 0036]).
 in `crates/cloud-server/migrations/` with its own tables. The M5 tables already have every column shown above, so a
 later migration adds tables, foreign keys and checks, not columns to them. The one exception is the deletion columns of
 `users` in M8 ([ADR 0056]). The M7 migration also changes data: it sets the `NULL` quotas of existing users to 10 GiB.
+It adds one foreign key to a table that already exists, `users.profile_picture_blob_id`, and seeds nothing.
 
 | Migration    | Tables                                                                                                 |
 |--------------|--------------------------------------------------------------------------------------------------------|
 | M5 (`0001`)  | `users`, `roles`, `permissions`, `user_roles`, `role_permissions`, `invites`, `auth_sessions`, `server_settings`, `audit_log` |
 | M6 (`0002`)  | `devices`, `oauth_authorization_codes`, `oauth_refresh_grace`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`, `sgdb_cache` (moved from M8, [ADR 0046]); the foreign key `auth_sessions.device_id` (`NO ACTION`) and a `CHECK` that a `device` session has a `device_id` ([ADR 0043]) |
-| M7 (`0003`, planned) | `blobs`, `save_snapshots` (with `kept`), `save_snapshot_entries`, `upload_sessions` (with `hash_state`), `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id`; the `CHECK` constraints and indexes of [ADR 0061] and [ADR 0062]; and an `UPDATE` that sets every `users.storage_quota_bytes` that is `NULL` to 10 GiB ([ADR 0061]) |
+| M7 (`0003`, built in S1) | `blobs`, `save_snapshots` (with `kept`), `save_snapshot_entries`, `upload_sessions` (with `hash_state`), `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id`; the `CHECK` constraints and indexes of [ADR 0061] and [ADR 0062]; and an `UPDATE` that sets every `users.storage_quota_bytes` that is `NULL` to 10 GiB ([ADR 0061]) |
 | M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) |
 
-The tables of M7 and M8 follow the plan of S1 and S2 in the server's `ROADMAP.md`
+The tables of M7 are built (S1). The tables of M8 follow the plan of S2 in the server's `ROADMAP.md`
 ([where the unfinished milestones went](../roadmap.md#where-the-unfinished-milestones-went)); a milestone may move one
 when it is built.
 
@@ -568,6 +579,11 @@ because the server runs only on Linux.
 | `upload_sessions.hash_state`                       | added    | The running SHA-256 state lives in the row, not in one process's memory, so any replica takes the next chunk, a restart loses nothing and completion never re-reads the file ([ADR 0061]) |
 | `save_snapshots.kept`                              | added    | An undeleted snapshot must not be expired by the next retention run ([ADR 0062])                       |
 | `users.storage_quota_bytes` of existing users      | changed  | The M7 migration sets `NULL` (unlimited) to 10 GiB: before S1 no `NULL` was a choice, and an uncapped account could fill the volume ([ADR 0061]) |
+| `blobs.unreferenced_since` refreshed                | changed  | Also set when a client is told that the blob exists (`exists` answer, `blobs:check`), so GC cannot delete it under the client ([ADR 0062]) |
+| `save_snapshots.file_count` counts for the quota   | changed  | No new column: used storage is the blob sizes plus 256 bytes per entry of every live and trashed snapshot, so the database growth is bounded too ([ADR 0066]) |
+| `save_snapshots` `CHECK` device has an idempotency key | added | A desktop snapshot without `client_snapshot_id` could be stored twice by a retried commit ([ADR 0062]) |
+| `upload_sessions` `CHECK` a completed upload has a blob, and a partial index `(user_id, expected_sha256)` | added | A repeated create finds the open upload of the same hash again, and a completed row always names its blob ([ADR 0061]) |
+| `users.profile_picture_blob_id` foreign key and partial index | added | The foreign key that M5 left out; GC checks "not a profile picture" with the index ([ADR 0036]) |
 | `game_sessions.local_session_id`, `source`; `ended_at` not null | changed | Idempotent sync. Only finished sessions are stored here.                                 |
 | `live_sessions`                                    | new      | Presence data for running sessions, kept apart from history                                            |
 | `sgdb_cache`                                       | new      | SGDB proxy cache                                                                                       |
@@ -624,3 +640,4 @@ a session ID could log its user out.
 [ADR 0056]: ../decisions/0056-disabled-and-deleted-users.md
 [ADR 0061]: ../decisions/0061-uploads-the-blob-store-and-quotas.md
 [ADR 0062]: ../decisions/0062-snapshots-retention-trash-and-blob-gc.md
+[ADR 0066]: ../decisions/0066-s1-security-review-decisions.md

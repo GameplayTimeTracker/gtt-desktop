@@ -33,7 +33,7 @@ The server keeps its state in two places. Back up both ([Backups](#backups)).
 | Where                       | What                                                                           |
 |-----------------------------|--------------------------------------------------------------------------------|
 | Postgres (volume `gtt-db`)  | Everything the server knows: users, sessions, settings, the audit log.         |
-| `/data` (volume `gtt-data`) | Save files, coming with S1 (milestone M7). The current release writes nothing there. From S1 the server writes to it and needs a named volume. |
+| `/data` (volume `gtt-data`) | Save files (blobs) and the temp files of uploads in progress. The server needs this volume: without it, the saves are lost with the container. Use a named volume. |
 
 Caddy keeps its certificates in the volume `caddy-data`. Keep it. Without it, Caddy asks for new certificates at every
 start, and the certificate authority limits how often it does that.
@@ -390,41 +390,73 @@ second. On a small host, set it low: the peak memory for hashing is about `GTT_H
 
 Replicas can start at the same time. They take a lock in Postgres, so one of them runs the migrations and the others wait.
 
-**Coming with S1: all replicas share one data volume.** An upload can send its chunks to different replicas, and a
+**All replicas share one data volume.** An upload can send its chunks to different replicas, and a
 blob that one replica stored is downloaded through another. So every replica must mount the same `/data` volume. Use a
 local volume on one host. The volume needs an atomic `rename` and writes that are coherent between the replicas, so
 NFS and similar network filesystems are not supported ([ADR 0061](../decisions/0061-uploads-the-blob-store-and-quotas.md)).
 At start the server creates `blobs/` and `tmp/uploads/` in it, and checks with a test file that it can rename inside
 the volume. If that fails, it stops with an error: check the mount first.
 
+The limits on uploads, commits and downloads also apply per replica: a user can run 2 archive downloads and 8 blob
+downloads at once on each replica, and a replica takes 32 upload chunks and 8 snapshot commits at once. A request that
+finds no slot gets `503 uploads.busy` or `503 snapshots.busy` (`Retry-After: 1`) or `429 rate_limited` (downloads), and
+the client tries again. The background jobs of save storage run on one replica at a time.
+
 ## Storage, free space and quotas
 
-Coming with S1 (milestone M7). The current release stores no saves.
+Save backups are stored in the data volume, in the folder named by `GTT_DATA_DIR` (`/data` in the image).
 
-- **Free space.** The server refuses new uploads with `503 storage.disk_full` when the data volume has less than
-  `GTT_MIN_FREE_BYTES` free (default 2 GiB). Clients wait and try again. Watch the free space, which the admin storage
-  page shows. Add space before the volume is full.
-- **Quotas.** Every user has a storage quota. A new user gets `GTT_DEFAULT_QUOTA_BYTES` (default 10 GiB). One file can
-  be at most `GTT_MAX_BLOB_BYTES` (default 4 GiB). Only an admin can set a quota to unlimited. A user over the quota
-  cannot upload more, and nothing is deleted. Lowering a quota deletes nothing either.
-- **Existing users.** Before S1 no one could set a quota, so every existing user has none. The upgrade to S1 sets
-  every missing quota to 10 GiB. If you want another value, change it for each user on the admin pages (the admin user
-  page has a quota field with an **Unlimited** choice; the storage page lists every user with usage and quota).
+- **The data volume.** The folder must exist, and the server must be able to write to it: the image runs as user 65532.
+  A named volume takes that owner by itself. A bind mount must be owned by uid 65532 (`chown 65532:65532 <folder>`). At
+  start the server creates `blobs/` and `tmp/uploads/` in it with mode `0700` (also when they exist), and writes and
+  renames a test file. The folders hold the files of every user: keep the host folder private. Several replicas mount
+  the same volume ([Rate limits and replicas](#rate-limits-and-replicas)).
+- **Free space.** The server refuses a new upload with `503 storage.disk_full` when the free space of the volume, less
+  the bytes that every open upload still has to send and less this upload, would be below `GTT_MIN_FREE_BYTES`
+  (default 2 GiB). The answer tells the client to try again in 10 minutes. The admin storage page shows the free space of the volume.
+  Add space before the volume is full. Postgres usually shares the disk with the volume in the example setup, and
+  snapshot rows grow with the saves.
+- **Quotas.** Every user has a storage quota. A new user gets `GTT_DEFAULT_QUOTA_BYTES` (default 10 GiB), however the
+  account is created. One file can be at most `GTT_MAX_BLOB_BYTES` (default 4 GiB). Only an admin can set a quota to
+  unlimited. The storage a user **uses** is the size of their files plus 256 bytes for each file entry of each snapshot,
+  live or in the trash: a game with 100 000 small files and 30 snapshots uses about 730 MiB of quota for the entries
+  alone. Uploads in progress are **reserved** and count too. A user over the quota cannot upload or commit more, and
+  nothing is deleted. Lowering a quota deletes nothing either.
+- **Setting a quota.** On the admin pages, **Users** shows each user's usage and a quota field in GiB (decimals are
+  fine) with an **Unlimited** box, and **Storage** lists every user, largest first, with the usage, the reserved bytes,
+  the quota ("Unlimited" or a size) and the snapshot counts. Viewing needs the permission `storage.view`, changing a
+  quota `users.manage`; both belong to the `admin` role. A change is written to the audit log (`user.quota`).
+- **Existing users.** Before S1 no one could set a quota, so every existing user had none. The upgrade to S1 sets
+  every missing quota to 10 GiB, whatever `GTT_DEFAULT_QUOTA_BYTES` says: a migration cannot read the setting. If you
+  want another value, change it for each user on the admin pages. A quota that someone set before stays.
 - **The trash.** A deleted snapshot, and one that retention expires, stays in the trash for `GTT_TRASH_RETENTION_DAYS`
-  (default 30) and still counts against the quota. A user can empty it at once with **Delete permanently**. Blob files
-  that no snapshot uses are removed after 24 hours.
+  (default 30, 1 to 3 650) and still counts against the quota. A user can bring it back (**Restore**, which also
+  protects it from retention) or empty it at once with **Delete permanently**, on the Trash page. A job purges the
+  expired ones every hour. Blob files that no snapshot uses are removed 24 hours after they lost their last reference,
+  so freeing space takes up to the trash days plus a day, unless the user deletes permanently.
+- **Retention.** Each game has two cloud retention policies (for automatic and for manual snapshots): "keep the newest
+  N snapshots and/or the snapshots newer than X days". A desktop can set them when it maps the game; after that the user
+  edits them on the game's saves page, where **Save** says how many snapshots would move to the trash. A game that was
+  mapped before S1 keeps the defaults: automatic snapshots newer than 30 days, manual ones forever. The server applies
+  the policies after every new snapshot, after a change, and once a day. Retention only moves snapshots to the trash;
+  the newest snapshot of a game never expires.
 - **Admin access to saves.** An admin with `files.read_any` can open one user's saves only after typing
   `<username>/<game display name>`. The unlock lasts 15 minutes, and the unlock and every download are written to the
-  audit log.
+  audit log (`save.unlock` and `save.download`; the audit log has no page in the web UI yet, so read the table
+  `audit_log` in Postgres). The admin can read and download, not delete.
+- **Background jobs.** Every replica starts them, and one replica runs each at a time. Every 10 minutes: expire uploads
+  that are older than 24 hours, and delete unlocks that expired a day ago. Every hour: purge the expired trash, then
+  delete unused blobs. Every day: run retention for every game, and sweep files that the database does not know (blob
+  files with no row, and temp files with no open upload, older than 24 hours). A crash or a lost connection can leave
+  such a file. The sweep removes it, so you never delete files in `/data` by hand.
 
 ## Backups
 
 Back up **two things together**: the Postgres database and the `/data` volume.
 
-Why together? From S1 (milestone M7), the save files live in `/data`, and the rows in the database point at them.
-A database from one moment and a volume from another can disagree. A row can name a file that the volume does not
-have, and then that save cannot be restored. The volume is still empty in M6: the devices, games and synced sessions
-are rows in Postgres. Back up the volume anyway, so that your routine is right when it starts to matter.
+Why together? The save files live in `/data`, and the rows in the database point at them. A database from one moment
+and a volume from another can disagree. A row can name a file that the volume does not have, and then that save cannot
+be restored. The devices, games and synced sessions are rows in Postgres.
 
 Run the `docker compose` commands in `<checkout>/docker`. The volume name is the project name of the example
 (`gtt-cloud`), then `_gtt-data`. Run `docker volume ls` to see yours. `<backup-dir>` must be an absolute path.
@@ -462,11 +494,12 @@ mkdir -m 700 <backup-dir>
    docker compose start gtt
    ```
 
-**From S1 you do not need to stop `gtt`.** Blob files never change after they are written, and the server deletes an
+**You do not need to stop `gtt`.** Blob files never change after they are written, and the server deletes an
 unused blob only 24 hours after it lost its last reference. So: dump the database first (step 2), then copy `/data`
-(step 3) within 24 hours after the dump. That copy holds every blob that a snapshot in the dump references. Do it in this order. A
-copy made before the dump can miss a blob that the dump references. You can leave out `tmp/`: it holds only uploads in
-progress, which clients resume or restart. Stopping `gtt` as above stays correct and is the simplest way.
+(step 3) within 24 hours after the dump. That copy holds every blob that a snapshot in the dump references. Do it in
+this order. A copy made before the dump can miss a blob that the dump references. You can leave out `tmp/`: it holds
+only uploads in progress, which clients resume or restart. Stopping `gtt` as above stays correct and is the simplest
+way.
 
 Run these steps from cron or a systemd timer, and keep several generations. Copy `<backup-dir>` to another machine.
 Keep a copy of `compose.yml`, `Caddyfile` and `secrets/` too.
@@ -535,6 +568,11 @@ Keep a copy of `compose.yml`, `Caddyfile` and `secrets/` too.
 The server runs its migrations at start, under a lock in Postgres. There are no down migrations.
 To go back to an older version, restore the backup from step 1, and start the older image.
 
+The upgrade to S1 (the migration `0003`) adds the tables of save storage and gives every user without a quota 10 GiB
+([Storage, free space and quotas](#storage-free-space-and-quotas)). The server now needs `GTT_DATA_DIR` to be set and
+the folder to be writable. The image sets `/data`, and the example compose file mounts the volume `gtt-data` there, so
+an install from the example needs no change. If you run without that volume, add it first.
+
 Keep the Postgres image in the 17 series. A newer major version cannot open the data of the older one.
 To move to a new major version, dump the database and restore it into a new one.
 
@@ -575,12 +613,12 @@ and never contains a secret.
 | `GTT_BOOTSTRAP_ADMIN_EMAIL`    | unset                      | no      | Email of the first admin. Needs the password too.                    |
 | `GTT_BOOTSTRAP_ADMIN_USERNAME` | `admin`                    | no      | Username of the first admin. Needs the email and the password.       |
 | `GTT_BOOTSTRAP_ADMIN_PASSWORD` | unset                      | yes     | Password of the first admin, 12 characters or more. Needs the email. |
-| `GTT_DATA_DIR`                 | `/data` (set by the image) | no      | The data volume. The current release does not read it. From S1 it is required, the server writes to it, and every replica must mount the same volume. |
+| `GTT_DATA_DIR`                 | `/data` (set by the image) | no      | The data volume: an absolute path to a folder that exists. Required to serve; the server writes blobs and temp files to it, and every replica must mount the same volume. |
 | `GTT_SGDB_API_KEY`             | unset                      | yes     | A SteamGridDB API key (1 to 128 ASCII letters and digits). Turns on the SGDB search for all users, so they can identify games without a key of their own. Each user may make 30 requests a minute, and the server makes at most 2 requests a second to SGDB with your key. Without it, the search answers `404 sgdb.disabled` and desktops use their own key. From M6. |
-| `GTT_DEFAULT_QUOTA_BYTES`      | 10 GiB                     | no      | Coming with S1. The storage quota of a new user, in bytes. |
-| `GTT_MAX_BLOB_BYTES`           | 4 GiB                      | no      | Coming with S1. The largest single file that a client may upload, in bytes. |
-| `GTT_MIN_FREE_BYTES`           | 2 GiB                      | no      | Coming with S1. The server refuses new uploads when the data volume has less free space. |
-| `GTT_TRASH_RETENTION_DAYS`     | `30`                       | no      | Coming with S1. Days a snapshot stays in the trash before it is deleted for good. |
+| `GTT_DEFAULT_QUOTA_BYTES`      | 10 GiB (`10737418240`)     | no      | The storage quota of a new user, in bytes: 0 to 2^53 - 1. `0` means no storage, not unlimited. Existing quotas do not change. |
+| `GTT_MAX_BLOB_BYTES`           | 4 GiB (`4294967296`)       | no      | The largest single file that a client may upload, in bytes: 1 MiB to 2^53 - 1. |
+| `GTT_MIN_FREE_BYTES`           | 2 GiB (`2147483648`)       | no      | The server refuses a new upload when the data volume would be left with less free space, in bytes: 0 to 2^53 - 1. |
+| `GTT_TRASH_RETENTION_DAYS`     | `30`                       | no      | Days a snapshot stays in the trash before it is deleted for good: 1 to 3 650. |
 | `RUST_LOG`                     | `info`                     | no      | Log filter. The server logs JSON lines to stdout.                    |
 
 Rules for all variables:
@@ -590,7 +628,7 @@ Rules for all variables:
 - The server removes one trailing newline (`\n` or `\r\n`) from the content of a `_FILE` file.
 - Use the `_FILE` form. Plain environment variables show up in `docker inspect` and in process lists.
 
-The settings marked "Coming with S1" are not read by the current release. Later milestones add more settings.
+Byte sizes are whole numbers of bytes, not `10GiB`. Later milestones add more settings.
 
 ## Troubleshooting
 
@@ -632,6 +670,34 @@ Find the address with `docker network inspect gtt-cloud_edge`.
 **The web UI shows the "unencrypted" banner, but you use `https`.**
 The server does not trust the proxy, or the proxy does not send `X-Forwarded-Proto`. Check `GTT_TRUSTED_PROXIES`
 and the settings of the proxy above.
+
+**`gtt` stops at the start with `GTT_DATA_DIR: cannot …`.**
+The line names the step and the path. `cannot open /data: No such file or directory`: the folder does not exist, so
+mount a volume there. `Permission denied` on `create` or `write`: the folder is not writable by user 65532 (a bind
+mount needs `chown 65532:65532`). `cannot rename a file into …/blobs`: `blobs/` and `tmp/uploads/` are on different
+filesystems, so mount one volume on `/data`, not two on the subfolders. `GTT_DATA_DIR: is required to serve` or `is not
+an absolute path`: set it to an absolute path such as `/data`.
+
+**Clients get `503 storage.disk_full`.**
+The data volume has less free space than `GTT_MIN_FREE_BYTES` after the bytes that open uploads still have to send.
+Look at the free space on the admin **Storage** page. Free space on the volume, or add disk, or, if you are sure that
+the volume has room, lower `GTT_MIN_FREE_BYTES`. Deleting files in `/data` by hand corrupts saves. Users can free space
+at once with **Delete permanently** in the trash, and unused blobs go 24 hours after that.
+
+**A user gets `403 storage.quota_exceeded`.**
+The user is over their quota. Their usage counts their files, uploads in progress and 256 bytes for each file entry of
+each snapshot, live or in the trash. On the admin **Users** page, raise the quota or choose **Unlimited**. The user can
+also delete snapshots and empty the trash, or tighten the retention of a game on its saves page.
+
+**Clients get `503 snapshots.busy` or `503 uploads.busy`, or `429 rate_limited` on a download.**
+The replica takes only so many snapshot commits (8), upload chunks (32) and downloads per user at once, to bound its
+memory ([Rate limits and replicas](#rate-limits-and-replicas)). The client waits and tries again. If it is permanent,
+run more replicas on the same volume, or check for a client that opens too many downloads.
+
+**A download breaks off, or is cut after 30 s.**
+The server ends a download when the client takes nothing for 30 s. A download of any size is fine while the client
+keeps reading. If a blob file is missing from the volume (for example after a database restore without its `/data`),
+the download fails at once and the log says which blob.
 
 **The setup link does not work.**
 It works once, and for 1 hour. While no user exists, run `docker compose restart gtt` to get a new one.

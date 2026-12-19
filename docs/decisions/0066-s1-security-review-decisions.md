@@ -92,6 +92,28 @@ upload.
   live unlock, to a snapshot ID (a random UUIDv7) the attacker knows. Reason: the download must be a plain link for the
   browser to stream it ([ADR 0065]); the forged row would only record a download that the admin's browser really made.
 
+### Details settled during the implementation
+
+(lead) These refine [ADR 0060] to [ADR 0065] where the code had to choose. Reason: each is the stricter or the more
+predictable choice, and none changes a decision.
+
+- `uploads.not_open` also names `completed`, for a `PATCH` of a finished upload. A size-0 create with a hash other than
+  the empty file's is `422 uploads.hash_mismatch`, so no hash can be stored as an empty blob. Completion skips the
+  quota check when the user already has the blob, because it adds nothing. A temp file of the wrong length at
+  completion fails the upload with `422 uploads.hash_mismatch`. Finished upload rows are deleted 7 days after creation;
+  admin unlocks a day after they expire.
+- On the admin routes, an unknown or deleted game or snapshot is `404`; one that exists in a game the admin has not
+  unlocked is `403 admin.unlock_required`. It reveals only that the ID exists, to someone who can list the games
+  anyway. The admin games list also gives `total_bytes` (the distinct blobs of the game, trash included),
+  `latest_snapshot_at` and the caller's `unlock_expires_at`.
+- Used storage in every view is blob bytes plus 256 bytes per entry (above), not blob bytes alone as [ADR 0064] says.
+- The path rules also refuse `CONIN$`, `CONOUT$`, the superscript digits on `COM` and `LPT`, and a lone `.` segment:
+  Windows reads them as devices or as the folder itself. A `path_conflict` is also a file that is a folder of another
+  path. Conflict keys are folded NFD, lower-cased, then NFC.
+- A blob file that is missing or has the wrong length, shorter or longer, fails a blob download with `500` before the
+  head, and breaks an archive stream. A blob that only trashed snapshots reference still downloads for its owner;
+  ownership is the rule. The manifest and archive of a trashed snapshot are `404` on the user routes.
+
 ## Consequences
 
 - One commit costs memory in proportion to its body, and a replica holds at most 8 parsed manifests.
@@ -101,6 +123,8 @@ upload.
 - A crafted archive cannot escape its folder through best-fit mapping, and honest names with fullwidth characters
   still sync.
 
+[ADR 0060]: 0060-save-storage-routes-limits-timeouts-and-error-codes.md
 [ADR 0061]: 0061-uploads-the-blob-store-and-quotas.md
 [ADR 0062]: 0062-snapshots-retention-trash-and-blob-gc.md
+[ADR 0064]: 0064-admin-storage-quotas-and-save-access.md
 [ADR 0065]: 0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md

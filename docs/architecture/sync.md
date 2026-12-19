@@ -237,19 +237,45 @@ flowchart TD
 
 ## Snapshots
 
+The server side of this section is built (S1, [ADR 0059] to [ADR 0066]; routes in
+[cloud.md § API routes (M7)](cloud.md#api-routes-m7)). The desktop side, the worker below, is **D1 and not built yet**:
+it describes what the desktop will do against these routes.
+
 1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the game's
    backup config has `cloud_sync = true`.
-2. The worker sends `POST /api/v1/blobs:check` with the snapshot's hashes, at most 1 000 per call. The server returns
-   the missing ones. For each blob that exists, the server also restarts its 24-hour grace period, so garbage
-   collection cannot delete it before the commit ([cloud.md § Versioning and deletion](cloud.md#versioning-and-deletion)).
-3. The worker uploads each missing blob with the resumable protocol, and stores the upload offset locally, so a
-   restart resumes the upload. The chunk that reaches the blob's size completes the upload, so the worker needs no
-   separate complete call; it can still call `POST /api/v1/uploads/{id}/complete` when the last answer was lost.
-4. The worker commits the snapshot with `POST /user-games/{id}/snapshots`.
+2. The worker sends `POST /api/v1/blobs:check` with `{ hashes }`, at most 1 000 per call. The server answers
+   `{ missing }`: each hash that the user has no blob for, once. For each blob that exists, the server also restarts its
+   24-hour grace period, so garbage collection cannot delete it before the commit
+   ([cloud.md § Versioning and deletion](cloud.md#versioning-and-deletion)).
+3. The worker uploads each missing blob with the resumable protocol ([tus](https://tus.io) core; the server sends
+   `Tus-Resumable: 1.0.0`), and stores the upload offset locally, so a restart resumes the upload:
+   - `POST /api/v1/uploads` with `{ sha256, size }` answers `200 { status: "exists", blob_id }` when the server has the
+     blob already (nothing to send), or `201 { status: "created", upload_id, offset, chunk_size, expires_at }`. A
+     repeated create of an open upload answers `201` again with its current `offset`, so a worker that lost its local
+     state resumes instead of starting a second upload. An empty file is `exists` at once.
+   - `PATCH /api/v1/uploads/{id}` sends one chunk of at most `chunk_size` (4 MiB) with `Upload-Offset` and
+     `Content-Type: application/offset+octet-stream`, and gets `204` with the new `Upload-Offset`. A slow line uses
+     smaller chunks: any length from 0 to `chunk_size` is accepted, and each request has 30 s.
+   - `HEAD /api/v1/uploads/{id}` returns `Upload-Offset` and `Upload-Length`, to resume after a dropped connection.
+   - The chunk that reaches the blob's size completes the upload, so the worker needs no separate complete call; it
+     can still call `POST /api/v1/uploads/{id}/complete` when the last answer was lost (`200 { blob_id }`, repeatable).
+   - An upload expires 24 hours after it was created. A user has at most 8 open uploads.
+4. The worker commits the snapshot with `POST /api/v1/user-games/{id}/snapshots`:
+   `{ client_snapshot_id, created_at, trigger, files }`. The server answers `201` and the snapshot, or `200` and the
+   stored snapshot for a retry with the same `client_snapshot_id`, so the worker can retry the commit blindly. The
+   server checks every path and the manifest with the same shared rules as the desktop's restore
+   ([cloud.md § Snapshots](cloud.md#snapshots)); a manifest it refuses is `422 snapshots.invalid_manifest` and is
+   never retried. A hash without a blob is `422 snapshots.missing_blobs`, with the missing hashes.
 5. The worker marks the local snapshot `cloud_synced_at`.
 
+**Quota.** The quota counts the blob bytes of the user, the declared size of every open upload, and 256 bytes for
+each file of each snapshot, live or in the trash ([cloud.md § Quotas](cloud.md#quotas)). A commit with many small files
+can therefore be refused (`403 storage.quota_exceeded`) while the blobs fit. `GET /api/v1/me/storage` returns
+`{ used_bytes, reserved_bytes, quota_bytes }` for the notice.
+
 **Restore from cloud.** The desktop lists the server snapshots for the mapped `user_game`
-(`GET /api/v1/user-games/{id}/snapshots`), reads the manifest of the chosen one (`GET /api/v1/snapshots/{id}`),
+(`GET /api/v1/user-games/{id}/snapshots?before=&limit=`, newest first, `limit` up to 200, `next_before` for the next
+page), reads the manifest of the chosen one (`GET /api/v1/snapshots/{id}`, each file with its `blob_id`),
 downloads the missing blobs into the local blob store (`GET /api/v1/blobs/{id}`, with a single `Range` to resume),
 creates a local snapshot from the server manifest, and then runs the normal local restore. These routes need
 `can_download` ([cloud.md § Per-device permissions](cloud.md#per-device-permissions)). A cloud restore is therefore also a local snapshot, and gets the same safety checks and `pre_restore` backup.
@@ -276,6 +302,9 @@ the other.
 
 ## Failure matrix
 
+The server side of every row below is built (S1). What the desktop does about the save rows (uploads, snapshots,
+downloads) is D1 and not built yet: those rows are its design.
+
 | Situation                                 | Behavior                                                                      |
 |-------------------------------------------|-------------------------------------------------------------------------------|
 | Server unreachable                        | The outbox grows. The UI shows "N changes waiting". Tracking is unaffected.   |
@@ -283,16 +312,21 @@ the other.
 | Refresh response lost                     | Retry with the same refresh token within 2 minutes. The server returns the same new pair. The new refresh token is stored before the new access token is used. |
 | Refresh token rejected (revoked, or replayed after the grace window) | Mark the account `needs_reauth`, delete the stored token, stop the worker, and show a banner with **Re-pair**. |
 | Any other `401 auth.unauthenticated`      | Refresh once. A revoked device's refresh gets `401`, so the account goes to `needs_reauth` as above. |
-| `429` or `503`                            | Wait at least as long as `Retry-After` says (at most 1 hour), then go on with the usual backoff. |
+| `429` or `503`                            | Wait at least as long as `Retry-After` says (at most 1 hour), then go on with the usual backoff. This covers `snapshots.busy` and `uploads.busy` (`Retry-After: 1`: the server holds too many manifests or chunks at once) and `429 rate_limited` on downloads (a user's third archive or ninth blob download at once). |
 | A row rejected by the server checks       | Drop it from the outbox, log it, and record it in `sync_rejection` (the newest 200 per account), which the sync details show. Never retry it. |
 | Server too old or too new (`api_version`), or desktop too old | Pause the worker and show a version message. No data is touched. Checked again on **Sync now** and at the next start. |
 | `422` missing blobs on commit (`snapshots.missing_blobs`) | Upload the missing blobs, then retry the commit.                |
 | `403 devices.upload_not_allowed` (the device lost `can_upload`) | Pause snapshot uploads, keep the outbox entries, and show a notice. |
 | `403 devices.download_not_allowed` (the device lost `can_download`) | Pause cloud restore, and show a notice.                 |
-| `403 storage.quota_exceeded`              | Pause snapshot uploads, keep the outbox entries, and show a notice. The notice says that the quota is used up; the user frees space in the web UI or asks an admin. |
-| `503 storage.disk_full` or `503 uploads.busy` | Wait at least as long as `Retry-After` says, then retry.                  |
+| `403 storage.quota_exceeded`              | Pause snapshot uploads, keep the outbox entries, and show a notice. The notice says that the quota is used up (blobs, uploads in progress and snapshot entries); the user frees space in the web UI or asks an admin. |
+| `503 storage.disk_full`, `503 uploads.busy` or `503 snapshots.busy` | Wait at least as long as `Retry-After` says (disk full: 10 minutes), then retry the same request. |
 | `409 uploads.offset_mismatch`             | Resume from the offset in `details` and the `Upload-Offset` header.           |
-| `422 uploads.hash_mismatch`               | Start a new upload. The local blob may be damaged, so hash it again first.    |
+| `409 uploads.not_open` (the upload `expired` or `failed`) | Start a new upload for the blob. `details.status` says which.       |
+| `409 uploads.too_many_open`               | Wait for an open upload to finish, then retry. The worker keeps fewer than 8 uploads running. |
+| `422 uploads.hash_mismatch`               | Start a new upload. The local blob may be damaged, so hash it again first. The server also sends this when the temp file of a finished upload had the wrong length. |
+| `422 uploads.blob_too_large`              | The file is over `GTT_MAX_BLOB_BYTES`. Drop the snapshot from the outbox, record it in `sync_rejection` and show a notice. |
+| `422 snapshots.invalid_manifest`          | Drop it from the outbox and record it in `sync_rejection`, as for any row that the server refuses. Never retry it. `details.reason` and `index` say why. |
+| `416 request.range_not_satisfiable` on a blob download | The partial local file does not fit the blob: start the download again without `Range`. |
 | Mapping deleted on the server (`not_mapped`, `games.not_mapped`) | Clear the local mapping and run game mapping again. The sessions wait in the outbox. |
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
@@ -303,3 +337,4 @@ the other.
 [ADR 0045]: ../decisions/0045-game-identity-and-mapping.md
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0059]: ../decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md
+[ADR 0066]: ../decisions/0066-s1-security-review-decisions.md

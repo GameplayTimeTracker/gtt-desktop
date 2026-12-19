@@ -70,7 +70,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0062 | [Snapshots, retention, the trash and blob GC: shared path rules, retention into the trash, kept snapshots, a refreshed grace period, and jobs that every replica runs](0062-snapshots-retention-trash-and-blob-gc.md) | Accepted, amended by 0066 |
 | 0063 | [Downloads: a zip streamed with `async_zip`, single ranges for blobs, a stall timeout, and headers that never render a save](0063-downloads-the-streamed-zip-range-and-headers.md) | Accepted, amended (own zip writer) and by 0066 |
 | 0064 | [Admin storage: quotas and usage in S1, and save access behind the confirmation string with an unlock per admin and an audit entry for each unlock and download](0064-admin-storage-quotas-and-save-access.md) | Accepted |
-| 0065 | [The S1 web UI: saves per game with zip downloads, the trash, the retention editor, and the admin storage and save access pages](0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md) | Accepted |
+| 0065 | [The S1 web UI: saves per game with zip downloads, the trash, the retention editor, and the admin storage and save access pages](0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md) | Accepted, amended |
 | 0066 | [The S1 security review: a linear manifest check with commit slots, snapshot entries counted against the quota, no file deleted after an ambiguous commit, uncancellable chunk writes, and look-alike traversal refused](0066-s1-security-review-decisions.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

@@ -466,7 +466,7 @@ decides itself where a visitor who is not logged in goes.
 | Game     | `/games/:id`       | The totals with the breakdown by source (tracked, manual, imported), and the game's sessions |
 | Sessions | `/sessions`        | All sessions, newest first, paged, with a game filter                                     |
 | Stats    | `/stats`           | A range of 7, 30 or 90 days, a stacked daily chart (the SVG of [ADR 0023]) with its table, and the totals per game |
-| Devices  | `/devices`         | The devices: rename, the upload and download toggles (stored now, enforced from M7), and **Revoke** with a confirmation in the page |
+| Devices  | `/devices`         | The devices: rename, the upload and download toggles (stored in M6, enforced by the server since M7), and **Revoke** with a confirmation in the page |
 | Consent  | `/oauth/authorize` | "Connect <device name>?" for desktop pairing                                              |
 
 - **Time zone.** The stats and totals requests send the browser's IANA zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`)
@@ -486,29 +486,33 @@ decides itself where a visitor who is not logged in goes.
 
 ### Pages (M7)
 
-[ADR 0065]. Planned for S1, not built yet. The header gains the link Saves, and the game page (`/games/:id`) links to
-the game's saves. The admin links show only for the permissions that the user holds, as before.
+[ADR 0065], [ADR 0066]. Built in S1. The header has the link Saves, and the game page (`/games/:id`) links to the
+game's saves ("Saves of this game"). The admin links show only for the permissions that the user holds, as before. The
+pages read and write with the cookie only.
 
 | Page               | Path                      | What it holds                                                                 |
 |--------------------|---------------------------|-------------------------------------------------------------------------------|
-| Saves              | `/saves`                  | The games with snapshots (count, newest snapshot, size) and the storage use against the quota (`GET /me/storage`) |
-| A game's saves     | `/saves/:userGameId`      | The snapshots, newest first, in pages: time, trigger, device, file count, size and a "Kept" mark. Each row opens its file list and has **Download zip** and **Delete** (to the trash, after a confirmation). The retention section is on this page |
-| Trash              | `/saves/trash`            | The snapshots in the trash with their game, delete time and purge time, and **Restore** and **Delete permanently** (a confirmation says it cannot be undone) |
-| Admin: storage     | `/admin/storage`          | Every user with usage, reserved bytes, quota and snapshot counts, largest first, and the free space of the data volume. Needs `storage.view` |
-| Admin: save access | `/admin/users/:id/saves`  | The user's games; **Open saves…** asks for `<username>/<game display name>`; then the snapshots, their file lists and **Download zip**. Needs `files.read_any` |
+| Saves              | `/saves`                  | The storage use against the quota (`GET /me/storage`: a bar, the bytes reserved for uploads in progress, and a note that the trash counts), and the games with snapshots, newest first, each with its snapshot count and the time of its newest snapshot, from `GET /user-games`. There is no size per game: the user game type has none. A link to the trash |
+| A game's saves     | `/saves/:userGameId`      | The snapshots, newest first, in pages ("Load more"): time, trigger, device, file count, size and a "Kept" mark. Each row opens its file list and has **Download zip** and **Delete** (to the trash, after a confirmation). The retention section is on this page. Links: All saves, Game page, Trash. An unknown game shows the not-found page |
+| Trash              | `/saves/trash`            | The snapshots in the trash, in pages ("Load more"), with their game, time, size, delete time and purge time, and **Restore** and **Delete permanently** (a confirmation says it cannot be undone) |
+| Admin: storage     | `/admin/storage`          | The free space of the data volume, the used and reserved totals, and every user with usage, reserved bytes, quota ("Unlimited" for none) and snapshot counts (live and in the trash), largest first. A **Saves** link on each row for an admin with `files.read_any`. Needs `storage.view` |
+| Admin: save access | `/admin/users/:id/saves`  | The user's games with their counts, size and newest snapshot; **Open saves…** asks for `<username>/<game display name>`; then the snapshots (the trash included, in pages), their file lists and **Download zip**. Needs `files.read_any` |
 
-The admin user page also gets the usage and a quota field with **Unlimited** (`users.manage`), and a link to the
-user's saves.
+The admin user page (`/admin/users`) also shows each user's usage and a quota field in GiB with **Unlimited** (for an
+admin with `storage.view`), and a **Saves** link (for `files.read_any`). The admin storage page has the same Saves link,
+because an admin without `users.manage` cannot open the user list.
 
 - **Retention** is a section of the game's saves page: "Keep the newest [N] snapshots [and | or] snapshots newer than
-  [X] days", once for auto and once for manual snapshots, with the desktop's ranges. **Save** first calls
-  `PUT /api/v1/user-games/{id}/retention` with `dry_run`; when snapshots would move to the trash, a confirmation names
-  the number.
-- **Downloads are plain links** to the archive route. The browser saves the stream with its own progress, and the page
-  never holds the zip in memory (`fetch` with a blob URL would). The cookie is sent because the link is on the same
-  origin. A download that fails half way is the browser's to retry.
+  [X] days", once for automatic and once for manual snapshots, with the desktop's ranges (an empty box is no limit).
+  **Save** first calls `PUT /api/v1/user-games/{id}/retention` with `dry_run`; when snapshots would move to the trash,
+  a confirmation names the number. After a save that moved some, the snapshot list loads again.
+- **Downloads are plain links** (`<a download>`) to the archive route, or to the admin archive route. The browser saves
+  the stream with its own progress, and the page never holds the zip in memory (`fetch` with a blob URL would). The
+  cookie is sent because the link is on the same origin. A download that fails half way is the browser's to retry.
 - **Admin unlock.** The dialog explains the audit entry. Its button stays disabled until the typed text equals the
-  string exactly. After the unlock the page shows the time left; when it runs out, the page goes back to the dialog.
+  string exactly. After the unlock the page shows the time left; when it runs out, or the server answers
+  `admin.unlock_required`, the page goes back to the dialog.
+- **Paging.** The snapshot lists and the trash use the opaque `next_before` of the server and a "Load more" button.
 - The pages use the generated types ([§ Tokens, requests and types](#tokens-requests-and-types)), with no hand-written
   copy of an API type.
 
@@ -528,8 +532,8 @@ shows "Cannot reach the server" with a **Try again** button.
   stale, as for the desktop bindings. The file is never edited by hand.
 - **Router guard.** A visitor who is not logged in goes to the login page, or to the setup page while
   `server-info.setup_required` is `true`; with no user on the server, the setup page is the only page. A user with
-  `must_change_password` goes to the change-password page. The users and invites pages need `users.manage`, and the
-  registration page needs `server.settings`; a user without the permission goes to the profile, and the admin links
+  `must_change_password` goes to the change-password page. The users and invites pages need `users.manage`, the
+  storage page `storage.view`, a user's saves page `files.read_any`, and the registration page `server.settings`; a user without the permission goes to the profile, and the admin links
   show only for the permissions that the user holds. The guard reads `GET /api/v1/me`, which the server allows while a
   password change is due. The server enforces every rule again.
 
@@ -615,3 +619,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
 [ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
 [ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md
+[ADR 0066]: ../decisions/0066-s1-security-review-decisions.md

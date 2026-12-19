@@ -18,6 +18,8 @@ decided by the project owner or come from the docs.
 - (lead) **Saves** (`/saves`) is a new entry in the navigation. It lists the games with snapshots (count, newest
   snapshot, size) and shows the user's storage use against the quota (`GET /api/v1/me/storage`). Reason: saves are a
   task of their own, and most games in `/games` have none.
+  (Amended during the implementation) The page shows the count and the newest snapshot, without a size, because the user
+  game type has no size.
 - **A game's saves** (`/saves/:userGameId`): the snapshots, newest first, in pages, with time, trigger, device, file
   count and size, and a "Kept" mark. Each row opens its file list (the manifest), and has **Download zip** and
   **Delete** (moves to the trash, after a confirmation that says so). The game page (`/games/:id`) links here.
