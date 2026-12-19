@@ -22,9 +22,9 @@ a program ([ADR 0018] lists the dangerous ones).
 
   | `link`         | Address                                                                                           |
   |----------------|---------------------------------------------------------------------------------------------------|
-  | `release_v2`   | `https://github.com/PeterKelemen2/gtt-desktop/releases/tag/v2.0.0`                                |
-  | `import_guide` | `https://github.com/PeterKelemen2/gtt-desktop/blob/v3.0.0/docs/guides/import-from-v2.md`          |
-  | `releases`     | `https://github.com/PeterKelemen2/gtt-desktop/releases`                                           |
+  | `release_v2`   | `https://github.com/GameplayTimeTracker/gtt-desktop/releases/tag/v2.0.0`                                |
+  | `import_guide` | `https://github.com/GameplayTimeTracker/gtt-desktop/blob/v3.0.0/docs/guides/import-from-v2.md`          |
+  | `releases`     | `https://github.com/GameplayTimeTracker/gtt-desktop/releases`                                           |
 
   Any other value fails to deserialize, before the command runs.
 - **The table is in Rust**, in one place, as constants. A test checks that each address parses, uses `https`, has the

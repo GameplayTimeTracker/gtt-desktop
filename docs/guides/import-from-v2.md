@@ -6,7 +6,7 @@ GTT only reads the files of v2. It never changes them and never deletes them.
 ## Before you start
 
 - Only data from **v2.0.0** works.
-- If you use an older version, install [v2.0.0](https://github.com/PeterKelemen2/gtt-desktop/releases/tag/v2.0.0) once.
+- If you use an older version, install [v2.0.0](https://github.com/GameplayTimeTracker/gtt-desktop/releases/tag/v2.0.0) once.
   Start it, so that it converts your data. Then close it and import.
 - Stop using v2 when you import. See [Import again](#import-again) for the reason.
 - On Linux, v2 does not run. Copy the folder `<Documents>\Gameplay Time Tracker` from a Windows PC to your Linux PC.

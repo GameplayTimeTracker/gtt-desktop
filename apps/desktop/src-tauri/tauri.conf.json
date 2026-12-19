@@ -60,7 +60,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/PeterKelemen2/gtt-desktop/releases/latest/download/latest.json"
+        "https://github.com/GameplayTimeTracker/gtt-desktop/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM4QzRGRUFCNTk5MjU1OUIKUldTYlZaSlpxLzdFT0FtaTBWaUpyZ3l1V05jN09oenRpdlg3YzRPa1JTS0YzRDJZeUh0YTJ5cU8K",
       "requireSignedVersion": true,

@@ -35,7 +35,7 @@ Constraints from earlier decisions:
 - `tauri-plugin-updater`, with `bundle.createUpdaterArtifacts: true`. The build signs each update package (the NSIS
   installer, the AppImage) with the updater key.
 - **One endpoint:**
-  `https://github.com/PeterKelemen2/gtt-desktop/releases/latest/download/latest.json`. GitHub's "latest"
+  `https://github.com/GameplayTimeTracker/gtt-desktop/releases/latest/download/latest.json`. GitHub's "latest"
   release is the newest published release that is not a draft and not a pre-release.
 - **The public key** is in `tauri.conf.json` (`plugins.updater.pubkey`). The plugin installs a package only when its
   signature matches that key. A failed check installs nothing (`updates.bad_signature`).

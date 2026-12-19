@@ -57,7 +57,7 @@ other items were decided by the project owner.
 ### The image
 
 - The server repository publishes the image to the **GitHub Container Registry**, as
-  `ghcr.io/peterkelemen2/gtt-cloud`, public. Reason: free for public images, no pull limits, and the workflow pushes
+  `ghcr.io/gameplaytimetracker/gtt-cloud`, public. Reason: free for public images, no pull limits, and the workflow pushes
   with its own `GITHUB_TOKEN`.
 - **Tags:** `1.2.0`, `1.2`, `1` and `latest`. (lead) A pre-release tag (`v1.3.0-rc.1`) publishes only `1.3.0-rc.1`,
   and moves none of the others. Reason: an operator who follows `1` or `latest` never gets a test build.

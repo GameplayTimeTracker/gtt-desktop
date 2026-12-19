@@ -67,7 +67,7 @@ sit side by side in one folder. Each has its own Cargo workspace, and the two wi
 |                       | `scripts/sync-shared.sh`      | Copies `docs/` and `.claude/skills/` to the sibling checkouts  |
 
 The desktop and the server take `protocol` and `sgdb` as git dependencies pinned to a tag of `gtt-common`. To change
-them and a product together, put a `[patch."https://github.com/PeterKelemen2/gtt-common"]` table with `path`
+them and a product together, put a `[patch."https://github.com/GameplayTimeTracker/gtt-common"]` table with `path`
 dependencies in a local, uncommitted `.cargo/config.toml`.
 
 ## Stack

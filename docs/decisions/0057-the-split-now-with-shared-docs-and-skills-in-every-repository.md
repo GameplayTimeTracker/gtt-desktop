@@ -15,13 +15,13 @@ by the project owner.
 
 ### The split, now
 
-- Three public repositories under the owner's account, grouped by the topic `gameplay-time-tracker`:
+- Three public repositories in the `GameplayTimeTracker` organization, grouped by the topic `gameplay-time-tracker`:
 
   | Repository                          | Contents                                                     | Version |
   |-------------------------------------|--------------------------------------------------------------|---------|
-  | `PeterKelemen2/gtt-desktop`         | the desktop app, `desktop-core`, `@gtt/ui`                   | `3.x`   |
-  | `PeterKelemen2/gtt-server`          | `cloud-server`, `apps/cloud-web`, `docker/`                  | `1.x`   |
-  | `PeterKelemen2/gtt-common`          | `protocol` and `sgdb`, one Cargo workspace                   | `0.x`   |
+  | `GameplayTimeTracker/gtt-desktop`   | the desktop app, `desktop-core`, `@gtt/ui`                   | `3.x`   |
+  | `GameplayTimeTracker/gtt-server`    | `cloud-server`, `apps/cloud-web`, `docker/`                  | `1.x`   |
+  | `GameplayTimeTracker/gtt-common`    | `protocol` and `sgdb`, one Cargo workspace                   | `0.x`   |
 
 - Locally the three checkouts sit side by side in one folder (`~/Programming/gtt/`), which is opened as one project.
 - Each new repository keeps the history of the folders it took over (`git filter-repo`). The desktop repository keeps
