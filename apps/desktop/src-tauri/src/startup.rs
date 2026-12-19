@@ -215,16 +215,45 @@ pub(crate) fn move_aside(db_path: &Path, now_ms: i64) -> std::io::Result<PathBuf
         n += 1;
         target = db_path.with_file_name(format!("{name}.corrupt-{stamp}-{n}"));
     }
-    std::fs::rename(db_path, &target)?;
+    rename_retrying(db_path, &target)?;
     for suffix in ["-wal", "-shm"] {
         let from = sidecar(db_path, suffix);
-        match std::fs::rename(&from, sidecar(&target, suffix)) {
+        match rename_retrying(&from, &sidecar(&target, suffix)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
     }
     Ok(target)
+}
+
+/// Renames `from` to `to`. On Windows a file that is still open elsewhere cannot be renamed
+/// (a sharing or lock violation), and the database can still be open for a moment after
+/// `Core::open` fails: sqlx closes the connection of a failed open on its worker thread, after the
+/// error is returned. A virus scanner or the search indexer can also hold the file for a moment.
+/// Such a rename is retried for up to a second; every other error is returned at once.
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    const TRIES: u32 = 20;
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+    let mut tries = 1;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && tries < TRIES
+                    && matches!(
+                        error.raw_os_error(),
+                        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                    ) =>
+            {
+                tries += 1;
+                std::thread::sleep(WAIT);
+            }
+            result => return result,
+        }
+    }
 }
 
 /// UTC time as `YYYYMMDDTHHMMSSZ`, for file names.
