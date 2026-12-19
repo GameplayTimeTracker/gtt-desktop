@@ -20,7 +20,7 @@ Table users {
   profile_picture_updated_at timestamptz [null]
   default_visibility varchar [not null, default: 'public', note: 'public | private']
   private_mode_until timestamptz [null, note: 'private session; NULL = off, infinity = until turned off']
-  storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0']
+  storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0. The M7 migration sets every NULL to 10 GiB; from M7 only an admin sets NULL']
   must_change_password boolean [not null, default: false, note: 'set when an admin resets the password']
   is_active boolean [not null, default: true]
   deletion_requested_at timestamptz [null, note: 'M8: a pending deletion; the purge runs GTT_TRASH_RETENTION_DAYS later']
@@ -255,11 +255,13 @@ Table save_snapshots {
   total_size bigint [not null]
   client_created_at timestamptz [not null]
   deleted_at timestamptz [null, note: 'trash']
+  kept boolean [not null, default: false, note: 'set by undelete; retention never expires a kept snapshot']
   created_at timestamptz [not null]
 
   indexes {
     (device_id, client_snapshot_id) [unique]
     (user_game_id, client_created_at)
+    user_id [note: 'for deletes and per-user counts']
     deleted_at [note: 'partial: WHERE deleted_at IS NOT NULL, for the trash purge']
   }
 }
@@ -283,6 +285,7 @@ Table upload_sessions {
   expected_size bigint [not null]
   expected_sha256 char(64) [not null]
   received_size bigint [not null, default: 0]
+  hash_state bytea [not null, note: 'serialized SHA-256 state after received_size bytes; any replica can take the next chunk']
   status varchar [not null, note: 'open | completed | failed | expired']
   blob_id uuid [null, note: 'set on completion']
   expires_at timestamptz [not null]
@@ -290,6 +293,8 @@ Table upload_sessions {
 
   indexes {
     (user_id, status)
+    device_id
+    blob_id
     expires_at [note: 'partial: WHERE status = \'open\'']
   }
 }
@@ -371,6 +376,8 @@ Table admin_save_unlocks {
 
   indexes {
     (admin_user_id, user_game_id)
+    user_game_id
+    expires_at [note: 'for the job that deletes expired unlocks']
   }
 }
 
@@ -427,7 +434,7 @@ Ref: users.profile_picture_blob_id - blobs.id // added by the M7 migration
 Ref: save_snapshots.user_id > users.id
 Ref: save_snapshots.user_game_id > user_games.id
 Ref: save_snapshots.device_id > devices.id
-Ref: save_snapshot_entries.snapshot_id > save_snapshots.id
+Ref: save_snapshot_entries.snapshot_id > save_snapshots.id [delete: cascade]
 Ref: save_snapshot_entries.blob_id > blobs.id
 Ref: upload_sessions.user_id > users.id
 Ref: upload_sessions.device_id > devices.id
@@ -452,7 +459,10 @@ Ref: admin_save_unlocks.user_game_id > user_games.id
 ```
 
 Postgres does not index foreign keys on its own. Every foreign key that a delete, a join or a cleanup job uses has an
-index above. Without one, deleting a user or a device scans the whole child table.
+index above. Without one, deleting a user or a device scans the whole child table. The M7 tables follow the same rule:
+the indexes on `upload_sessions.device_id`, `upload_sessions.blob_id`, `save_snapshots.user_id`,
+`admin_save_unlocks.user_game_id` and `admin_save_unlocks.expires_at` serve the deletes and jobs that use those
+columns ([ADR 0062]).
 
 The M6 migration also repeats the server's input rules as `CHECK` constraints, where a bad row would be a bug:
 
@@ -470,19 +480,26 @@ The M6 migration also repeats the server's input rules as `CHECK` constraints, w
 - No `ON DELETE` rule except `oauth_refresh_grace.session_id` (`CASCADE`): M6 deletes no user, device, game or user
   game, so everything else is `NO ACTION`.
 
+The M7 migration adds `CHECK` constraints that repeat the rules of [ADR 0061] and [ADR 0062]: the `upload_sessions`
+status values, a lower-case hex `blobs.sha256` and `expected_sha256`, `0 <= received_size <= expected_size`, the `save_snapshots` trigger
+values, a path of 1 to 1 024 bytes in `save_snapshot_entries`, and sizes not below 0. It also adds the one `ON DELETE`
+rule for saves: `save_snapshot_entries.snapshot_id` is `CASCADE`, so purging a snapshot deletes its entries. The
+foreign key from `save_snapshot_entries.blob_id` to `blobs` stays `NO ACTION`, as the last guard against deleting a
+referenced blob.
+
 ## Migrations and tests
 
 The server embeds its migrations (`sqlx::migrate!`) and runs them at start, then the bootstrap, under one
 session-level advisory lock, so several replicas can start at once ([ADR 0036]). Each milestone adds one migration
 in `crates/cloud-server/migrations/` with its own tables. The M5 tables already have every column shown above, so a
 later migration adds tables, foreign keys and checks, not columns to them. The one exception is the deletion columns of
-`users` in M8 ([ADR 0056]).
+`users` in M8 ([ADR 0056]). The M7 migration also changes data: it sets the `NULL` quotas of existing users to 10 GiB.
 
 | Migration    | Tables                                                                                                 |
 |--------------|--------------------------------------------------------------------------------------------------------|
 | M5 (`0001`)  | `users`, `roles`, `permissions`, `user_roles`, `role_permissions`, `invites`, `auth_sessions`, `server_settings`, `audit_log` |
 | M6 (`0002`)  | `devices`, `oauth_authorization_codes`, `oauth_refresh_grace`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`, `sgdb_cache` (moved from M8, [ADR 0046]); the foreign key `auth_sessions.device_id` (`NO ACTION`) and a `CHECK` that a `device` session has a `device_id` ([ADR 0043]) |
-| M7 (planned) | `blobs`, `save_snapshots`, `save_snapshot_entries`, `upload_sessions`, `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id` |
+| M7 (`0003`, planned) | `blobs`, `save_snapshots` (with `kept`), `save_snapshot_entries`, `upload_sessions` (with `hash_state`), `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id`; the `CHECK` constraints and indexes of [ADR 0061] and [ADR 0062]; and an `UPDATE` that sets every `users.storage_quota_bytes` that is `NULL` to 10 GiB ([ADR 0061]) |
 | M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) |
 
 The tables of M7 and M8 follow the plan of S1 and S2 in the server's `ROADMAP.md`
@@ -548,6 +565,9 @@ because the server runs only on Linux.
 | `user_games.auto_keep_*`, `manual_keep_*`, `deleted_at`; unique `(user_id, game_id)` | added | Cloud retention, with the same policy shape as the desktop; one `user_game` per identified game per user |
 | `users.must_change_password`                       | added    | Admins reset passwords by hand (no email); the user must pick a new one at next login |
 | `upload_sessions.expected_sha256` not null, `received_size`, `blob_id` | changed | The hash is needed for deduplication and verification; tracks resume offset          |
+| `upload_sessions.hash_state`                       | added    | The running SHA-256 state lives in the row, not in one process's memory, so any replica takes the next chunk, a restart loses nothing and completion never re-reads the file ([ADR 0061]) |
+| `save_snapshots.kept`                              | added    | An undeleted snapshot must not be expired by the next retention run ([ADR 0062])                       |
+| `users.storage_quota_bytes` of existing users      | changed  | The M7 migration sets `NULL` (unlimited) to 10 GiB: before S1 no `NULL` was a choice, and an uncapped account could fill the volume ([ADR 0061]) |
 | `game_sessions.local_session_id`, `source`; `ended_at` not null | changed | Idempotent sync. Only finished sessions are stored here.                                 |
 | `live_sessions`                                    | new      | Presence data for running sessions, kept apart from history                                            |
 | `sgdb_cache`                                       | new      | SGDB proxy cache                                                                                       |
@@ -602,3 +622,5 @@ a session ID could log its user out.
 [ADR 0046]: ../decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
 [ADR 0055]: ../decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
 [ADR 0056]: ../decisions/0056-disabled-and-deleted-users.md
+[ADR 0061]: ../decisions/0061-uploads-the-blob-store-and-quotas.md
+[ADR 0062]: ../decisions/0062-snapshots-retention-trash-and-blob-gc.md

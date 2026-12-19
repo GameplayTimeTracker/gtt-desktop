@@ -29,7 +29,9 @@ server needs **Forget server** first (`cloud.account_exists`).
    - The host is lower-cased (IDNA), the default port is left out, and the address has no trailing slash.
 2. The desktop calls `<url>/api/v1/server-info` (10 s timeout, 64 KiB cap, no redirects). It supports exactly
    `api_version == 1`; lower is "server too old", higher "server too new". Its own version must be at least
-   `min_desktop_version`. `setup_required` means that the server has no admin yet.
+   `min_desktop_version`. `setup_required` means that the server has no admin yet. From S1, `save_storage: true` says
+   that the server stores saves ([ADR 0059]); a server that does not send the field is read as `false`, and the desktop
+   then keeps session sync and hides cloud backups. `api_version` stays `1`.
 3. **Native confirmation.** Rust shows a native dialog that names the server's origin. For `http` it carries the
    plain-HTTP warning ([ADR 0003]); confirming it records `plain_http_acknowledged`. Only then does Rust build the
    authorize address from the normalized URL and open it in the browser, from Rust. The page never sends the authorize
@@ -238,15 +240,19 @@ flowchart TD
 1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the game's
    backup config has `cloud_sync = true`.
 2. The worker sends `POST /api/v1/blobs:check` with the snapshot's hashes, at most 1 000 per call. The server returns
-   the missing ones.
+   the missing ones. For each blob that exists, the server also restarts its 24-hour grace period, so garbage
+   collection cannot delete it before the commit ([cloud.md § Versioning and deletion](cloud.md#versioning-and-deletion)).
 3. The worker uploads each missing blob with the resumable protocol, and stores the upload offset locally, so a
-   restart resumes the upload.
+   restart resumes the upload. The chunk that reaches the blob's size completes the upload, so the worker needs no
+   separate complete call; it can still call `POST /api/v1/uploads/{id}/complete` when the last answer was lost.
 4. The worker commits the snapshot with `POST /user-games/{id}/snapshots`.
 5. The worker marks the local snapshot `cloud_synced_at`.
 
-**Restore from cloud.** The desktop lists the server snapshots for the mapped `user_game`, downloads the missing
-blobs into the local blob store, creates a local snapshot from the server manifest, and then runs the normal local
-restore. A cloud restore is therefore also a local snapshot, and gets the same safety checks and `pre_restore` backup.
+**Restore from cloud.** The desktop lists the server snapshots for the mapped `user_game`
+(`GET /api/v1/user-games/{id}/snapshots`), reads the manifest of the chosen one (`GET /api/v1/snapshots/{id}`),
+downloads the missing blobs into the local blob store (`GET /api/v1/blobs/{id}`, with a single `Range` to resume),
+creates a local snapshot from the server manifest, and then runs the normal local restore. These routes need
+`can_download` ([cloud.md § Per-device permissions](cloud.md#per-device-permissions)). A cloud restore is therefore also a local snapshot, and gets the same safety checks and `pre_restore` backup.
 
 The desktop does not trust the server more than a local file:
 
@@ -280,8 +286,13 @@ the other.
 | `429` or `503`                            | Wait at least as long as `Retry-After` says (at most 1 hour), then go on with the usual backoff. |
 | A row rejected by the server checks       | Drop it from the outbox, log it, and record it in `sync_rejection` (the newest 200 per account), which the sync details show. Never retry it. |
 | Server too old or too new (`api_version`), or desktop too old | Pause the worker and show a version message. No data is touched. Checked again on **Sync now** and at the next start. |
-| `422` missing blobs on commit             | Upload the missing blobs, then retry the commit.                              |
-| Device lost `can_upload`                  | Pause snapshot uploads, keep the outbox entries, and show a notice.           |
+| `422` missing blobs on commit (`snapshots.missing_blobs`) | Upload the missing blobs, then retry the commit.                |
+| `403 devices.upload_not_allowed` (the device lost `can_upload`) | Pause snapshot uploads, keep the outbox entries, and show a notice. |
+| `403 devices.download_not_allowed` (the device lost `can_download`) | Pause cloud restore, and show a notice.                 |
+| `403 storage.quota_exceeded`              | Pause snapshot uploads, keep the outbox entries, and show a notice. The notice says that the quota is used up; the user frees space in the web UI or asks an admin. |
+| `503 storage.disk_full` or `503 uploads.busy` | Wait at least as long as `Retry-After` says, then retry.                  |
+| `409 uploads.offset_mismatch`             | Resume from the offset in `details` and the `Upload-Offset` header.           |
+| `422 uploads.hash_mismatch`               | Start a new upload. The local blob may be damaged, so hash it again first.    |
 | Mapping deleted on the server (`not_mapped`, `games.not_mapped`) | Clear the local mapping and run game mapping again. The sessions wait in the outbox. |
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
@@ -291,3 +302,4 @@ the other.
 [ADR 0044]: ../decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 [ADR 0045]: ../decisions/0045-game-identity-and-mapping.md
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+[ADR 0059]: ../decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md

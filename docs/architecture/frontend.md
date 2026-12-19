@@ -484,6 +484,33 @@ decides itself where a visitor who is not logged in goes.
     address itself.
   - A `422` for `client_id` or `redirect_uri` shows an error, and the page never redirects.
 
+### Pages (M7)
+
+[ADR 0065]. Planned for S1, not built yet. The header gains the link Saves, and the game page (`/games/:id`) links to
+the game's saves. The admin links show only for the permissions that the user holds, as before.
+
+| Page               | Path                      | What it holds                                                                 |
+|--------------------|---------------------------|-------------------------------------------------------------------------------|
+| Saves              | `/saves`                  | The games with snapshots (count, newest snapshot, size) and the storage use against the quota (`GET /me/storage`) |
+| A game's saves     | `/saves/:userGameId`      | The snapshots, newest first, in pages: time, trigger, device, file count, size and a "Kept" mark. Each row opens its file list and has **Download zip** and **Delete** (to the trash, after a confirmation). The retention section is on this page |
+| Trash              | `/saves/trash`            | The snapshots in the trash with their game, delete time and purge time, and **Restore** and **Delete permanently** (a confirmation says it cannot be undone) |
+| Admin: storage     | `/admin/storage`          | Every user with usage, reserved bytes, quota and snapshot counts, largest first, and the free space of the data volume. Needs `storage.view` |
+| Admin: save access | `/admin/users/:id/saves`  | The user's games; **Open saves…** asks for `<username>/<game display name>`; then the snapshots, their file lists and **Download zip**. Needs `files.read_any` |
+
+The admin user page also gets the usage and a quota field with **Unlimited** (`users.manage`), and a link to the
+user's saves.
+
+- **Retention** is a section of the game's saves page: "Keep the newest [N] snapshots [and | or] snapshots newer than
+  [X] days", once for auto and once for manual snapshots, with the desktop's ranges. **Save** first calls
+  `PUT /api/v1/user-games/{id}/retention` with `dry_run`; when snapshots would move to the trash, a confirmation names
+  the number.
+- **Downloads are plain links** to the archive route. The browser saves the stream with its own progress, and the page
+  never holds the zip in memory (`fetch` with a blob URL would). The cookie is sent because the link is on the same
+  origin. A download that fails half way is the browser's to retry.
+- **Admin unlock.** The dialog explains the audit entry. Its button stays disabled until the typed text equals the
+  string exactly. After the unlock the page shows the time left; when it runs out, the page goes back to the dialog.
+- The pages use the generated types ([§ Tokens, requests and types](#tokens-requests-and-types)), with no hand-written
+  copy of an API type.
 
 When `server-info.tls` is `false`, every page shows a persistent banner that cannot be closed: "This connection is not
 encrypted. Passwords and tokens are sent in plain text." ([ADR 0003]). When `server-info` cannot be read, the shell
@@ -587,3 +614,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0048]: ../decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
 [ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
+[ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md

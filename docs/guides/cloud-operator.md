@@ -33,7 +33,7 @@ The server keeps its state in two places. Back up both ([Backups](#backups)).
 | Where                       | What                                                                           |
 |-----------------------------|--------------------------------------------------------------------------------|
 | Postgres (volume `gtt-db`)  | Everything the server knows: users, sessions, settings, the audit log.         |
-| `/data` (volume `gtt-data`) | Save files, from milestone M7 on. The server writes nothing there before that. |
+| `/data` (volume `gtt-data`) | Save files, coming with S1 (milestone M7). The current release writes nothing there. From S1 the server writes to it and needs a named volume. |
 
 Caddy keeps its certificates in the volume `caddy-data`. Keep it. Without it, Caddy asks for new certificates at every
 start, and the certificate authority limits how often it does that.
@@ -390,11 +390,38 @@ second. On a small host, set it low: the peak memory for hashing is about `GTT_H
 
 Replicas can start at the same time. They take a lock in Postgres, so one of them runs the migrations and the others wait.
 
+**Coming with S1: all replicas share one data volume.** An upload can send its chunks to different replicas, and a
+blob that one replica stored is downloaded through another. So every replica must mount the same `/data` volume. Use a
+local volume on one host. The volume needs an atomic `rename` and writes that are coherent between the replicas, so
+NFS and similar network filesystems are not supported ([ADR 0061](../decisions/0061-uploads-the-blob-store-and-quotas.md)).
+At start the server creates `blobs/` and `tmp/uploads/` in it, and checks with a test file that it can rename inside
+the volume. If that fails, it stops with an error: check the mount first.
+
+## Storage, free space and quotas
+
+Coming with S1 (milestone M7). The current release stores no saves.
+
+- **Free space.** The server refuses new uploads with `503 storage.disk_full` when the data volume has less than
+  `GTT_MIN_FREE_BYTES` free (default 2 GiB). Clients wait and try again. Watch the free space, which the admin storage
+  page shows. Add space before the volume is full.
+- **Quotas.** Every user has a storage quota. A new user gets `GTT_DEFAULT_QUOTA_BYTES` (default 10 GiB). One file can
+  be at most `GTT_MAX_BLOB_BYTES` (default 4 GiB). Only an admin can set a quota to unlimited. A user over the quota
+  cannot upload more, and nothing is deleted. Lowering a quota deletes nothing either.
+- **Existing users.** Before S1 no one could set a quota, so every existing user has none. The upgrade to S1 sets
+  every missing quota to 10 GiB. If you want another value, change it for each user on the admin pages (the admin user
+  page has a quota field with an **Unlimited** choice; the storage page lists every user with usage and quota).
+- **The trash.** A deleted snapshot, and one that retention expires, stays in the trash for `GTT_TRASH_RETENTION_DAYS`
+  (default 30) and still counts against the quota. A user can empty it at once with **Delete permanently**. Blob files
+  that no snapshot uses are removed after 24 hours.
+- **Admin access to saves.** An admin with `files.read_any` can open one user's saves only after typing
+  `<username>/<game display name>`. The unlock lasts 15 minutes, and the unlock and every download are written to the
+  audit log.
+
 ## Backups
 
 Back up **two things together**: the Postgres database and the `/data` volume.
 
-Why together? From milestone M7, the save files live in `/data`, and the rows in the database point at them.
+Why together? From S1 (milestone M7), the save files live in `/data`, and the rows in the database point at them.
 A database from one moment and a volume from another can disagree. A row can name a file that the volume does not
 have, and then that save cannot be restored. The volume is still empty in M6: the devices, games and synced sessions
 are rows in Postgres. Back up the volume anyway, so that your routine is right when it starts to matter.
@@ -434,6 +461,12 @@ mkdir -m 700 <backup-dir>
    ```sh
    docker compose start gtt
    ```
+
+**From S1 you do not need to stop `gtt`.** Blob files never change after they are written, and the server deletes an
+unused blob only 24 hours after it lost its last reference. So: dump the database first (step 2), then copy `/data`
+(step 3) within 24 hours after the dump. That copy holds every blob that a snapshot in the dump references. Do it in this order. A
+copy made before the dump can miss a blob that the dump references. You can leave out `tmp/`: it holds only uploads in
+progress, which clients resume or restart. Stopping `gtt` as above stays correct and is the simplest way.
 
 Run these steps from cron or a systemd timer, and keep several generations. Copy `<backup-dir>` to another machine.
 Keep a copy of `compose.yml`, `Caddyfile` and `secrets/` too.
@@ -542,8 +575,12 @@ and never contains a secret.
 | `GTT_BOOTSTRAP_ADMIN_EMAIL`    | unset                      | no      | Email of the first admin. Needs the password too.                    |
 | `GTT_BOOTSTRAP_ADMIN_USERNAME` | `admin`                    | no      | Username of the first admin. Needs the email and the password.       |
 | `GTT_BOOTSTRAP_ADMIN_PASSWORD` | unset                      | yes     | Password of the first admin, 12 characters or more. Needs the email. |
-| `GTT_DATA_DIR`                 | `/data` (set by the image) | no      | The data volume. The server does not read it before M7.              |
+| `GTT_DATA_DIR`                 | `/data` (set by the image) | no      | The data volume. The current release does not read it. From S1 it is required, the server writes to it, and every replica must mount the same volume. |
 | `GTT_SGDB_API_KEY`             | unset                      | yes     | A SteamGridDB API key (1 to 128 ASCII letters and digits). Turns on the SGDB search for all users, so they can identify games without a key of their own. Each user may make 30 requests a minute, and the server makes at most 2 requests a second to SGDB with your key. Without it, the search answers `404 sgdb.disabled` and desktops use their own key. From M6. |
+| `GTT_DEFAULT_QUOTA_BYTES`      | 10 GiB                     | no      | Coming with S1. The storage quota of a new user, in bytes. |
+| `GTT_MAX_BLOB_BYTES`           | 4 GiB                      | no      | Coming with S1. The largest single file that a client may upload, in bytes. |
+| `GTT_MIN_FREE_BYTES`           | 2 GiB                      | no      | Coming with S1. The server refuses new uploads when the data volume has less free space. |
+| `GTT_TRASH_RETENTION_DAYS`     | `30`                       | no      | Coming with S1. Days a snapshot stays in the trash before it is deleted for good. |
 | `RUST_LOG`                     | `info`                     | no      | Log filter. The server logs JSON lines to stdout.                    |
 
 Rules for all variables:
@@ -553,8 +590,7 @@ Rules for all variables:
 - The server removes one trailing newline (`\n` or `\r\n`) from the content of a `_FILE` file.
 - Use the `_FILE` form. Plain environment variables show up in `docker inspect` and in process lists.
 
-Later milestones add more settings, such as `GTT_DEFAULT_QUOTA_BYTES`.
-The server does not read them yet.
+The settings marked "Coming with S1" are not read by the current release. Later milestones add more settings.
 
 ## Troubleshooting
 

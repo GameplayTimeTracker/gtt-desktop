@@ -15,13 +15,14 @@ permissions, the audit log, the account and admin pages of the web UI, the image
 M6 built desktop pairing, per-device permissions (stored and shown; M7 enforces them), game identity,
 session sync, the search and game lookup of the SGDB proxy, and the games, sessions, stats and devices pages of the web
 UI ([ADR 0043] to [ADR 0049]). The other sections describe later milestones. They are design only, and no code reads
-them yet. The server's `ROADMAP.md` plans them; this document still names them M7 and M8, the names from before
+them yet. The save storage design of M7 is decided in [ADR 0059] to [ADR 0065]; where this document says "M7" it
+describes that design as planned, not as built. The server's `ROADMAP.md` plans them; this document still names them M7 and M8, the names from before
 the split ([ADR 0058]):
 
 | Milestone | Server roadmap | Sections                                                                        |
 |-----------|----------------|---------------------------------------------------------------------------------|
-| M7        | S1             | Save storage: uploads, snapshots, versioning, downloads, admin access to saves; enforcing the per-device permissions |
-| M8        | S2             | Presence and public stats, rankings, profile pictures, the asset and image routes of the SGDB proxy |
+| M7        | S1             | Save storage: uploads, snapshots, versioning, the trash, retention, downloads, quotas, admin access to saves; enforcing the per-device permissions; the saves pages and the admin storage pages of the web UI |
+| M8        | S2             | Presence and public stats, rankings, profile pictures, the asset and image routes of the SGDB proxy, the audit log view |
 
 ## HTTP surface
 
@@ -123,6 +124,59 @@ with a cookie-only method never skips the check, so a made-up bearer header chan
 setup. Every body is up to 64 KiB, except the two batch routes. Another user's ID is `404` on every route. Times are
 RFC 3339 UTC strings with milliseconds.
 
+### API routes (M7)
+
+These routes are planned for M7 (S1) and not built yet ([ADR 0060]). The terms are those of
+[API routes (M6)](#api-routes-m6). For a device, "upload" means that the route also needs `can_upload`, and "download"
+that it needs `can_download`. A device without it gets `403` with `devices.upload_not_allowed` or
+`devices.download_not_allowed`. A session needs no device permission. Another user's ID, a deleted user game and a
+malformed ID are `404 not_found` everywhere. A user with `must_change_password` gets
+`403 auth.password_change_required`.
+
+| Route                                                  | Needs                    | Group   | Body    | Answer |
+|--------------------------------------------------------|--------------------------|---------|---------|--------|
+| `POST /api/v1/uploads`                                 | a device, upload         | bearer  | 64 KiB  | `200 { status: "exists", blob_id }` or `201 { status: "created", upload_id, offset, chunk_size, expires_at }` |
+| `PATCH /api/v1/uploads/{id}`                           | a device, upload         | bearer  | 4 MiB   | `204` with `Upload-Offset`. The chunk that reaches the size completes the upload |
+| `HEAD /api/v1/uploads/{id}`                            | a device, upload         | bearer  | none    | `200` with `Upload-Offset` and `Upload-Length` |
+| `POST /api/v1/uploads/{id}/complete`                   | a device, upload         | bearer  | 64 KiB  | `200 { blob_id }`; idempotent |
+| `POST /api/v1/blobs:check`                             | a device, upload         | bearer  | 256 KiB | `200 { missing }`, at most 1 000 hashes |
+| `POST /api/v1/user-games/{id}/snapshots`               | a device, upload         | bearer  | 16 MiB  | `201` and the snapshot, or `200` and the stored one for a retry |
+| `GET /api/v1/user-games/{id}/snapshots?before=&limit=` | either, download         | bearer  | none    | The live snapshots, newest first; `limit` 1 to 200 (default 50), `next_before` as for sessions |
+| `GET /api/v1/snapshots/{id}`                           | either, download         | session | none    | The manifest: the snapshot and its files, each with `blob_id` |
+| `DELETE /api/v1/snapshots/{id}`                        | a session                | session | 64 KiB  | `204`; moves it to the trash. A snapshot in the trash already: `204` |
+| `POST /api/v1/snapshots/{id}:undelete`                 | a session                | session | 64 KiB  | `200` and the snapshot, now kept; a live one is `409 snapshots.not_in_trash` |
+| `POST /api/v1/snapshots/{id}:purge`                    | a session                | session | 64 KiB  | `204`; deletes a snapshot in the trash for good; a live one is `409 snapshots.not_in_trash` |
+| `GET /api/v1/snapshots/trash`                          | a session                | session | none    | Every snapshot in the user's trash, with its game name and purge time |
+| `GET /api/v1/snapshots/{id}/archive`                   | either, download         | bearer  | none    | The zip ([§ Downloads](#downloads)) |
+| `GET /api/v1/blobs/{id}`                               | either, download         | bearer  | none    | One file; a single `Range` ([§ Downloads](#downloads)) |
+| `GET /api/v1/user-games/{id}/retention`                | a session                | session | none    | Both policies of the game |
+| `PUT /api/v1/user-games/{id}/retention`                | a session                | session | 64 KiB  | The policies, saved; with `dry_run` only the number of snapshots it would move to the trash |
+| `GET /api/v1/me/storage`                               | either                   | bearer  | none    | `{ used_bytes, reserved_bytes, quota_bytes }` |
+| `GET /api/v1/admin/storage`                            | `storage.view`           | session | none    | Usage and quota per user, and the free space of the data volume |
+| `PUT /api/v1/admin/users/{id}/quota`                   | `users.manage`           | session | 64 KiB  | The user's quota, changed |
+| `GET /api/v1/admin/users/{id}/user-games`              | `files.read_any`         | session | none    | The user's games with their snapshot counts and sizes; no unlock needed |
+| `POST /api/v1/admin/user-games/{id}/unlock`            | `files.read_any`         | session | 64 KiB  | `201 { expires_at }` for the right confirmation string |
+| `GET /api/v1/admin/user-games/{id}/snapshots`          | `files.read_any`, unlock | session | none    | Every snapshot of the game, the trash included |
+| `GET /api/v1/admin/snapshots/{id}`                     | `files.read_any`, unlock | session | none    | The manifest |
+| `GET /api/v1/admin/snapshots/{id}/archive`             | `files.read_any`, unlock | session | none    | The zip, with an audit entry |
+
+The route groups follow the rule of [ADR 0051]: a route goes to the bearer group (no CSRF check for a bearer request
+without a cookie) only when every method on its path takes a bearer token. These new routes join the groups as
+follows:
+
+- The `uploads` routes, `blobs:check`, `blobs/{id}`, the snapshot commit and list, the archive and `me/storage` are
+  in the bearer group.
+- `GET /api/v1/snapshots/{id}` takes either, but its path also has the cookie-only `DELETE` and `POST`, so it is in the
+  session group. A `GET` is never CSRF-checked, so a bearer `GET` there works anyway.
+- `:undelete` and `:purge` use the `{target}` form of `:map`: the handler takes the suffix off. `trash` is a static
+  segment and wins over `{target}`.
+- The retention routes, the trash list and every admin route take only the cookie and keep the full check.
+- Uploads, `blobs:check` and the commit take only a device. The web UI uploads nothing in S1.
+
+Body limits are in [§ Security headers and request limits](#security-headers-and-request-limits). The general rate
+limiter covers every new route; only the unlock route and the archive downloads have limits of their own
+([§ Roles and permissions](#roles-and-permissions), [§ Downloads](#downloads)).
+
 ### Errors
 
 An error has the shape `{ code, message, details? }`. The UI branches on `code` and never on `message`. A cause that is
@@ -156,12 +210,31 @@ error".
 | `oauth.invalid_client`          | 401    | `/oauth/token`: a `client_id` other than `gtt-desktop`                        |
 | `oauth.unsupported_grant_type`  | 400    | `/oauth/token`: a `grant_type` other than `authorization_code` or `refresh_token` |
 | `devices.revoked`               | 409    | A change to a revoked device                                                  |
+| `devices.upload_not_allowed`    | 403    | M7: a device without `can_upload` on an upload, `blobs:check` or commit route |
+| `devices.download_not_allowed`  | 403    | M7: a device without `can_download` on a snapshot read, archive or blob route |
 | `games.not_mapped`              | -      | Defined in `protocol::codes`, but the server never sends it. A session of an unmapped game is the batch item `not_mapped`. The desktop treats this code as "the mapping is gone" and resolves the game again |
 | `games.sgdb_unknown`            | 422    | `:map`: SGDB does not know the ID, or it is out of range. A batch item code in `games:resolve` |
 | `games.offset_out_of_range`     | 422    | `:map`: an imported offset outside 0 to 360 000 000 s. A batch item code in `games:resolve` |
 | `sgdb.disabled`                 | 404    | The SGDB proxy is off (no `GTT_SGDB_API_KEY`)                                 |
 | `sgdb.busy`                     | 503    | The global upstream limit would make the request wait over 5 s; `Retry-After` |
 | `sgdb.upstream_failed`          | 502    | SGDB did not answer, or answered with an error                                |
+| `uploads.offset_mismatch`       | 409    | M7: `Upload-Offset` is not the current offset. `details: { offset }`, and the `Upload-Offset` header |
+| `uploads.size_exceeded`         | 413    | M7: the chunk would go past the declared size                                 |
+| `uploads.hash_mismatch`         | 422    | M7: the bytes do not hash to the declared SHA-256. The upload is `failed`     |
+| `uploads.not_open`              | 409    | M7: the upload is `failed` or `expired`; `details: { status }`                |
+| `uploads.too_many_open`         | 409    | M7: the user has 8 open uploads                                               |
+| `uploads.blob_too_large`        | 422    | M7: the declared size is over `GTT_MAX_BLOB_BYTES`                            |
+| `uploads.busy`                  | 503    | M7: every chunk slot of this replica is in use; `Retry-After: 1`              |
+| `uploads.content_type`          | 415    | M7: a `PATCH` without `Content-Type: application/offset+octet-stream`         |
+| `uploads.tus_version`           | 412    | M7: a `Tus-Resumable` header other than `1.0.0`                               |
+| `storage.quota_exceeded`        | 403    | M7: the upload would go over the user's quota. `details: { quota_bytes, used_bytes, reserved_bytes }` |
+| `storage.disk_full`             | 503    | M7: the data volume has less than `GTT_MIN_FREE_BYTES` free; `Retry-After: 600` |
+| `snapshots.missing_blobs`       | 422    | M7: the commit names hashes that the user has no blob for; `details: { missing }`, every missing hash once |
+| `snapshots.invalid_manifest`    | 422    | M7: `details: { reason, index? }`; `reason` is `too_many_files`, `path_invalid`, `path_conflict` (two paths differ only in case, or are equal), `size_mismatch` (a size other than the blob's), `created_at_in_future` or `created_at_too_old` |
+| `snapshots.not_in_trash`        | 409    | M7: `:undelete` or `:purge` of a live snapshot                                |
+| `admin.unlock_required`         | 403    | M7: an admin save route without a live unlock of that user game               |
+| `admin.confirmation_mismatch`   | 422    | M7: the confirmation string is not `<username>/<game display name>`           |
+| `request.range_not_satisfiable` | 416    | M7: a `Range` that does not fit the file; `Content-Range: bytes */<size>`     |
 | `internal`                      | 500    | A bug or a failed database call                                               |
 
 The codes in `details` are `validation.required`, `validation.email_invalid`, `validation.username_too_short`,
@@ -169,7 +242,7 @@ The codes in `details` are `validation.required`, `validation.email_invalid`, `v
 `validation.display_name_invalid`, `validation.password_too_short`, `validation.password_too_long`,
 `validation.current_password_wrong`, `validation.password_unchanged`, `validation.invalid_body` (the body is not JSON
 of the expected shape), `validation.role_unknown`, `validation.out_of_range` (an invite lifetime) and, from M6,
-`validation.time_zone_unknown` (a `tz` that is not an IANA zone). The web UI gets all of them as generated types
+`validation.time_zone_unknown` (a `tz` that is not an IANA zone). M7 adds `validation.sha256_invalid` (a hash that is not 64 lower-case hex digits). Out-of-range sizes, limits and retention values use `validation.out_of_range`. The web UI gets all of them as generated types
 ([frontend.md](frontend.md#tokens-requests-and-types)).
 
 Batch answers carry codes per item, not as the request's error: `games.sgdb_unknown` and `games.offset_out_of_range`
@@ -196,12 +269,16 @@ empty file is an error. M6 adds a third: `GTT_SGDB_API_KEY`.
 | `GTT_BOOTSTRAP_ADMIN_EMAIL`               | unset                 | Env bootstrap of the first admin ([ADR 0037])                  |
 | `GTT_BOOTSTRAP_ADMIN_USERNAME`            | `admin`               | Username of the env bootstrap admin                            |
 | `GTT_BOOTSTRAP_ADMIN_PASSWORD` or `_FILE` | unset                 | Password of the env bootstrap admin                            |
-| `GTT_DATA_DIR`                            | unset                 | The data volume. The image sets `/data`. M5 does not read it; M7 does |
+| `GTT_DATA_DIR`                            | unset                 | The data volume. The image sets `/data`. M5 and M6 do not read it. From M7 it is required to serve, and the server writes to it ([ADR 0061]) |
 | `GTT_SGDB_API_KEY` or `_FILE`             | unset                 | Turns on the SGDB proxy ([ADR 0046]). 1 to 128 ASCII letters and digits |
+| `GTT_DEFAULT_QUOTA_BYTES`                 | 10 GiB                | M7: the storage quota of a new user ([ADR 0061], [ADR 0064]) |
+| `GTT_MAX_BLOB_BYTES`                      | 4 GiB                 | M7: the largest single blob ([ADR 0061])                       |
+| `GTT_MIN_FREE_BYTES`                      | 2 GiB                 | M7: new uploads are refused when the data volume has less free ([ADR 0061]) |
+| `GTT_TRASH_RETENTION_DAYS`                | `30`                  | M7: days a snapshot stays in the trash before the purge job deletes it ([ADR 0062]). From M8 the same value also delays the purge of a deleted user |
 | `RUST_LOG`                                | `info`                | Log filter (`tracing`). The log is JSON lines on stdout        |
 
-Later milestones add the settings named in the sections below (`GTT_DEFAULT_QUOTA_BYTES`,
-`GTT_SGDB_CACHE_MAX_BYTES` and others).
+M7 adds the four settings marked M7 above. M8 adds the settings named in the sections below
+(`GTT_SGDB_CACHE_MAX_BYTES` and others).
 
 ### Security headers and request limits
 
@@ -209,7 +286,9 @@ Every response carries:
 
 - `Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none';
   frame-ancestors 'none'; form-action 'self'`. The SPA has no inline scripts, and SGDB images come through the proxy,
-  so `'self'` is enough. `frame-ancestors 'none'` stops clickjacking of the OAuth approval page.
+  so `'self'` is enough. `frame-ancestors 'none'` stops clickjacking of the OAuth approval page. From M7 the header
+  layer keeps a CSP that a handler already set, instead of replacing it: the download routes send
+  `Content-Security-Policy: sandbox` ([§ Downloads](#downloads)).
 - `X-Content-Type-Options: nosniff`.
 - `Referrer-Policy: no-referrer`. The setup and invite pages carry a token in the URL, and the token must not leak to
   other sites through the `Referer` header.
@@ -224,9 +303,16 @@ Limits ([ADR 0039]):
   - JSON: 64 KiB. In M5 this limit covers every route, as a router layer (`RequestBodyLimitLayer`) plus
     `DefaultBodyLimit`.
   - `sessions:batch` and `games:resolve`: 256 KiB (M6, [ADR 0047])
-  - snapshot manifests: 16 MiB (M7, layered on its route)
-  - upload chunks: `chunk_size` (M7)
+  - snapshot manifests: 16 MiB (M7)
+  - upload chunks: `chunk_size`, 4 MiB (M7)
+  - `blobs:check`: 256 KiB (M7)
   - avatars: 10 MiB (M8)
+  - From M7 the limit is matched by path pattern, not only by exact path: `PATCH /api/v1/uploads/{id}` gets the chunk
+    size, `POST /api/v1/user-games/{id}/snapshots` 16 MiB, `POST /api/v1/blobs:check` 256 KiB, and every other path
+    keeps 64 KiB. Each of these routes also sets its own `DefaultBodyLimit`, because the router-wide layer refuses a
+    large `Content-Length` before any handler runs ([ADR 0060]).
+  - The upload chunk is read with its own reader, not `ApiJson`: a body over the chunk size is `413 request.too_large`
+    and a stalled body is `408 request.timeout`.
 - A general rate limiter covers every route: per client IP 600 requests a minute (burst 300), plus per session token
   300 a minute (burst 120) when a session cookie is sent. The token limit keys the cookie value the request
   presents, valid or not; an IPv6 client is keyed by its /64, as in the login limits. A bearer request is keyed by the
@@ -248,9 +334,17 @@ cleartext HTTP/2 on one port:
 | Idle keep-alive (HTTP/1)   | 10 s after the last response  | The connection is closed. hyper restarts the head timer after each response |
 | HTTP/2 keep-alive          | a ping every 20 s, 10 s to answer | A peer that does not answer is dropped. HTTP/2 has no idle timeout |
 | Request body               | 10 s between two parts        | `408 request.timeout`                                           |
-| Whole request              | 30 s                          | `408 request.timeout`, with the security headers                |
+| Whole request              | 30 s                          | `408 request.timeout`, with the security headers. From M7 it ends when the handler returns the response head; a streamed download body is not covered |
+| Download stall (M7)        | 30 s                          | The server takes nothing from the client for 30 s: the producer stops and the response ends. Applies to the archive and blob bodies ([§ Downloads](#downloads)) |
 | Open connections           | `GTT_MAX_CONNECTIONS` (1024)  | The server stops accepting until one closes; new ones wait in the kernel's backlog |
 | Shutdown (SIGTERM, Ctrl-C) | 10 s                          | The server stops accepting and lets open requests finish, then closes what is left |
+
+Uploads keep the limits above. The `chunk_size` is 4 MiB, and a client sends at most that much per `PATCH`. At about
+1.1 Mbit/s or faster a chunk arrives within the 30 s limit. On a slower line the client sends smaller chunks, which the
+server accepts (any length from 0 to `chunk_size`). Downloads differ: a 4 GiB blob cannot download in 30 s, so the 30 s
+limit covers only the work up to the response head (the ownership and permission checks, the manifest query). The
+body then streams through a bounded channel for as long as the client keeps taking it. A client that takes nothing for
+30 s loses the response, and the server holds no file open and no task for it ([ADR 0060]).
 
 The middleware order, from the outside in: request log (method and path only), request context (client IP and TLS
 status, then the security headers on the way out), request timeout, general rate limiter, body timeout, body limit,
@@ -585,7 +679,21 @@ Parameters of the `/oauth/authorize` request (step 4):
     repository-delete dialog: `<username>/<game display name>`. The unlock is valid for that `user_game` only, for
     15 minutes, and is stored in `admin_save_unlocks`, so it stays valid when more than one replica runs. While it
     lasts, the admin can browse that game's snapshots and download them. Every unlock and every download is written to
-    `audit_log`. Admins can always see storage usage per user without unlocking.
+    `audit_log`. Admins can always see storage usage per user without unlocking. Details ([ADR 0064]):
+    - The unlock is for one admin and one user game. Another admin needs their own. A new unlock while one is live adds
+      a row with a new expiry.
+    - The string must equal `<username>/<display name>` exactly: no trimming and no case folding. A wrong string is
+      `422 admin.confirmation_mismatch` and writes no audit row. The right one answers `201 { expires_at }`.
+    - At most 10 unlock attempts a minute per admin, counted in memory per replica ([ADR 0053]); more get
+      `429 rate_limited`.
+    - `GET /api/v1/admin/users/{id}/user-games` lists a user's games with their display names, snapshot counts and sizes
+      without an unlock. The admin needs the name to type the string, and the name and the size say nothing about what
+      the saves hold.
+    - With a live unlock, the admin can list every snapshot of that game (the trash included), read a manifest and
+      download an archive. Without one: `403 admin.unlock_required`. A snapshot of another game is `404`, whatever the
+      admin unlocked.
+    - The admin routes download only archives, not single blobs, so each download is one audit entry that names the
+      snapshot. They are read-only: an admin cannot delete, undelete or purge another user's snapshots.
   - The user is not notified of an unlock, and cannot read the audit entries about their own data. The audit log is
     for admins only.
 - **Audit log.** Every admin write adds one `audit_log` row: the actor, the action, the target, details without
@@ -594,7 +702,9 @@ Parameters of the `/oauth/authorize` request (step 4):
   `user.bootstrap` and `user.register` (a self-registration; its actor is the new user). M6 adds `device.pair` (actor:
   the user), `device.revoke`, `device.update` (a rename or a permission change), `device.token_replay` and
   `device.code_reuse`, and the `reset-password` command writes `user.password_reset` with no actor
-  ([ADR 0043], [ADR 0049]). M8 adds `user.delete_request` (actor: the admin or the user),
+  ([ADR 0043], [ADR 0049]). M7 adds `user.quota` (target: the user; `{ old, new }` in bytes, `null` for unlimited),
+  `save.unlock` (target: the user game; `{ user_id, expires_at }`) and `save.download` (target: the user game;
+  `{ user_id, snapshot_id }`), each with the admin as actor ([ADR 0064]). M8 adds `user.delete_request` (actor: the admin or the user),
   `user.delete_cancel` and `user.purge` (no actor), none of which holds the email or the username ([ADR 0056]).
   An audit row whose actor is a deleted user shows "deleted user" and the ID. Game mapping and session sync write no audit rows: they are the user's own data. A request that changes
   nothing (the same value again) writes no row. A `PATCH` that disables or enables a user and also changes the
@@ -606,59 +716,117 @@ Parameters of the `/oauth/authorize` request (step 4):
 Each `devices` row has `can_upload` and `can_download` (both default `true`) and `revoked_at`. A user can rename a
 device, make it upload-only or revoke it from the web UI (`PATCH` and `DELETE /api/v1/devices/{id}`). Revoking a
 device also revokes its session, and a revoked device cannot be changed (`409 devices.revoked`). M6 stores and shows
-the two permissions; M7 enforces them on uploads and downloads ([ADR 0043]).
+the two permissions; M7 enforces them on uploads and downloads ([ADR 0043], [ADR 0060]):
+
+| Permission     | Routes that need it |
+|----------------|---------------------|
+| `can_upload`   | `POST /api/v1/uploads`, `PATCH` and `HEAD /api/v1/uploads/{id}`, `POST /api/v1/uploads/{id}/complete`, `POST /api/v1/blobs:check`, `POST /api/v1/user-games/{id}/snapshots` |
+| `can_download` | `GET /api/v1/user-games/{id}/snapshots`, `GET /api/v1/snapshots/{id}`, `GET /api/v1/snapshots/{id}/archive`, `GET /api/v1/blobs/{id}` |
+
+A device without the permission gets `403` with `devices.upload_not_allowed` or `devices.download_not_allowed`. A
+session needs no device permission. Snapshot reads need `can_download`, so an upload-only device cannot read the saves
+that other devices stored. The user game list, `me/storage` and `devices/me` work for every device. The list shows
+`snapshot_count` and `latest_snapshot_at`, which say that saves exist and not what they hold.
 
 ## Save storage
 
 Save backups are content-addressed snapshots, matching the desktop ([ADR 0006]). Schema:
-[cloud-schema.md](../data/cloud-schema.md).
+[cloud-schema.md](../data/cloud-schema.md). The design below is decided in [ADR 0059] to [ADR 0064] and planned for M7
+(S1). The routes are in [§ API routes (M7)](#api-routes-m7).
 
 ### Blob storage
 
-- Blobs live on the data volume at `/data/blobs/<k0k1>/<storage_key>`. `storage_key` is a random UUID made by the
-  server, never a path the user supplied and never the hash itself.
+- **The data volume.** `GTT_DATA_DIR` is required to serve from M7 (the image sets `/data`). At start the server
+  creates `blobs/` and `tmp/uploads/` under it (mode `0700`), writes a probe file in `tmp/uploads/`, renames it into
+  `blobs/` and deletes it. A failure stops the server with a clear error. The rename from the temp folder to the blob
+  folder must be atomic, so both must be on one filesystem, and a wrong mount should fail at start, not at the first
+  upload ([ADR 0061]).
+- **All replicas mount the same data volume.** It must be a filesystem with an atomic `rename` and coherent writes
+  between the replicas (a local volume on one host). An upload's chunks can reach different replicas, and a blob stored
+  by one is downloaded through another. NFS and similar filesystems are not supported.
+- Blobs live at `<data>/blobs/<k0k1>/<storage_key>`, where `<k0k1>` is the first two hex digits of `storage_key`.
+  `storage_key` is a random UUID made by the server, never a path the user supplied and never the hash itself. Temp
+  files are `<data>/tmp/uploads/<upload_id>`. Files are created with mode `0600`.
 - **No deduplication across users.** It would let one user check whether another user stores a given file. Each user
   gets deduplication within their own blobs, through the unique key `(user_id, sha256)`.
-- A `BlobStore` trait hides the filesystem, so an S3-compatible backend can be added later without changing the API.
+- A `BlobStore` trait hides the filesystem: open a temp file, write at an offset, read a range, promote a temp file
+  to a blob, delete a blob, and list files for the orphan sweep. An S3-compatible backend can implement it later
+  without changing the API.
 
 ### Upload protocol (resumable, atomic)
 
+The headers follow the [tus](https://tus.io) core protocol, so a tus client library works without changes. The
+server sends `Tus-Resumable: 1.0.0` on the upload routes. A request may leave the header out; another value gets
+`412 uploads.tus_version`.
+
 1. **`POST /api/v1/uploads`** with `{ sha256, size }`.
+   - A `size` over `GTT_MAX_BLOB_BYTES` is `422 uploads.blob_too_large`.
    - If the user already has a blob with this hash, the server answers `{ status: "exists", blob_id }` and no bytes
-     move.
-   - Otherwise, it creates an `upload_sessions` row and a temp file `/data/tmp/uploads/<upload_id>`, then answers
-     `{ status: "created", upload_id, offset: 0, chunk_size }`.
-2. **`PATCH /api/v1/uploads/{id}`** with headers `Upload-Offset: <n>` and `Content-Type: application/offset+octet-stream`,
-   and one chunk as the body.
-   - The server appends the chunk only if `<n>` equals the current offset. Otherwise it returns `409` with the real
-     offset.
-   - The server locks the upload session row (`SELECT … FOR UPDATE`) while it appends. Two concurrent `PATCH`
-     requests for one upload then cannot interleave their bytes.
-   - A chunk that would go past `expected_size` is rejected with `413`.
-   - The server hashes each chunk as it arrives, and keeps the running SHA-256 state in memory for the open session.
-3. **`HEAD /api/v1/uploads/{id}`** returns `Upload-Offset`. The client calls it to resume after a dropped connection.
-4. **`POST /api/v1/uploads/{id}/complete`.** The server checks the size and the SHA-256. It uses the running hash from
-   step 2, and re-reads the temp file only if that state was lost, for example after a restart. Hashing a large file
-   again on every completion would double the disk reads. All hashing runs on the blocking thread pool.
-   - On a match, it renames the temp file to its blob path (same filesystem, so the rename is atomic) and inserts the
-     `blobs` row in one transaction.
-   - On a mismatch, it marks the session `failed` and deletes the temp file.
+     move. If the blob's `unreferenced_since` is set, it becomes now, so GC cannot delete a blob that the client was
+     just told it need not upload ([§ Versioning and deletion](#versioning-and-deletion)).
+   - If the user has an open upload with the same hash and size, the server answers it again: `201` with its current
+     offset. A desktop that lost its local upload state resumes instead of reserving the quota twice.
+   - A `size` of 0 stores the empty blob at once and answers `exists`. There is nothing to send.
+   - Otherwise, in one transaction that first locks the user's row (`SELECT … FROM users … FOR UPDATE`), the server
+     checks the open upload count, the quota and the free space, then inserts the `upload_sessions` row and creates the
+     temp file. It answers `201 { status: "created", upload_id, offset: 0, chunk_size, expires_at }`.
+2. **`PATCH /api/v1/uploads/{id}`** with headers `Upload-Offset: <n>` and `Content-Type: application/offset+octet-stream`
+   (another type is `415 uploads.content_type`), and one chunk of at most `chunk_size` (4 MiB) as the body.
+   - **The server reads the chunk first.** It reads the body into memory before it touches the database. Each replica
+     has 32 chunk slots, and each user can hold at most 4 of them at once. A request that finds no slot within 5 s gets
+     `503 uploads.busy` with `Retry-After: 1`. The row lock is then held only for the disk write, not while a slow
+     client sends, and the slots cap the chunk memory at 128 MiB per replica.
+   - In one transaction, the server locks the upload row (`SELECT … FOR UPDATE`). An upload that is not open is
+     `409 uploads.not_open`. A `<n>` other than the current offset is `409 uploads.offset_mismatch`, with the real
+     offset in `details` and in the `Upload-Offset` header. A chunk that would go past `expected_size` is
+     `413 uploads.size_exceeded`. The lock makes two concurrent `PATCH` requests for one upload unable to interleave
+     their bytes.
+   - It writes the chunk at `received_size` and cuts the file to the new length, on the blocking pool. A crash between
+     the write and the commit leaves extra bytes that the next write overwrites.
+   - **The hash state lives in the row.** The server loads the SHA-256 state from `upload_sessions.hash_state`, feeds it
+     the chunk, and stores it back (the serialized state of `sha2`) with the new `received_size`, in the same
+     transaction. Any replica can take the next chunk, a restart loses nothing, and completion never re-reads the file.
+   - **The chunk that reaches the declared size completes the upload** in the same request. The answer is still `204`
+     with `Upload-Offset`; on a hash mismatch it is `422 uploads.hash_mismatch`. Tus core has no completion step, so a
+     tus client works unchanged, and a small file takes two requests instead of three.
+3. **`HEAD /api/v1/uploads/{id}`** returns `Upload-Offset`, `Upload-Length` and `Cache-Control: no-store`. The client
+   calls it to resume after a dropped connection.
+4. **`POST /api/v1/uploads/{id}/complete`**, for an upload whose last answer was lost. It is idempotent: a completed
+   upload answers `{ blob_id }` again.
+
+Completion, at the last chunk or at step 4:
+
+- The server finalizes the stored hash state and checks the size and the SHA-256. On a mismatch it marks the upload
+  `failed` and deletes the temp file. Hashing of a chunk runs on the blocking thread pool.
+- The quota check runs again, because an admin may have lowered the quota. Over it, the upload fails with
+  `403 storage.quota_exceeded`.
+- It runs `fsync` on the temp file, inserts the `blobs` row (`unreferenced_since = now`), renames the file to its blob
+  path (same filesystem, so the rename is atomic), runs `fsync` on the folder, and commits. If the user stored the same
+  hash meanwhile (another upload won), the temp file is deleted and the upload points at the existing blob.
+- A rename that happened before a failed commit leaves a file with no row. The orphan sweep removes it
+  ([§ Versioning and deletion](#versioning-and-deletion)).
 
 Rules:
 
 - A partial upload is never readable. Temp files are not reachable through any download endpoint.
-- Upload sessions expire after 24 h. A background job deletes expired sessions and their temp files.
-- **Quotas and disk space.** Without these limits, one account could fill the data volume.
+- An upload expires 24 h after it was created, whatever its progress. Every 10 minutes a job marks the open uploads
+  past `expires_at` as `expired` and deletes their temp files. Their reservations stop counting at once, because only
+  `open` uploads count.
+- **Quotas and disk space.** Without these limits, one account could fill the data volume ([ADR 0061], [ADR 0064]).
   - Admins set per-user storage quotas. New users get the server-wide default `GTT_DEFAULT_QUOTA_BYTES` (default
-    10 GiB). An admin must set "unlimited" (`NULL`) by hand.
-  - At step 1, the quota check counts the user's stored blobs plus the `expected_size` of all of their open upload
-    sessions. Several sessions opened in parallel then cannot each pass the check and together go over the quota. The
-    check runs again at step 4.
-  - A user can have at most 8 open upload sessions. One blob can be at most `GTT_MAX_BLOB_BYTES` (default 4 GiB).
-  - The server refuses new upload sessions when the data volume has less than `GTT_MIN_FREE_BYTES` free (default
-    2 GiB).
-- The headers follow the [tus](https://tus.io) core protocol. A tus client library can be used later without changes
-  to the server.
+    10 GiB), whichever way they are created. An admin must set "unlimited" (`NULL`) by hand.
+  - **The user lock.** The quota check counts the user's stored blobs plus the declared sizes of all their open
+    uploads, plus the new one. The user row lock makes the check and the insert one step, so uploads created in
+    parallel cannot each pass the check and together go over the quota (`403 storage.quota_exceeded`, with
+    `details: { quota_bytes, used_bytes, reserved_bytes }`). The check runs again at completion.
+  - **Existing users.** Before M7 users are created without a quota, so every existing user has `NULL`, which meant
+    nothing because no one could set a quota. The M7 migration sets every `NULL` quota to 10 GiB, the default of
+    `GTT_DEFAULT_QUOTA_BYTES`. A migration cannot read the setting, so an operator with another default changes the
+    quotas on the admin pages.
+  - A user can have at most 8 open uploads (`409 uploads.too_many_open`). One blob can be at most
+    `GTT_MAX_BLOB_BYTES` (default 4 GiB).
+  - The server refuses new uploads when the data volume has less than `GTT_MIN_FREE_BYTES` free (default 2 GiB):
+    `503 storage.disk_full` with `Retry-After: 600`.
 
 ### Snapshots
 
@@ -671,11 +839,26 @@ The desktop commits a snapshot only after all its blobs exist:
   "files": [{ "path": "slot1.sav", "sha256": "…", "size": 1234, "mtime": "…" }] }
 ```
 
-- **Idempotency.** `(device_id, client_snapshot_id)` is unique, so a retry returns the existing snapshot.
-- **Validation.** If any referenced hash has no blob, the server answers `422` with the list of missing hashes.
-  Hashes are looked up only among the caller's own blobs.
-- **Size limits.** A manifest can list at most 100 000 files. `POST /api/v1/blobs:check` accepts at most 1 000 hashes
-  per call.
+`trigger` is `auto`, `manual`, `pre_restore` or `cloud_restore`.
+
+- **Idempotency.** `(device_id, client_snapshot_id)` is unique. A retry answers `200` with the stored snapshot, also
+  when it is in the trash. A new snapshot is `201`.
+- **Checks, before any write.** The server runs the shared functions of `protocol` ([ADR 0059]). Any failure is
+  `422 snapshots.invalid_manifest` with the reason and the index of the first bad file.
+  - A manifest lists at most 100 000 files.
+  - Every path is valid (the rules below), and no two paths are equal or equal after case folding.
+  - `created_at` is not before 2000-01-01 and at most 5 minutes ahead.
+  - A snapshot with no files is valid: an empty save folder is a state the desktop can restore.
+- **Blobs.** In one transaction, the server locks the user's blobs that the manifest names (`FOR UPDATE`, in ID order,
+  so two commits cannot deadlock), sets their `unreferenced_since` to `NULL`, and inserts the snapshot and its entries.
+  The locked rows are the truth: a hash with no locked row is missing, and the answer is `422 snapshots.missing_blobs`
+  with every missing hash once. Hashes are looked up only among the caller's own blobs. A size that differs from the
+  blob's is `snapshots.invalid_manifest` with `size_mismatch`.
+- After the commit, retention runs for that game in its own transaction. Its failure is logged and does not fail the
+  commit.
+- **Size limits.** `POST /api/v1/blobs:check` accepts at most 1 000 hashes per call and answers the missing ones. For
+  each existing blob whose `unreferenced_since` is set, it sets that column to now (the grace period of
+  [§ Versioning and deletion](#versioning-and-deletion)).
 - **Path validation.** The server checks each path. A valid path:
   - is relative and uses only `/` as the separator
   - has no `..` segment and no empty segments
@@ -684,43 +867,101 @@ The desktop commits a snapshot only after all its blobs exist:
     `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension)
   - is at most 1024 bytes long
 
-  Within one snapshot, no two paths may differ only in case, because the snapshot must restore on Windows. The desktop
-  applies the same rules ([desktop.md § Restore](desktop.md#restore)).
+  Within one snapshot, no two paths may differ only in case, because the snapshot must restore on Windows. The path
+  rules and the manifest check are pure functions in the `protocol` crate, so the server refuses exactly what the
+  desktop refuses. The desktop applies the same rules ([desktop.md § Restore](desktop.md#restore)).
+- **Reads.** `GET /api/v1/user-games/{id}/snapshots` lists the live snapshots, newest first. `GET /api/v1/snapshots/{id}`
+  returns the manifest. The user game list gains `snapshot_count` and `latest_snapshot_at`, for the desktop's "Restore
+  saves from an existing game?" step ([sync.md § Game mapping](sync.md#game-mapping)).
 
 ### Versioning and deletion
 
 - Every snapshot is a version. Restoring an older snapshot never deletes newer ones.
-- Deleting a snapshot is a soft delete (`deleted_at`). Deleted snapshots stay in a trash view for
-  `GTT_TRASH_RETENTION_DAYS` (default 30), then a job purges them.
-- After a purge, blobs that no live or trashed snapshot references (and that are not a profile picture) are deleted.
-  - **Grace period.** `blobs.unreferenced_since` is set when a blob loses its last reference, and when a new blob is
-    stored. GC deletes only blobs whose `unreferenced_since` is more than 24 hours old. A client may have just been
-    told `exists` by `POST /uploads` or `blobs:check`, or may be between upload and commit. The grace period stops GC
-    from deleting that blob under it.
-  - **Locking.** A snapshot commit sets `unreferenced_since = NULL` on every blob it references, in the same
-    transaction as the snapshot insert. GC re-checks the references and deletes with `FOR UPDATE SKIP LOCKED`. A commit
-    and GC therefore never both win. If a commit references a blob that is already gone, it gets the normal `422`.
+- **The trash.** `DELETE /api/v1/snapshots/{id}` and retention set `deleted_at`. A snapshot in the trash is in no list
+  but the trash, is not downloadable by the user, and still references its blobs, so it still counts against the
+  quota.
+  - **Undelete** (`:undelete`) clears `deleted_at` and sets `save_snapshots.kept = true`. Retention never expires a
+    kept snapshot; the user can still delete it. Without `kept`, the next retention run would put the snapshot straight
+    back into the trash.
+  - **Purge** (`:purge`) deletes a snapshot in the trash for good, so the user can free quota at once.
+  - **The purge job** deletes the snapshots whose `deleted_at` is older than `GTT_TRASH_RETENTION_DAYS` (default 30).
+  - Purging a snapshot deletes it with its entries (`ON DELETE CASCADE` on `save_snapshot_entries.snapshot_id`), and
+    sets `unreferenced_since = now()` on each of its blobs that no other entry references and that is not a profile
+    picture.
+- **Blob GC.** Blobs that no live or trashed snapshot references (and that are not a profile picture) are deleted
+  after a grace period ([ADR 0062]).
+  - **Grace period.** `blobs.unreferenced_since` is set when a blob is stored and when it loses its last reference.
+    GC deletes only blobs whose `unreferenced_since` is more than 24 hours old. A client may be between upload and
+    commit, and the grace period stops GC from deleting that blob under it.
+  - **Telling a client that a blob exists refreshes the period.** `POST /uploads` with an `exists` answer and
+    `blobs:check` set `unreferenced_since = now()` on each existing blob whose `unreferenced_since` is set. A blob that
+    has been unreferenced for 23 hours would otherwise be deleted an hour after the client was told it need not upload
+    it, and the commit would fail with `missing_blobs`.
+  - **Locking.** GC selects candidates (`unreferenced_since < now() - 24 h`, partial index) with
+    `FOR UPDATE SKIP LOCKED`, then in the same transaction checks again that no entry references each one and that it
+    is not a profile picture, and deletes the rows that pass. A blob that turned out to be referenced gets
+    `unreferenced_since = NULL`. The file is deleted after the commit. A commit that locks a blob first makes GC skip
+    it; GC that deletes a blob first makes the commit find no row and answer `missing_blobs`. A commit and GC therefore
+    never both win. The foreign key from `save_snapshot_entries` to `blobs` is a last guard. A test runs a commit and
+    GC at the same time on the same blob, in both orders.
   - **Cost.** GC reads only rows with `unreferenced_since` set (partial index). It does not scan every blob.
+  - **Orphan sweep.** Once a day, files under `blobs/` that have no row, and files under `tmp/uploads/` that have no
+    open upload, are deleted when they are older than 24 hours. A crash between a rename and a commit, or between a
+    row delete and a file delete, leaves such files. The age rule keeps the sweep away from a completion that is
+    running.
 - **Retention.** The server applies the same two policies as the desktop
   ([desktop.md § Retention](desktop.md#retention)): newest N and/or newer than X days, one policy for auto snapshots
-  and one for manual snapshots. When a game is first mapped, the server copies both policies from the desktop's
-  `game_backup_config`. After that, the two sides are configured separately.
+  (`auto`) and one for manual snapshots (`manual`, `pre_restore` and `cloud_restore`). The newest live snapshot of a
+  game is never expired. The decision is a pure function in `protocol`, on `client_created_at` and the server's clock.
+  - **Retention moves what it expires to the trash**, as a user delete does. It never deletes a snapshot for good.
+  - **Where the policy comes from.** `games:resolve` and `:map` take an optional `retention` (both policies). The
+    server uses it only when that call creates the user game. After that, the two sides are configured separately.
+    A game mapped before M7 has the column defaults of `user_games`: auto keeps snapshots newer than 30 days, manual
+    keeps everything.
+  - **The web UI edits both policies** per game (`PUT /api/v1/user-games/{id}/retention`), with the desktop's ranges
+    (newest N: 1 to 1 000; newer than X days: 1 to 3 650; `and` or `or`). With `dry_run: true` the server answers how
+    many snapshots the new policies would move to the trash, and saves nothing. A save runs retention for the game at
+    once.
+  - **Runs:** after each commit (for that game), after a policy change, and in a daily job.
+- **Jobs.** Every replica starts every job. Each run first takes a Postgres advisory lock for its job
+  (`pg_try_advisory_lock`, one key per job) and skips the run when another replica holds it. The jobs are safe to run
+  twice, but two replicas that sweep the same files only waste work. The list is in [§ Deployment](#deployment).
 
 ### Downloads
 
-- `GET /api/v1/snapshots/{id}/archive` streams the snapshot as a zip that is built on the fly. It uses no temp file and
-  sets a safe `Content-Disposition` file name.
-- `GET /api/v1/blobs/{id}` returns a single file, for the desktop's restore.
-- Both endpoints check ownership and, for device tokens, `can_download`.
+- `GET /api/v1/snapshots/{id}/archive` streams the snapshot as a zip that is built on the fly ([ADR 0063]).
+  - `async_zip` writes the zip with the `stored` method on the tokio side, into a bounded channel that is the response
+    body. There is no temp file and no blocking thread per download.
+  - Zip64 records are written when an entry or the archive passes the 4 GiB or 65 535-entry limits.
+  - Entry names are the snapshot paths, and entry times are the files' `mtime`.
+  - A blob file that is missing or shorter than its row says ends the stream with an error and a log line. The client
+    sees a broken download, never a zip with a wrong file in it.
+  - **Archive cost.** The zip is not compressed. Save files are often compressed already, and compressing them again
+    would make every download CPU-bound. A user can run at most 2 archive downloads at once, counted per replica
+    ([ADR 0053]). A third gets `429 rate_limited` with `Retry-After: 5`. An admin's archive downloads count for the
+    admin.
+- `GET /api/v1/blobs/{id}` returns a single file, for the desktop's restore. It sends `Content-Length`,
+  `Accept-Ranges: bytes` and an `ETag` that is the quoted SHA-256. One `Range: bytes=a-b` (or `a-`, or `-n`) answers
+  `206` with `Content-Range`. A range outside the file is `416 request.range_not_satisfiable` with
+  `Content-Range: bytes */<size>`. Several ranges are answered as no range (`200` and the whole file). The desktop
+  resumes a large restore download with one range; an archive download starts over.
+- Both endpoints check ownership and, for device tokens, `can_download`. The admin archive route needs the unlock
+  ([§ Roles and permissions](#roles-and-permissions)).
+- **Timeouts.** The 30 s request limit covers the work up to the response head. The body then streams, and a client
+  that takes nothing for 30 s loses it ([§ Security headers and request limits](#security-headers-and-request-limits)).
 - **No inline rendering.** A save file can contain anything, including HTML or SVG, and it is served from the same
   origin as the web UI. Rendered inline, it would run as a script with the viewer's session cookie. The admin download
-  path would turn this into stored XSS against admins. Both endpoints therefore send:
+  path would turn this into stored XSS against admins. Both endpoints and the admin archive therefore send:
   - `Content-Type: application/octet-stream` (the archive uses `application/zip`)
-  - `Content-Disposition: attachment`
+  - `Content-Disposition: attachment; filename="…"; filename*=UTF-8''…`. The plain `filename` has only ASCII letters,
+    digits, `-`, `_` and `.`; every other character becomes `_`, and it is at most 100 characters. `filename*` carries
+    the real name, percent-encoded. A blob is named after its SHA-256. An archive is named
+    `<game>-<YYYYMMDD-HHMMSS>.zip`, after the game's display name and the snapshot's time.
   - `X-Content-Type-Options: nosniff`
-  - `Content-Security-Policy: sandbox`
-- **Archive cost.** The zip uses the `stored` method, with no compression. Save files are often compressed already,
-  and compressing them again would make every download CPU-bound. A user can run at most 2 archive downloads at once.
+  - `Content-Security-Policy: sandbox`. The security header layer keeps this policy instead of replacing it with the
+    site's. The site's policy allows scripts from the origin; `sandbox` gives the response a unique origin with no
+    scripts, so even a browser that ignores `attachment` cannot run the file with the user's cookie.
+  - `Cache-Control: no-store`, as on every `/api/` answer.
 
 ## Game identity
 
@@ -924,7 +1165,7 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   - dashboard
   - games and stats (M6)
   - sessions (M6)
-  - saves: browse snapshots, download as zip, delete, trash
+  - saves: browse snapshots, download as zip, delete, trash, retention (M7, [ADR 0065])
   - devices: rename, permissions, revoke (M6)
   - profile and avatar
   - privacy: default visibility, private session
@@ -938,9 +1179,30 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   `game_sessions`; from M8 the all-time totals read the rollup ([ADR 0055]). The user's own totals count every visibility, with overlaps merged across
   devices and sources ([§ Rankings](#rankings)), plus the imported offsets in the all-time total. The server uses
   `jiff` with its bundled time zone database, because the image has no `/usr/share/zoneinfo`. `/` goes to `/games`.
+- **M7 pages** ([ADR 0065]), planned for S1:
+  - **Saves** (`/saves`), a new entry in the navigation: the games with snapshots (count, newest snapshot, size) and
+    the user's storage use against the quota (`GET /api/v1/me/storage`).
+  - **A game's saves** (`/saves/:userGameId`): the snapshots, newest first, in pages, with time, trigger, device, file
+    count, size and a "Kept" mark. Each row opens its file list (the manifest) and has **Download zip** and **Delete**
+    (moves to the trash, after a confirmation that says so). The game page (`/games/:id`) links here.
+  - **Retention**, a section of the game's saves page: "Keep the newest [N] snapshots [and | or] snapshots newer than
+    [X] days", once for auto and once for manual snapshots. **Save** first asks the server with `dry_run`; when
+    snapshots would move to the trash, a confirmation names the number.
+  - **Trash** (`/saves/trash`): every snapshot in the trash, with its game, the time it was deleted and the time it
+    will be purged, and **Restore** and **Delete permanently** (with a confirmation that says it cannot be undone).
+  - **Downloads** are a plain link to the archive route. The browser saves the stream with its own progress and the
+    page never holds the zip in memory. The cookie is sent because the link is on the same origin. A download that
+    fails half way is the browser's to retry.
+  - **Admin storage** (`/admin/storage`): every user with usage, reserved bytes, quota and snapshot counts, largest
+    first, and the free space of the data volume.
+  - **Admin user page:** the usage, the quota field with **Unlimited**, and a link to the user's saves.
+  - **Admin save access** (`/admin/users/:id/saves`): the user's games. **Open saves…** opens a dialog that explains
+    the audit entry and asks for `<username>/<game display name>`; the button stays disabled until the text matches.
+    After the unlock, the page lists the game's snapshots (the trash included, marked), their file lists and
+    **Download zip**, with the time left on the unlock. When it runs out, the page goes back to the dialog.
 - **Admin pages:** users (create, disable, roles, password reset), invites and registration mode come with M5. Storage
-  usage per user, quotas, save access with the confirmation string, audit log, SGDB proxy status, catalog merge, and
-  deleting a user with its cancel ([ADR 0056]) come later.
+  usage per user, quotas and save access with the confirmation string come with M7. The audit log view, SGDB proxy
+  status, catalog merge, and deleting a user with its cancel ([ADR 0056]) come later.
 - **Deleting an account** (M8): the profile page has **Delete account**, behind the current password. It says that
   the account is disabled at once and removed after 30 days, and that an admin can stop it until then.
 - **Rankings** appear on game pages and on a server-wide leaderboard page.
@@ -1066,9 +1328,11 @@ volumes:
   user (uid 65532), owns `/data`, and exposes `8080`. The binary belongs to root, so the server cannot replace itself.
   The image has no shell and no `curl`. `.dockerignore` is an allow list, and it takes `.env*`, `*.local`, `*.pem` and
   `*.key` files out again, also inside the folders that it puts back in ([ADR 0042]). The Dockerfile has no `VOLUME`
-  line: the server writes nothing to `/data` before M7, and `VOLUME` makes Docker create an anonymous volume at every
-  `docker run` without `-v`. A named volume that is first mounted on `/data` takes the owner of the image's
-  directory, so the server can write to it. CI builds the image, starts it against Postgres, and pushes nothing.
+  line, because `VOLUME` makes Docker create an anonymous volume at every `docker run` without `-v`. Before M7 the
+  server writes nothing to `/data`. From M7 it writes blobs and temp files there, and it refuses to start when it cannot
+  ([§ Blob storage](#blob-storage)). A volume on `/data` is then required, or the saves are lost with the container;
+  use a named volume. A named volume that is first mounted on `/data` takes the owner of the image's directory, so the
+  server can write to it. All replicas mount the same volume ([ADR 0061]). CI builds the image, starts it against Postgres, and pushes nothing.
 - **Healthcheck.** `HEALTHCHECK CMD ["/cloud-server", "healthcheck"]`, every 30 s, with a timeout of 5 s, a start
   period of 20 s and 3 retries. The subcommand reads `GTT_BIND` only (not the database URL), connects to the loopback
   address of its family (`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`) or to a specific bind address, sends
@@ -1087,11 +1351,24 @@ volumes:
     more than a day ago.
   - Every day: delete expired `sgdb_cache` rows.
   - Every hour, only with an SGDB key: verify up to 50 unverified catalog games ([§ Game identity](#game-identity)).
+  - M7 jobs ([ADR 0062]). Every replica starts each of them, and each run takes a Postgres advisory lock for its job
+    first (`pg_try_advisory_lock`) and skips the run when another replica holds it:
+
+    | Job                          | When                                     |
+    |------------------------------|------------------------------------------|
+    | Upload expiry                | every 10 minutes, the first at once      |
+    | Expired admin unlocks        | every 10 minutes, with the upload expiry |
+    | Trash purge, then blob GC    | every hour                               |
+    | Retention for every game     | daily, about 10 minutes after the start  |
+    | Orphan sweep                 | daily, about 20 minutes after the start  |
+
   - Every day (M8): purge the users whose deletion is older than `GTT_TRASH_RETENTION_DAYS` ([§ Users](#users)).
 - **Database connection.** The server connects to Postgres without TLS: the build has no TLS feature for `sqlx`. Keep
   the database on a private network, as the example does (`internal: true`).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The
-  [operator guide](../guides/cloud-operator.md#backups) says how, and how to restore.
+  [operator guide](../guides/cloud-operator.md#backups) says how, and how to restore. Take the `pg_dump` first, then
+  copy `/data`. Blobs are immutable and GC waits 24 hours, so a copy of `/data` made within 24 hours after the dump
+  holds every blob that a snapshot in the dump references. `tmp/` need not be backed up.
 - **Test database.** `docker/compose.test.yml` runs the pinned Postgres 17 on `127.0.0.1:55432` for the DB tests
   only ([cloud-schema.md § Migrations and tests](../data/cloud-schema.md#migrations-and-tests)).
 
@@ -1114,9 +1391,17 @@ volumes:
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0048]: ../decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 [ADR 0049]: ../decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md
+[ADR 0051]: ../decisions/0051-m6-security-review-decisions.md
 [ADR 0053]: ../decisions/0053-several-replicas-with-limits-per-replica.md
 [ADR 0054]: ../decisions/0054-three-repositories-and-a-published-server-image.md
 [ADR 0055]: ../decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
 [ADR 0056]: ../decisions/0056-disabled-and-deleted-users.md
 [ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
 [ADR 0058]: ../decisions/0058-each-repository-has-its-own-roadmap.md
+[ADR 0059]: ../decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md
+[ADR 0060]: ../decisions/0060-save-storage-routes-limits-timeouts-and-error-codes.md
+[ADR 0061]: ../decisions/0061-uploads-the-blob-store-and-quotas.md
+[ADR 0062]: ../decisions/0062-snapshots-retention-trash-and-blob-gc.md
+[ADR 0063]: ../decisions/0063-downloads-the-streamed-zip-range-and-headers.md
+[ADR 0064]: ../decisions/0064-admin-storage-quotas-and-save-access.md
+[ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md

@@ -79,6 +79,11 @@ decided by the project owner or come from the docs.
   `unreferenced_since = NULL`. The file is deleted after the commit. A commit that locks a blob first makes GC skip it;
   GC that deletes a blob first makes the commit find no row and answer `missing_blobs`. The foreign key from
   `save_snapshot_entries` to `blobs` is a last guard.
+- (lead) **The purge can mark a blob that a commit just referenced.** The purge's update checks for other entries with
+  its own snapshot, so a commit that commits in between is not seen, and the blob gets `unreferenced_since` although it
+  is referenced. This is harmless: GC checks the references again after it locks the row, and then clears the mark.
+  Reason: making the purge lock against commits would add a lock order to every commit for a case that GC already
+  handles.
 - **Orphan sweep.** Once a day, files under `blobs/` that have no row and files under `tmp/uploads/` that have no open
   upload are deleted when they are older than 24 hours. Reason: a crash between a rename and a commit, or between a
   row delete and a file delete, leaves such files; the age rule keeps the sweep away from a completion that is running.
