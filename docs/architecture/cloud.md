@@ -15,12 +15,13 @@ permissions, the audit log, the account and admin pages of the web UI, the image
 M6 built desktop pairing, per-device permissions (stored and shown; M7 enforces them), game identity,
 session sync, the search and game lookup of the SGDB proxy, and the games, sessions, stats and devices pages of the web
 UI ([ADR 0043] to [ADR 0049]). The other sections describe later milestones. They are design only, and no code reads
-them yet:
+them yet. The server's `ROADMAP.md` plans them; this document still names them M7 and M8, the names from before
+the split ([ADR 0058]):
 
-| Milestone | Sections                                                                                       |
-|-----------|------------------------------------------------------------------------------------------------|
-| M7        | Save storage: uploads, snapshots, versioning, downloads, admin access to saves; enforcing the per-device permissions |
-| M8        | Presence and public stats, rankings, profile pictures, the asset and image routes of the SGDB proxy |
+| Milestone | Server roadmap | Sections                                                                        |
+|-----------|----------------|---------------------------------------------------------------------------------|
+| M7        | S1             | Save storage: uploads, snapshots, versioning, downloads, admin access to saves; enforcing the per-device permissions |
+| M8        | S2             | Presence and public stats, rankings, profile pictures, the asset and image routes of the SGDB proxy |
 
 ## HTTP surface
 
@@ -1118,3 +1119,4 @@ volumes:
 [ADR 0055]: ../decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
 [ADR 0056]: ../decisions/0056-disabled-and-deleted-users.md
 [ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
+[ADR 0058]: ../decisions/0058-each-repository-has-its-own-roadmap.md

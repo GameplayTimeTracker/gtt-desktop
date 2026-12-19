@@ -25,13 +25,16 @@ Windows-only WPF app. The rewrite replaces it with two products:
 | [release/README.md](release/README.md)                       | Release checklist for the maintainer, with the release notes of 3.0.0 and the v2.0.0 notice       |
 | [proton-wine-investigation.md](proton-wine-investigation.md) | How Wine and Proton games look to the tracker on Linux (M1 gate)                                  |
 | [decisions/](decisions/README.md)                            | Architecture decision records (ADRs)                                                              |
-| [roadmap.md](roadmap.md)                                     | Milestones, in build order                                                                        |
+| [roadmap.md](roadmap.md)                                     | The project-wide milestones M0 to M6, and where the unfinished ones went                          |
 | [open-questions.md](open-questions.md)                       | Decisions not yet made                                                                            |
 
 ## Status
 
-The rewrite is being built in milestones. [roadmap.md](roadmap.md) says which are done. These documents describe
-the design, and they are updated with the code: where a section names a later milestone, that part is not built yet.
+The rewrite is being built in milestones. Each repository has its own roadmap in `ROADMAP.md` at its root, with
+milestones named D1, D2, … (desktop), S1, S2, … (server) and C1, C2, … (common); [roadmap.md](roadmap.md) is the
+record of the project-wide milestones before them, and maps M7 and M8 to the new ones
+([ADR 0058](decisions/0058-each-repository-has-its-own-roadmap.md)). These documents describe the design, and they are
+updated with the code: where a section names a later milestone, that part is not built yet.
 
 ## Branches and tags
 

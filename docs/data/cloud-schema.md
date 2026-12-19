@@ -485,7 +485,9 @@ later migration adds tables, foreign keys and checks, not columns to them. The o
 | M7 (planned) | `blobs`, `save_snapshots`, `save_snapshot_entries`, `upload_sessions`, `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id` |
 | M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) |
 
-The tables of M6 to M8 follow the [roadmap](../roadmap.md); a milestone may move one when it is built.
+The tables of M7 and M8 follow the plan of S1 and S2 in the server's `ROADMAP.md`
+([where the unfinished milestones went](../roadmap.md#where-the-unfinished-milestones-went)); a milestone may move one
+when it is built.
 
 - **Seed data.** The M5 migration seeds the roles `admin` and `user` and the permissions `users.manage`,
   `server.settings`, `audit.read`, `catalog.merge`, `stats.view_public`, `files.read_any` and `storage.view`.

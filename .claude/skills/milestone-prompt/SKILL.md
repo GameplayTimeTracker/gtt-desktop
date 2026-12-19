@@ -1,7 +1,7 @@
 ---
 name: milestone-prompt
-description: Write a ready-to-paste prompt that starts a new, mostly unattended Claude session implementing one roadmap milestone (M<n>), with Opus and Sonnet subagents picked by task complexity and the open decisions asked up front. Use when the user types /milestone-prompt M<n> or asks for a prompt to start implementing a milestone.
-argument-hint: M<n>
+description: Write a ready-to-paste prompt that starts a new, mostly unattended Claude session implementing one roadmap milestone (D<n>, S<n> or C<n>), with Opus and Sonnet subagents picked by task complexity and the open decisions asked up front. Use when the user types /milestone-prompt D<n> (or S<n>, C<n>) or asks for a prompt to start implementing a milestone.
+argument-hint: D<n> | S<n> | C<n>
 ---
 
 # Milestone kickoff prompt
@@ -11,20 +11,28 @@ Do not start the implementation here; only research and write the prompt.
 
 ## 1. Find the milestone
 
-- The argument names the milestone (`M4`, `4`, …). If there is none, take the first milestone in
-  `docs/roadmap.md` that has no `**Done**` paragraph, and say which one you chose.
+- Each repository has its own roadmap, `ROADMAP.md` at its root, and the milestone's prefix names the repository:
+  `D` is `gtt-desktop`, `S` is `gtt-server`, `C` is `gtt-common`
+  ([ADR 0058](../../../docs/decisions/0058-each-repository-has-its-own-roadmap.md)). The checkouts sit side by side in
+  one folder, so read the roadmap from the sibling checkout when it is not this one. The old names M0 to M6 are done;
+  `docs/roadmap.md` is their record and maps M7 and M8 to the new names.
+- The argument names the milestone (`D1`, `S2`, …). With only a number, or with none, use this repository's prefix;
+  with none, take the first milestone in its `ROADMAP.md` that has no `**Done**` paragraph, and say which one you
+  chose.
 - If the milestone is already done, say so and stop.
-- If the milestone before it is not done, warn the user, and still write the prompt only if they confirm.
+- If the milestone before it, or a milestone in its **Needs** line, is not done, warn the user, and still write the
+  prompt only if they confirm.
 
 ## 2. Research (keep it quick)
 
-- Read the milestone's section in `docs/roadmap.md`, and any gate or note around it.
+- Read the milestone's section in its repository's `ROADMAP.md`, and any gate, note or **Needs** line around it.
 - Read the ADRs and architecture docs that the section links to, and grep `docs/` for other mentions of the
-  milestone (for example "in M4", "until M4") to find promises earlier work made to it.
+  milestone (for example "in S1", "until S1") to find promises earlier work made to it. Grep also for the old name
+  that maps to it in `docs/roadmap.md` (for example M7 for S1 and D1).
 - Check `docs/open-questions.md` for questions that touch this milestone.
 - The project has three repositories, checked out side by side in one folder: `gtt-desktop` (desktop),
   `gtt-server` and `gtt-common` ([overview](../../../docs/architecture/overview.md#repository-layout)). The prompt must
-  say which of them the milestone changes, that a change to `protocol` or `sgdb` lands in `gtt-common` first and gets a
+  say which of them the milestone changes (its prefix names the main one), that a change to `protocol` or `sgdb` lands in `gtt-common` first and gets a
   tag that the others then pin, and that a change to `docs/` or `.claude/skills/` is copied to the other checkouts with
   `scripts/sync-shared.sh` ([ADR 0057](../../../docs/decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md)).
 - Look at `git log --oneline` in each repository for how the last milestone was run (ADRs first, then features, then a security
@@ -43,7 +51,7 @@ recommend. Leave out choices that have an obvious default; the session can pick 
 Output one prompt in a single fenced code block, so the user can copy it. It must stand on its own: the new
 session has not seen this conversation. Write it in plain, direct English. It contains:
 
-1. **Goal.** Implement M<n> of `docs/roadmap.md` on the current branch. Copy in the milestone's bullets, and name
+1. **Goal.** Implement the milestone from its repository's `ROADMAP.md` on the current branch. Copy in the milestone's bullets, and name
    the ADRs and docs to read first.
 2. **Questions first.** Before any code, the session asks all open decisions in one `AskUserQuestion` round
    (several questions in one call, each with a recommended option first). List the decisions you found in step 3
@@ -65,8 +73,8 @@ session has not seen this conversation. Write it in plain, direct English. It co
      in the same `target/` at once. Brief each agent with the goal, files, ADRs and the tests it must add; review
      its diff before committing.
 5. **Finish like the last milestones.** A security review of the whole milestone by an Opus agent, fixing what it
-   finds; a docs pass so the docs match the code; a `**Done.**` paragraph in `docs/roadmap.md` in the style of the
-   earlier ones; then push the branch and watch CI.
+   finds; a docs pass so the docs match the code; a `**Done.**` paragraph in the repository's `ROADMAP.md` in the style of
+   the ones in `docs/roadmap.md`; then push the branch and watch CI.
 6. **Project rules** the session must keep (they are also in memory, but state them):
    - No pull requests: push to the branch directly and watch CI until it passes. If only a Windows test fails,
      rerun just that test with the manual one-test workflow, then do one full CI run.

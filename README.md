@@ -27,7 +27,8 @@ This repository holds GTT Desktop and the shared Vue package `@gtt/ui`. The othe
 - [gtt-server](https://github.com/GameplayTimeTracker/gtt-server): GTT Cloud, the server and its web UI
 - [gtt-common](https://github.com/GameplayTimeTracker/gtt-common): the wire types and the SteamGridDB client that both use
 
-Design documents and the roadmap, the same in all three repositories: [docs/](docs/README.md).
+Design documents, the same in all three repositories: [docs/](docs/README.md). The plan for this repository:
+[ROADMAP.md](ROADMAP.md).
 
 ## License
 

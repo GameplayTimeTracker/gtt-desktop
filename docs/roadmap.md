@@ -1,7 +1,13 @@
-# Roadmap
+# Project roadmap until the split (M0 to M6)
 
-The milestones are listed in build order. Each one ends in something that runs. The desktop app reaches a
-public release (M4) before any cloud work starts.
+> **This is a record, not the current plan.** Since [ADR 0058](decisions/0058-each-repository-has-its-own-roadmap.md),
+> each repository has its own roadmap in `ROADMAP.md` at its root, with milestones named by repository: D1, D2, … in
+> `gtt-desktop`, S1, S2, … in `gtt-server` and C1, C2, … in `gtt-common`. This repository's roadmap is
+> [ROADMAP.md](../ROADMAP.md).
+
+Milestones M0 to M6 were one list for the whole project, in build order. They are kept here as they were done, because
+the ADRs and the docs refer to them. [Where the unfinished milestones went](#where-the-unfinished-milestones-went) maps
+M7, M8 and the steps before the first public cloud release to the new milestones.
 
 ## M0: Scaffold
 
@@ -193,60 +199,38 @@ SGDB proxy against the real SGDB, several replicas (the limits stay per replica,
 and the totals of a user with years of history (M8 serves them from the rollup,
 [ADR 0055](decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md)).
 
-## M7: Save sync
-
-- Resumable uploads, `blobs:check`, snapshot commit, retention and trash on the server.
-- Quota reservation for open uploads, blob GC with the grace period, and a test that runs a commit and GC at the same
-  time.
-- Desktop snapshot upload and restore from the cloud.
-- Web UI: browse snapshots, download as zip.
-- Admin save access behind the confirmation string, with audit logging.
-- The "restore saves from an existing game?" step in the add-game flow.
-- Desktop: a private DACL on `blobs/` on Windows, with the owner check of a root move
-  ([ADR 0052](decisions/0052-a-private-blob-store-on-windows.md)).
-
-## M8: Social and polish
-
-- Presence, the SSE feed, public profiles, shared stats for identified games.
-- Rankings: per game and overall, weekly and all-time.
-- Private session from the web UI and the tray.
-- Profile pictures with two-way sync.
-- SGDB proxy: the asset and image routes with the image cache, and its status for admins. Search and game lookup
-  come with M6 ([ADR 0046](decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md)).
-- Admin catalog merge, quotas and audit log view.
-- The rollup with public and all-visibility seconds, which also serves the user's own totals, its consistency test
-  and `cloud-server rebuild-totals`
-  ([ADR 0055](decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md)).
-- Disabled users hidden from everything public, and account deletion by an admin or the user: disable at once, purge
-  after 30 days into an anonymous tombstone ([ADR 0056](decisions/0056-disabled-and-deleted-users.md)).
-- A test of the presence relay with two replicas
-  ([ADR 0053](decisions/0053-several-replicas-with-limits-per-replica.md)).
-
-## Before the first public cloud release
+## The split
 
 - **Done.** The repository is split into three: `gtt-desktop` (desktop), `gtt-server` and `gtt-common`, each
   with the history of its folders, and the same docs and skills in each
   ([ADR 0054](decisions/0054-three-repositories-and-a-published-server-image.md),
   [ADR 0057](decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md)). The server's version
   line starts at `1.0.0`.
-- The image release workflow in the server repository: a `v1.*` tag builds `amd64` and `arm64` on native runners,
-  tests each, and pushes `ghcr.io/gameplaytimetracker/gtt-cloud` with the tags `1.2.0`, `1.2`, `1` and `latest`, a keyless
-  cosign signature, build provenance and an SBOM.
-- The operator guide pulls the published image, and shows how to check its signature and provenance.
+- **Done.** Each repository has its own roadmap
+  ([ADR 0058](decisions/0058-each-repository-has-its-own-roadmap.md)).
+
+## Where the unfinished milestones went
+
+Docs written before the split name M7 and M8. This table says which repository milestone holds that work now.
+
+| Before                                                                                         | Now        |
+|------------------------------------------------------------------------------------------------|------------|
+| M7: the wire types of save sync                                                                | C1         |
+| M7: uploads, snapshots, retention, trash, quotas, blob GC, the web UI's snapshots, admin save access | S1   |
+| M7: snapshot upload and cloud restore on the desktop, the add-game restore step, the private DACL on `blobs/` | D1 |
+| M8: the wire types of presence, profiles, rankings and the SGDB asset routes                   | C2         |
+| M8: presence, the SSE feed, profiles, rankings, the SGDB asset and image routes, admin tools, the rollup, user deletion | S2 |
+| M8: presence from the desktop, private sessions and privacy from the tray, profile pictures, SGDB images through the proxy | D2 |
+| Before the first public cloud release: the image release workflow and the operator guide       | S3         |
+| Backlog                                                                                        | [Backlog](#backlog) |
 
 ## Backlog
 
-These items are not scheduled. Each one needs its own design round before it is put into a milestone.
+The backlog items moved to the backlog of the repository that they change:
 
-- **1.x data converter.** Do this only if users ask for it. It would be a static public web page that converts a 1.x
-  `data.json` to the v2.0.0 format, so the desktop app never needs 1.x code.
-- **S3-compatible blob storage** (MinIO, R2) behind the `BlobStore` trait. The local volume is enough for v1.
-- **Launching Windows games through Wine on Linux.** A Windows `.exe` picked on Linux has no execute bit, so Play
-  fails with `launcher.not_executable` ([ADR 0018](decisions/0018-launch-confirmations.md)). Games from a launcher
-  start through its link, and a plain Wine install through its `.desktop` shortcut; only an `.exe` picked directly
-  has no way to start. The design round needs an ADR for: which prefix and which `wine` or Proton binary to use, how
-  a prefix becomes trusted without the webview naming a path
-  ([ADR 0014](decisions/0014-file-paths-from-native-pickers.md)), and what the confirmation hash covers.
-- **Federation and multiple servers.** Connecting one desktop install to several servers at the same time, and
-  sharing catalog data between servers. The schema allows several `cloud_accounts`, but nothing is designed beyond
-  that.
+| Item                                                  | Repository                                  |
+|-------------------------------------------------------|---------------------------------------------|
+| 1.x data converter                                    | `gtt-desktop`                               |
+| Launching Windows games through Wine on Linux         | `gtt-desktop`                               |
+| S3-compatible blob storage                            | `gtt-server`                                |
+| Federation and multiple servers                       | `gtt-server`, with the desktop part in `gtt-desktop` |

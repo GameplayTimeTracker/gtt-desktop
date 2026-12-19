@@ -1,6 +1,6 @@
 # 0057: The repository split happens now, and every repository carries the same docs and Claude skills
 
-**Status:** Accepted (2026-12-19). Amends [ADR 0054].
+**Status:** Accepted (2026-12-19), amended by [ADR 0058](0058-each-repository-has-its-own-roadmap.md). Amends [ADR 0054].
 
 ## Context
 

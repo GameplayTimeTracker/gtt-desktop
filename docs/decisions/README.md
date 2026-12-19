@@ -62,6 +62,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0054 | [The server moves to its own repository with its own version line, a shared repository for `protocol` and `sgdb`, and a signed multi-arch image on GHCR](0054-three-repositories-and-a-published-server-image.md) | Accepted, amended by 0057 |
 | 0055 | [The user's own totals read the M8 rollup, which also holds every visibility, kept true by one recompute, a consistency test and a rebuild command](0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md) | Accepted |
 | 0056 | [Disabled users are hidden from everything public; a deletion disables at once and purges after the retention period into an anonymous tombstone row](0056-disabled-and-deleted-users.md) | Accepted |
-| 0057 | [The repository split happens now, and every repository carries the same docs and Claude skills](0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md) | Accepted |
+| 0057 | [The repository split happens now, and every repository carries the same docs and Claude skills](0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md) | Accepted, amended by 0058 |
+| 0058 | [Each repository has its own roadmap, with milestones named by repository](0058-each-repository-has-its-own-roadmap.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.
