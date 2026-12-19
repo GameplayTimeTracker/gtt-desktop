@@ -1,6 +1,6 @@
 # 0054: The server moves to its own repository with its own version line, a shared repository for `protocol` and `sgdb`, and a signed multi-arch image on GHCR
 
-**Status:** Accepted (2026-12-19). Supersedes [ADR 0002] for the repository layout after the split.
+**Status:** Accepted (2026-12-19), amended by [ADR 0057](0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md). Supersedes [ADR 0002] for the repository layout after the split.
 
 ## Context
 

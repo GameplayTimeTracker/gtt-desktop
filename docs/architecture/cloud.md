@@ -946,9 +946,9 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
 
 ## Deployment
 
-The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]). Before the first
-public cloud release, the server moves to a repository of its own, with its own version line from `1.0.0`. A `v1.*` tag
-there publishes `ghcr.io/peterkelemen2/gtt-cloud` for `amd64` and `arm64`, tagged `1.2.0`, `1.2`, `1` and `latest`, with
+The server lives in its own repository, `gtt-server`, with its own version line from `1.0.0` ([ADR 0054], [ADR 0057]).
+The project publishes no image yet: you build it yourself from `docker/Dockerfile` in that repository ([ADR 0040]).
+Before the first public cloud release, a `v1.*` tag there will publish `ghcr.io/peterkelemen2/gtt-cloud` for `amd64` and `arm64`, tagged `1.2.0`, `1.2`, `1` and `latest`, with
 a keyless cosign signature, a build-provenance attestation and an SBOM ([ADR 0054]). The file below is
 `docker/compose.example.yml` without its comments. The real file has them, and its header lists the set-up steps (the
 secret files, the Caddyfile, the first admin). The [operator guide](../guides/cloud-operator.md) walks through them, and
@@ -976,7 +976,7 @@ services:
         condition: service_healthy
 
   gtt:
-    # No published image yet: Compose builds it from this repository.
+    # No published image yet: Compose builds it from the gtt-server checkout.
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -1117,3 +1117,4 @@ volumes:
 [ADR 0054]: ../decisions/0054-three-repositories-and-a-published-server-image.md
 [ADR 0055]: ../decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
 [ADR 0056]: ../decisions/0056-disabled-and-deleted-users.md
+[ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md

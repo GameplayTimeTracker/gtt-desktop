@@ -1,6 +1,8 @@
 # Frontend conventions (desktop UI and cloud web UI)
 
-Both UIs are Vue 3 + TypeScript SPAs built with Vite. Code they share lives in `packages/ui` (`@gtt/ui`).
+Both UIs are Vue 3 + TypeScript SPAs built with Vite. Code they share lives in `packages/ui` (`@gtt/ui`) in the desktop
+repository. The server's web UI takes it as a git dependency pinned to a desktop commit, and loads its Vite config with
+`--configLoader runner`, because Node does not strip types from TypeScript inside `node_modules` ([ADR 0057]).
 
 ## Tooling
 
@@ -584,3 +586,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0048]: ../decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
+[ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md

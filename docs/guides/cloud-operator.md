@@ -48,7 +48,7 @@ The first build compiles the server, so it takes several minutes. Later builds r
 1. Get the code. Check out the version that you want to run.
 
    ```sh
-   git clone https://github.com/PeterKelemen2/GameplayTimeTracker.git <checkout>
+   git clone https://github.com/PeterKelemen2/gtt-server.git <checkout>
    ```
 
 2. Build the image from the root of the checkout:

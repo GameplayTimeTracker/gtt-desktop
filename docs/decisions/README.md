@@ -59,8 +59,9 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0051 | [The M6 security review: Change address as a new pairing, the bearer CSRF exemption only on bearer routes, SGDB names on verified catalog rows, limits on catalog growth, and native dialogs for lost changes](0051-m6-security-review-decisions.md) | Accepted |
 | 0052 | [A private blob store on Windows: a DACL set when `blobs/` is created, an owner check on a root move, and no DACL on volumes without permissions](0052-a-private-blob-store-on-windows.md) | Accepted |
 | 0053 | [Several replicas are supported, and the rate limits stay per replica](0053-several-replicas-with-limits-per-replica.md) | Accepted |
-| 0054 | [The server moves to its own repository with its own version line, a shared repository for `protocol` and `sgdb`, and a signed multi-arch image on GHCR](0054-three-repositories-and-a-published-server-image.md) | Accepted |
+| 0054 | [The server moves to its own repository with its own version line, a shared repository for `protocol` and `sgdb`, and a signed multi-arch image on GHCR](0054-three-repositories-and-a-published-server-image.md) | Accepted, amended by 0057 |
 | 0055 | [The user's own totals read the M8 rollup, which also holds every visibility, kept true by one recompute, a consistency test and a rebuild command](0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md) | Accepted |
 | 0056 | [Disabled users are hidden from everything public; a deletion disables at once and purges after the retention period into an anonymous tombstone row](0056-disabled-and-deleted-users.md) | Accepted |
+| 0057 | [The repository split happens now, and every repository carries the same docs and Claude skills](0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

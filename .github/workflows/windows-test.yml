@@ -1,18 +1,18 @@
 name: Windows test
 
 # Runs one Rust test (or a name filter) on Windows, without the rest of CI. Start it by hand:
-#   gh workflow run "Windows test" --ref rewrite -f package=sgdb -f filter=client_tests::some_test
+#   gh workflow run "Windows test" --ref rewrite -f package=desktop-core -f filter=backups::some_test
 # The push trigger only registers this workflow on branches other than the default one; the job
 # itself runs for manual starts only.
 on:
   workflow_dispatch:
     inputs:
       package:
-        description: Cargo package (-p), e.g. desktop-core, gtt-desktop, sgdb
+        description: Cargo package (-p), e.g. desktop-core, gtt-desktop
         required: true
         type: string
       filter:
-        description: Test name filter, e.g. client_tests::connection_refused_is_a_network_error
+        description: Test name filter, e.g. backups::snapshot
         required: true
         type: string
   push:

@@ -22,9 +22,14 @@ Do not start the implementation here; only research and write the prompt.
 - Read the ADRs and architecture docs that the section links to, and grep `docs/` for other mentions of the
   milestone (for example "in M4", "until M4") to find promises earlier work made to it.
 - Check `docs/open-questions.md` for questions that touch this milestone.
-- Look at `git log --oneline` for how the last milestone was run (ADRs first, then features, then a security
+- The project has three repositories, checked out side by side in one folder: `GameplayTimeTracker` (desktop),
+  `gtt-server` and `gtt-common` ([overview](../../../docs/architecture/overview.md#repository-layout)). The prompt must
+  say which of them the milestone changes, that a change to `protocol` or `sgdb` lands in `gtt-common` first and gets a
+  tag that the others then pin, and that a change to `docs/` or `.claude/skills/` is copied to the other checkouts with
+  `scripts/sync-shared.sh` ([ADR 0057](../../../docs/decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md)).
+- Look at `git log --oneline` in each repository for how the last milestone was run (ADRs first, then features, then a security
   review, then a docs pass and "mark done").
-- Skim the code areas the milestone touches (`crates/`, `apps/`), enough to split the work and judge its
+- Skim the code areas the milestone touches (`crates/`, `apps/` in the repository that holds them), enough to split the work and judge its
   difficulty. Do not read everything.
 
 ## 3. Find the decisions

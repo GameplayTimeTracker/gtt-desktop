@@ -22,7 +22,12 @@ The rewrite has two parts:
   - "now playing" for friends on the same server, with private sessions
   - a shared SteamGridDB proxy, so users do not need their own API key
 
-Design documents and the roadmap: [docs/](docs/README.md).
+This repository holds GTT Desktop and the shared Vue package `@gtt/ui`. The other parts live next to it:
+
+- [gtt-server](https://github.com/PeterKelemen2/gtt-server): GTT Cloud, the server and its web UI
+- [gtt-common](https://github.com/PeterKelemen2/gtt-common): the wire types and the SteamGridDB client that both use
+
+Design documents and the roadmap, the same in all three repositories: [docs/](docs/README.md).
 
 ## License
 

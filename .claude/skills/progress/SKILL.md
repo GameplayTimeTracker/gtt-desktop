@@ -11,11 +11,14 @@ Report how far along the rewrite is, as percentages. Read only; change no files.
 
 1. Read `docs/roadmap.md`. It lists the milestones (M0, M1, …) in build order. A milestone is done when it has a
    `**Done**` paragraph. Also note the release milestone (the one that says "first public release").
-2. Check git for work on milestones that are not done yet:
-   - `git log --oneline legacy/v2..HEAD | wc -l` for the total number of commits on the rewrite.
-   - `git log --oneline -30` to see the newest work.
+2. Check git for work on milestones that are not done yet. The project has three repositories, checked out side by
+   side in one folder ([overview](../../../docs/architecture/overview.md#repository-layout)): `GameplayTimeTracker`
+   (desktop), `gtt-server` and `gtt-common`. Look in each checkout that is there:
+   - In `GameplayTimeTracker`, `git log --oneline legacy/v2..HEAD | wc -l` for the commits on the rewrite. In the
+     other two, `git log --oneline | wc -l`.
+   - `git log --oneline -30` in each, to see the newest work.
    - For the first milestone that is not done, compare its bullets with the recent commits and the code
-     (`crates/`, `apps/`). Mark each bullet as done, partly done or not started. Do not count a bullet as done
+     (`crates/`, `apps/` of the repository that holds that part). Mark each bullet as done, partly done or not started. Do not count a bullet as done
      only because a commit message names it: look for the code.
 3. Weight the milestones by size, not by count. Base the size on the scope of the bullets:
    - Scaffolding and setup milestones are small.

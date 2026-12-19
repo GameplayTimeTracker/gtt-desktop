@@ -14,8 +14,6 @@ tauri = "2.13.1"
 tauri-build = "2.8.1"
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 specta-typescript = "0.0.16"
-# The serde-aware export format for plain specta exports (the cloud web UI bindings). Same version as tauri-specta uses.
-specta-serde = "0.0.16"
 tauri-plugin-single-instance = "2.5.5"
 # Launch on login: the registry Run key on Windows, an XDG autostart entry on Linux. Driven from Rust only.
 tauri-plugin-autostart = "2.7.0"
@@ -34,49 +32,24 @@ desktop-core = { path = "crates/desktop-core" }
 # The platform folders; Tauri's path API is built on it. Same major as Tauri's, so one copy.
 dirs = "7"
 
-# Cloud server
-# The types that the server and the desktop share (`/api/v1/server-info`, later the sync API).
-protocol = { path = "crates/protocol" }
+# GTT Cloud
+# The wire types and the SteamGridDB client, shared with the server (ADR 0054): gtt-common, pinned by tag.
+# To work on them next to this repository, put a `[patch."https://github.com/PeterKelemen2/gtt-common"]` table
+# with `path` dependencies in a local, uncommitted `.cargo/config.toml`.
+protocol = { git = "https://github.com/PeterKelemen2/gtt-common", tag = "v0.1.0" }
+sgdb = { git = "https://github.com/PeterKelemen2/gtt-common", tag = "v0.1.0" }
+# The fake cloud server of the pairing and sync tests.
 axum = "0.8.9"
-tower = "0.5.3"
-tower-http = "0.7.1"
-# The server's accept loop (ADR 0042): HTTP/1 and HTTP/2 on one port, with timers for the header read timeout and
-# the HTTP/2 keep-alive, and a graceful shutdown. Already in the tree through axum.
-hyper-util = "0.1.22"
-# The `Body` trait, for a test body that sends its bytes slowly. Already in the tree through axum.
-http-body = "1.1.0"
-# `Limited`: the body size limit per route (ADR 0039, 0047). Already in the tree through axum.
-http-body-util = "0.1.5"
-rust-embed = { version = "8.14", features = ["mime-guess"] }
-# GTT_PUBLIC_URL, parsed and checked as an http(s) origin. Already in the tree through reqwest.
+# The server address: parsing, IDNA and the authorize address (ADR 0044). Already in the tree through reqwest.
 url = "2.5.9"
-# The IPs and CIDRs of GTT_TRUSTED_PROXIES (ADR 0039). Already in the tree through reqwest.
-ipnet = "2.12.3"
-# Password hashing (ADR 0037): Argon2id, PHC strings. Default features: `getrandom` makes the salts.
-argon2 = "0.6.0"
-# Constant-time comparison of session token hashes (ADR 0038).
+# Constant-time comparison of the pairing `state` (ADR 0044).
 subtle = "2.6.1"
-# Session, setup and invite tokens: random bytes, base64url without padding.
+# PKCE verifiers and `state` for the pairing: random bytes, base64url without padding.
 getrandom = "0.4.4"
 base64 = "0.22.1"
-hex = "0.4.3"
-# The login, setup and registration rate limits (ADR 0039): keyed GCRA limiters. No default features: the keyed
-# state is a mutex'd HashMap (no `dashmap`), the clock is the server's own (no `quanta`), and nothing waits with
-# jitter (no `jitter`).
-governor = { version = "0.10.4", default-features = false, features = ["std"] }
-# NFKC for usernames (ADR 0037), the same form as the database's `normalize(username, NFKC)`.
-unicode-normalization = "0.1.26"
-# The general category of a character: display names refuse format characters (Cf: bidi controls, zero-width
-# characters), ADR 0042. Already in the tree through sqlx.
-unicode-properties = { version = "0.1.5", default-features = false, features = [
-  "general-category",
-] }
-# `timestamptz` values, written as RFC 3339 in the API.
-time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
 
 # Desktop core
-# The shared features only. Each crate adds its database: `sqlite-bundled` in desktop-core,
-# `postgres` in cloud-server, so neither builds the other's driver.
+# The shared features only. desktop-core adds `sqlite-bundled`.
 sqlx = { version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
   "uuid",
@@ -101,7 +74,6 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # PE resources, for the icon of an `.exe`. No `mmap`: the core reads only the headers and the
 # resource section into memory, with caps.
 pelite = { version = "0.10.0", default-features = false, features = ["std"] }
-sgdb = { path = "crates/sgdb" }
 # Time zones for the daily stats (ADR 0022): the system's IANA database on Unix, a bundled copy
 # (`jiff-tzdb`, about 230 KB of data) only on Windows. No `tz-fat` and no `tzdb-concatenated` (Android).
 jiff = { version = "1.0.2", default-features = false, features = [
@@ -117,11 +89,6 @@ jiff = { version = "1.0.2", default-features = false, features = [
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 # The launcher's confirmation hash (ADR 0018). Already in the tree through Tauri.
 sha2 = "0.11.3"
-# The refresh retry grace of the cloud server (ADR 0043): HKDF-SHA256 derives the key from the old refresh secret, and
-# ChaCha20-Poly1305 encrypts the new token pair. RustCrypto, on the same `digest` 0.11 as `sha2` above (hkdf is
-# already in the tree through sqlx-postgres). No default features beyond the cipher's own `alloc`.
-hkdf = "0.13.0"
-chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 # The include and exclude globs of save backups (ADR 0028).
 globset = { version = "0.4.22", default-features = false }
 
@@ -130,7 +97,6 @@ tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
 thiserror = "2"
-anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -49,26 +49,26 @@ server (one in the UI; the schema allows more later), and the cloud stores copie
 
 ## Repository layout
 
-The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspace at the same root. Before the first
-public cloud release it splits into three ([ADR 0054]): this repository keeps the desktop and `@gtt/ui`; the server, its
-web UI and `docker/` move to a server repository with its own version line from `1.0.0`; and `protocol` and `sgdb` move
-to a shared repository that both pin by tag.
+The project has three repositories ([ADR 0054], [ADR 0057]), which replaced the monorepo of [ADR 0002]. Locally they
+sit side by side in one folder. Each has its own Cargo workspace, and the two with a UI have a pnpm workspace.
 
-| Path                          | Contents                                           |
-|-------------------------------|----------------------------------------------------|
-| `apps/desktop/`               | Vue UI for the desktop app                         |
-| `apps/desktop/src-tauri/`     | Tauri shell crate (thin)                           |
-| `apps/cloud-web/`             | Vue UI for the cloud server                        |
-| `crates/desktop-core/`        | Desktop business logic                             |
-| `crates/cloud-server/`        | Cloud server                                       |
-| `crates/protocol/`            | Types shared by desktop and cloud                  |
-| `crates/sgdb/`                | SteamGridDB client                                 |
-| `packages/ui/`                | `@gtt/ui`                                          |
-| `docker/`                     | Dockerfile, compose and Caddyfile examples, the test database ([ADR 0040]) |
-| `docs/`                       | This documentation                                 |
-| `Cargo.toml`                  | `[workspace]`                                      |
-| `pnpm-workspace.yaml`         | The pnpm workspace                                 |
-| `package.json`                | Root scripts: lint, fmt, typecheck, test           |
+| Repository            | Path                          | Contents                                                      |
+|-----------------------|-------------------------------|---------------------------------------------------------------|
+| `GameplayTimeTracker` | `apps/desktop/`               | Vue UI for the desktop app                                    |
+|                       | `apps/desktop/src-tauri/`     | Tauri shell crate (thin)                                      |
+|                       | `crates/desktop-core/`        | Desktop business logic                                        |
+|                       | `packages/ui/`                | `@gtt/ui`, also used by the server's web UI                   |
+| `gtt-server`          | `crates/cloud-server/`        | Cloud server                                                  |
+|                       | `apps/cloud-web/`             | Vue UI for the cloud server; `@gtt/ui` is a git dependency    |
+|                       | `docker/`                     | Dockerfile, compose and Caddyfile examples, the test database ([ADR 0040]) |
+| `gtt-common`          | `crates/protocol/`            | Types shared by desktop and cloud                             |
+|                       | `crates/sgdb/`                | SteamGridDB client                                            |
+| every one             | `docs/`, `.claude/skills/`    | This documentation and the Claude skills, the same in each ([ADR 0057]) |
+|                       | `scripts/sync-shared.sh`      | Copies `docs/` and `.claude/skills/` to the sibling checkouts  |
+
+The desktop and the server take `protocol` and `sgdb` as git dependencies pinned to a tag of `gtt-common`. To change
+them and a product together, put a `[patch."https://github.com/PeterKelemen2/gtt-common"]` table with `path`
+dependencies in a local, uncommitted `.cargo/config.toml`.
 
 ## Stack
 
@@ -141,3 +141,4 @@ to a shared repository that both pin by tag.
 [ADR 0040]: ../decisions/0040-docker-image-and-example-compose.md
 [ADR 0042]: ../decisions/0042-m5-security-review-decisions.md
 [ADR 0054]: ../decisions/0054-three-repositories-and-a-published-server-image.md
+[ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md

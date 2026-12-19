@@ -224,10 +224,11 @@ and the totals of a user with years of history (M8 serves them from the rollup,
 
 ## Before the first public cloud release
 
-- Split the repository into three: desktop, server, and a shared repository for `protocol` and `sgdb`, keeping the
-  history of each moved folder. The server starts its own version line at `1.0.0`
-  ([ADR 0054](decisions/0054-three-repositories-and-a-published-server-image.md)). The documentation split is an
-  [open question](open-questions.md).
+- **Done.** The repository is split into three: `GameplayTimeTracker` (desktop), `gtt-server` and `gtt-common`, each
+  with the history of its folders, and the same docs and skills in each
+  ([ADR 0054](decisions/0054-three-repositories-and-a-published-server-image.md),
+  [ADR 0057](decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md)). The server's version
+  line starts at `1.0.0`.
 - The image release workflow in the server repository: a `v1.*` tag builds `amd64` and `arm64` on native runners,
   tests each, and pushes `ghcr.io/peterkelemen2/gtt-cloud` with the tags `1.2.0`, `1.2`, `1` and `latest`, a keyless
   cosign signature, build provenance and an SBOM.
