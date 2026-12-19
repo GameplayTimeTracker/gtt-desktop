@@ -270,10 +270,7 @@ mod tests {
             assert_eq!(url.fragment(), None, "{link:?} has a fragment");
             // Parsing changed nothing: no case folding, no escapes, nothing hidden.
             assert_eq!(url.as_str(), text, "{link:?}");
-            assert!(
-                url.path()
-                    .starts_with("/GameplayTimeTracker/gtt-desktop/")
-            );
+            assert!(url.path().starts_with("/GameplayTimeTracker/gtt-desktop/"));
         }
     }
 
