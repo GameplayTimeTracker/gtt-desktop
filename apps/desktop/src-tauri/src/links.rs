@@ -51,9 +51,9 @@ impl LinkId {
             // The same address that `legacy.unsupported_version` names in its details.
             Self::ReleaseV2 => desktop_core::legacy::V2_RELEASE_URL,
             Self::ImportGuide => {
-                "https://github.com/PeterKelemen2/GameplayTimeTracker/blob/v3.0.0/docs/guides/import-from-v2.md"
+                "https://github.com/PeterKelemen2/gtt-desktop/blob/v3.0.0/docs/guides/import-from-v2.md"
             }
-            Self::Releases => "https://github.com/PeterKelemen2/GameplayTimeTracker/releases",
+            Self::Releases => "https://github.com/PeterKelemen2/gtt-desktop/releases",
         }
     }
 }
@@ -272,7 +272,7 @@ mod tests {
             assert_eq!(url.as_str(), text, "{link:?}");
             assert!(
                 url.path()
-                    .starts_with("/PeterKelemen2/GameplayTimeTracker/")
+                    .starts_with("/PeterKelemen2/gtt-desktop/")
             );
         }
     }
@@ -281,15 +281,15 @@ mod tests {
     fn the_addresses_are_the_ones_of_adr_0033() {
         assert_eq!(
             LinkId::ReleaseV2.url(),
-            "https://github.com/PeterKelemen2/GameplayTimeTracker/releases/tag/v2.0.0"
+            "https://github.com/PeterKelemen2/gtt-desktop/releases/tag/v2.0.0"
         );
         assert_eq!(
             LinkId::ImportGuide.url(),
-            "https://github.com/PeterKelemen2/GameplayTimeTracker/blob/v3.0.0/docs/guides/import-from-v2.md"
+            "https://github.com/PeterKelemen2/gtt-desktop/blob/v3.0.0/docs/guides/import-from-v2.md"
         );
         assert_eq!(
             LinkId::Releases.url(),
-            "https://github.com/PeterKelemen2/GameplayTimeTracker/releases"
+            "https://github.com/PeterKelemen2/gtt-desktop/releases"
         );
     }
 

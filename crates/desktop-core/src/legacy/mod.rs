@@ -98,7 +98,7 @@ pub const OFFER_DISMISSED_AT_KEY: &str = "legacy.offer_dismissed_at";
 
 /// The v2.0.0 release, which converts older data.
 pub const V2_RELEASE_URL: &str =
-    "https://github.com/PeterKelemen2/GameplayTimeTracker/releases/tag/v2.0.0";
+    "https://github.com/PeterKelemen2/gtt-desktop/releases/tag/v2.0.0";
 
 /// The message for data that v2.0.0 did not write (legacy-import.md § Supported versions).
 pub const UNSUPPORTED_MESSAGE: &str = "This data was not created by Gameplay Time Tracker 2.0.0. \

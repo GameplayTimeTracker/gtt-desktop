@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(
             updater["endpoints"],
             serde_json::json!([
-                "https://github.com/PeterKelemen2/GameplayTimeTracker/releases/latest/download/latest.json"
+                "https://github.com/PeterKelemen2/gtt-desktop/releases/latest/download/latest.json"
             ])
         );
         assert!(

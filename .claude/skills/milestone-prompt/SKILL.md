@@ -22,7 +22,7 @@ Do not start the implementation here; only research and write the prompt.
 - Read the ADRs and architecture docs that the section links to, and grep `docs/` for other mentions of the
   milestone (for example "in M4", "until M4") to find promises earlier work made to it.
 - Check `docs/open-questions.md` for questions that touch this milestone.
-- The project has three repositories, checked out side by side in one folder: `GameplayTimeTracker` (desktop),
+- The project has three repositories, checked out side by side in one folder: `gtt-desktop` (desktop),
   `gtt-server` and `gtt-common` ([overview](../../../docs/architecture/overview.md#repository-layout)). The prompt must
   say which of them the milestone changes, that a change to `protocol` or `sgdb` lands in `gtt-common` first and gets a
   tag that the others then pin, and that a change to `docs/` or `.claude/skills/` is copied to the other checkouts with

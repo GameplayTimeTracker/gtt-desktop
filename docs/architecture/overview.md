@@ -54,7 +54,7 @@ sit side by side in one folder. Each has its own Cargo workspace, and the two wi
 
 | Repository            | Path                          | Contents                                                      |
 |-----------------------|-------------------------------|---------------------------------------------------------------|
-| `GameplayTimeTracker` | `apps/desktop/`               | Vue UI for the desktop app                                    |
+| `gtt-desktop`         | `apps/desktop/`               | Vue UI for the desktop app                                    |
 |                       | `apps/desktop/src-tauri/`     | Tauri shell crate (thin)                                      |
 |                       | `crates/desktop-core/`        | Desktop business logic                                        |
 |                       | `packages/ui/`                | `@gtt/ui`, also used by the server's web UI                   |

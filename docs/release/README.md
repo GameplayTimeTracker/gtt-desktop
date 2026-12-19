@@ -67,7 +67,7 @@ The draft must have these files:
 2. Do not tick "pre-release". A pre-release is never the "latest" release.
 3. Publish the release.
 4. Check that v3.0.0 has the "Latest" badge.
-   Check that `https://github.com/PeterKelemen2/GameplayTimeTracker/releases/latest/download/latest.json` opens.
+   Check that `https://github.com/PeterKelemen2/gtt-desktop/releases/latest/download/latest.json` opens.
 5. Edit the notes of the v2.0.0 release. Add the text of `docs/release/v2.0.0-notes-addition.md` at the top.
 
 ## After the release

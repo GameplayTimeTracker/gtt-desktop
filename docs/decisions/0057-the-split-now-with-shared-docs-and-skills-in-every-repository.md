@@ -19,7 +19,7 @@ by the project owner.
 
   | Repository                          | Contents                                                     | Version |
   |-------------------------------------|--------------------------------------------------------------|---------|
-  | `PeterKelemen2/GameplayTimeTracker` | the desktop app, `desktop-core`, `@gtt/ui`                   | `3.x`   |
+  | `PeterKelemen2/gtt-desktop`         | the desktop app, `desktop-core`, `@gtt/ui`                   | `3.x`   |
   | `PeterKelemen2/gtt-server`          | `cloud-server`, `apps/cloud-web`, `docker/`                  | `1.x`   |
   | `PeterKelemen2/gtt-common`          | `protocol` and `sgdb`, one Cargo workspace                   | `0.x`   |
 

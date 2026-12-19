@@ -224,7 +224,7 @@ and the totals of a user with years of history (M8 serves them from the rollup,
 
 ## Before the first public cloud release
 
-- **Done.** The repository is split into three: `GameplayTimeTracker` (desktop), `gtt-server` and `gtt-common`, each
+- **Done.** The repository is split into three: `gtt-desktop` (desktop), `gtt-server` and `gtt-common`, each
   with the history of its folders, and the same docs and skills in each
   ([ADR 0054](decisions/0054-three-repositories-and-a-published-server-image.md),
   [ADR 0057](decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md)). The server's version

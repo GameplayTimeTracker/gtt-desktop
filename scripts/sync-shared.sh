@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies the files that every GTT repository carries (ADR 0057) from this checkout to its siblings:
 # docs/ and .claude/skills/. The three checkouts sit side by side in one folder:
-#   <parent>/GameplayTimeTracker  <parent>/gtt-server  <parent>/gtt-common
+#   <parent>/gtt-desktop  <parent>/gtt-server  <parent>/gtt-common
 #
 #   scripts/sync-shared.sh           copy this checkout's shared files to the siblings
 #   scripts/sync-shared.sh --check   only list the differences; exit 1 if there are any
@@ -12,7 +12,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 parent=$(dirname "$here")
 shared=(docs .claude/skills)
-repos=(GameplayTimeTracker gtt-server gtt-common)
+repos=(gtt-desktop gtt-server gtt-common)
 
 check=false
 case "${1:-}" in

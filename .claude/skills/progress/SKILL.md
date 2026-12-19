@@ -12,9 +12,9 @@ Report how far along the rewrite is, as percentages. Read only; change no files.
 1. Read `docs/roadmap.md`. It lists the milestones (M0, M1, …) in build order. A milestone is done when it has a
    `**Done**` paragraph. Also note the release milestone (the one that says "first public release").
 2. Check git for work on milestones that are not done yet. The project has three repositories, checked out side by
-   side in one folder ([overview](../../../docs/architecture/overview.md#repository-layout)): `GameplayTimeTracker`
+   side in one folder ([overview](../../../docs/architecture/overview.md#repository-layout)): `gtt-desktop`
    (desktop), `gtt-server` and `gtt-common`. Look in each checkout that is there:
-   - In `GameplayTimeTracker`, `git log --oneline legacy/v2..HEAD | wc -l` for the commits on the rewrite. In the
+   - In `gtt-desktop`, `git log --oneline legacy/v2..HEAD | wc -l` for the commits on the rewrite. In the
      other two, `git log --oneline | wc -l`.
    - `git log --oneline -30` in each, to see the newest work.
    - For the first milestone that is not done, compare its bullets with the recent commits and the code
