@@ -1,6 +1,6 @@
 # 0002: Monorepo; the C# code is removed from the rewrite branch
 
-**Status:** Accepted (2026-12-14)
+**Status:** Accepted (2026-12-14), superseded in part by [ADR 0054](0054-three-repositories-and-a-published-server-image.md)
 
 ## Context
 

@@ -149,7 +149,8 @@ error".
 | `users.email_taken`             | 409    | The email is in use                                                           |
 | `users.username_taken`          | 409    | The username is in use                                                        |
 | `users.last_admin`              | 409    | The change would leave the server without an active admin                     |
-| `users.cannot_disable_self`     | 409    | An admin tried to disable their own account                                   |
+| `users.cannot_disable_self`     | 409    | An admin tried to disable, or delete from the admin pages, their own account  |
+| `users.deletion_pending`        | 409    | M8: an enable of a user whose deletion is pending; cancel the deletion instead |
 | `oauth.invalid_grant`           | 400, 401 | `/oauth/token`: a code that is unknown, used, expired or fails PKCE (400); a refresh token that does not work (401) |
 | `oauth.invalid_client`          | 401    | `/oauth/token`: a `client_id` other than `gtt-desktop`                        |
 | `oauth.unsupported_grant_type`  | 400    | `/oauth/token`: a `grant_type` other than `authorization_code` or `refresh_token` |
@@ -234,7 +235,8 @@ Limits ([ADR 0039]):
   too) and new catalog rows (200 an hour per user, burst 400, [§ Game identity](#game-identity)). A refused request
   gets `429 rate_limited` with `Retry-After`.
 - The limiter keeps its state in memory (`governor`), so **the limits apply per replica**. N replicas allow up to N
-  times each limit.
+  times each limit, and a restart clears the counters. Several replicas are supported, and no limit moves to Postgres
+  ([ADR 0053]).
 
 Timeouts and the connection cap ([ADR 0042]). The server runs its own accept loop on hyper-util, with HTTP/1.1 and
 cleartext HTTP/2 on one port:
@@ -410,6 +412,21 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
   stays disabled. It reads only the database URL, as the server does, and refuses to run unless the database has
   exactly this binary's migrations (pending, failed, changed or newer ones: "start the server once first" or "use the
   same version"); it never migrates. An unknown name exits with 1.
+- **Disabled users** (M8, [ADR 0056]). A user with `is_active = false` is left out of everything other users see: the
+  presence feed, public profiles (`404`), rankings and the anonymous per-game totals. Their data stays, and enabling
+  them brings it all back. Disabling also ends their live presence.
+- **Deleting a user** (M8, [ADR 0056]).
+  - An admin deletes a user (`DELETE /api/v1/admin/users/{id}`), or a user deletes their own account
+    (`POST /api/v1/me/delete` with `current_password`; a wrong password gets the login's `401`, under the login
+    limits). The last active admin cannot be deleted (`409 users.last_admin`).
+  - The request disables the user, sets `deletion_requested_at` and revokes all sessions and devices. An admin can
+    cancel it within `GTT_TRASH_RETENTION_DAYS` (default 30) with `POST /api/v1/admin/users/{id}/cancel-deletion`, which
+    also enables the user. A `PATCH` that enables a user with a pending deletion gets `409 users.deletion_pending`.
+  - After that period a daily job purges the user: it deletes the blob files, then, in one transaction, every row that
+    belongs to the user (sessions, user games, devices, snapshots, blobs, rollup rows, and the rest). The `users` row
+    stays as an anonymous tombstone: `deleted_at` is set and the email, username, password hash, display name and
+    profile picture are cleared, so the audit log keeps its actors and its trigger. The email and the username are free
+    again. Shared catalog rows stay.
 
 ### Web sessions
 
@@ -576,7 +593,9 @@ Parameters of the `/oauth/authorize` request (step 4):
   `user.bootstrap` and `user.register` (a self-registration; its actor is the new user). M6 adds `device.pair` (actor:
   the user), `device.revoke`, `device.update` (a rename or a permission change), `device.token_replay` and
   `device.code_reuse`, and the `reset-password` command writes `user.password_reset` with no actor
-  ([ADR 0043], [ADR 0049]). Game mapping and session sync write no audit rows: they are the user's own data. A request that changes
+  ([ADR 0043], [ADR 0049]). M8 adds `user.delete_request` (actor: the admin or the user),
+  `user.delete_cancel` and `user.purge` (no actor), none of which holds the email or the username ([ADR 0056]).
+  An audit row whose actor is a deleted user shows "deleted user" and the ID. Game mapping and session sync write no audit rows: they are the user's own data. A request that changes
   nothing (the same value again) writes no row. A `PATCH` that disables or enables a user and also changes the
   display name writes one row, `user.disable` or `user.enable`, with every changed field. The table is append-only: a trigger refuses every `UPDATE`, `DELETE` and `TRUNCATE`
   ([ADR 0036]).
@@ -808,17 +827,27 @@ Who appears:
 
 - Every user whose default visibility is `public` appears in rankings automatically. There is no separate opt-out.
   A user who does not want to appear sets their default visibility to `private`, and then appears in no ranking.
+- A disabled or deleted user appears in no ranking and in no public total ([ADR 0056]).
 - A user appears in a ranking only with at least 1 minute of counted time in that ranking's window, for that game
   in a per-game ranking. This keeps out launches that crashed at once and matchers that fired by mistake.
 
 How rankings are computed:
 
-- Rankings read from the rollup table `user_game_daily_totals`. It holds, per user game and UTC day, the seconds of
-  public play for each source, after overlaps are merged. A user's own stats read their own sessions directly.
-- A session insert or tombstone recomputes the rollup in the same transaction. It does not just add one session's
-  length, because overlaps must be merged. For each UTC day that the session touches, the server reads the public
-  sessions of that user game that overlap the day, merges their intervals and rewrites the day's row. Sessions are at
-  most 7 days long, so `started_at > day_start − 7 days` bounds the scan on the `(user_game_id, started_at)` index.
+- Rankings read from the rollup table `user_game_daily_totals` ([ADR 0055]). It holds, per user game and UTC day, two
+  sets of seconds for each source, after overlaps are merged: `public_*` (public sessions only) and `all_*` (every
+  visibility). Rankings, profiles and public totals read only `public_*`, and a test fails when one of their queries
+  names an `all_*` column. The user's own all-time totals (`GET /api/v1/stats/games`, `GET /api/v1/user-games/{id}`)
+  read `all_*` and add the imported offsets. `GET /api/v1/stats/daily` keeps reading sessions, because it splits days in
+  the browser's time zone.
+- One recompute function writes the table. Every write path calls it, in its own transaction, for each UTC day that it
+  changes: a session insert or tombstone, a private-mode period that changes a session's visibility, an identify or
+  map, the catalog merge and the purge of a deleted user. It does not just add one session's length, because overlaps
+  must be merged. It locks the user game row (`FOR NO KEY UPDATE`), reads the sessions of that user game that overlap
+  the day, merges their intervals and rewrites the day's row, both sets at once. Sessions are at most 7 days long, so
+  `started_at > day_start − 7 days` bounds the scan on the `(user_game_id, started_at)` index.
+- **Drift.** A consistency test runs every write path on random sessions and compares each row with a fresh
+  computation. `cloud-server rebuild-totals [<email-or-username>]` recomputes every row, or one user's, from the
+  sessions; it is safe while the server runs.
 - A weekly ranking sums at most 8 days per user. An all-time ranking sums the rollup plus the offsets. Neither
   ranking scans every `game_sessions` row, so the cost does not grow with years of history.
 - Weeks are UTC weeks.
@@ -905,18 +934,22 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   (`/devices`), plus the consent page of desktop pairing (`/oauth/authorize`). Games, sessions and stats are read-only;
   only the devices page writes (rename, the upload and download toggles, revoke with a confirmation). Stats are daily
   totals that the server computes in the browser's IANA time zone (`tz`), with the DST rules of [ADR 0022], from
-  `game_sessions`; the rollup comes with M8. The user's own totals count every visibility, with overlaps merged across
+  `game_sessions`; from M8 the all-time totals read the rollup ([ADR 0055]). The user's own totals count every visibility, with overlaps merged across
   devices and sources ([§ Rankings](#rankings)), plus the imported offsets in the all-time total. The server uses
   `jiff` with its bundled time zone database, because the image has no `/usr/share/zoneinfo`. `/` goes to `/games`.
 - **Admin pages:** users (create, disable, roles, password reset), invites and registration mode come with M5. Storage
-  usage per user, quotas, save access with the confirmation string, audit log, SGDB proxy status and catalog merge
-  come later.
+  usage per user, quotas, save access with the confirmation string, audit log, SGDB proxy status, catalog merge, and
+  deleting a user with its cancel ([ADR 0056]) come later.
+- **Deleting an account** (M8): the profile page has **Delete account**, behind the current password. It says that
+  the account is disabled at once and removed after 30 days, and that an admin can stop it until then.
 - **Rankings** appear on game pages and on a server-wide leaderboard page.
 
 ## Deployment
 
-The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]). M6 keeps it that way;
-publishing is decided before the first public cloud release ([ADR 0049]). The file below is
+The project publishes no image yet: you build it yourself from `docker/Dockerfile` ([ADR 0040]). Before the first
+public cloud release, the server moves to a repository of its own, with its own version line from `1.0.0`. A `v1.*` tag
+there publishes `ghcr.io/peterkelemen2/gtt-cloud` for `amd64` and `arm64`, tagged `1.2.0`, `1.2`, `1` and `latest`, with
+a keyless cosign signature, a build-provenance attestation and an SBOM ([ADR 0054]). The file below is
 `docker/compose.example.yml` without its comments. The real file has them, and its header lists the set-up steps (the
 secret files, the Caddyfile, the first admin). The [operator guide](../guides/cloud-operator.md) walks through them, and
 covers TLS and proxies, plain HTTP on a LAN, backups, upgrades and troubleshooting.
@@ -1040,7 +1073,8 @@ volumes:
   address of its family (`127.0.0.1` for `0.0.0.0`, `[::1]` for `[::]`) or to a specific bind address, sends
   `GET /healthz` and exits with 0 on a `200` status line, otherwise with 1 and one line on stderr. The whole check has
   a 3 s limit. Without arguments (or with `serve`) the binary serves. `reset-password <email-or-username>` sets a
-  temporary password ([§ Users](#users), [ADR 0049]). An unknown subcommand prints the usage and exits with 2.
+  temporary password ([§ Users](#users), [ADR 0049]). From M8, `rebuild-totals [<email-or-username>]` recomputes the
+  rollup ([§ Rankings](#rankings), [ADR 0055]). An unknown subcommand prints the usage and exits with 2.
 - **Startup.** On startup, the server runs the embedded migrations, then the bootstrap, under one Postgres advisory
   lock, so several replicas can start at the same time safely ([ADR 0036]). While the database refuses connections
   (for example, it is still starting), the server tries again every second for 30 s, then stops. A wrong password or a
@@ -1052,6 +1086,7 @@ volumes:
     more than a day ago.
   - Every day: delete expired `sgdb_cache` rows.
   - Every hour, only with an SGDB key: verify up to 50 unverified catalog games ([§ Game identity](#game-identity)).
+  - Every day (M8): purge the users whose deletion is older than `GTT_TRASH_RETENTION_DAYS` ([§ Users](#users)).
 - **Database connection.** The server connects to Postgres without TLS: the build has no TLS feature for `sqlx`. Keep
   the database on a private network, as the example does (`internal: true`).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The
@@ -1078,3 +1113,7 @@ volumes:
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0048]: ../decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 [ADR 0049]: ../decisions/0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md
+[ADR 0053]: ../decisions/0053-several-replicas-with-limits-per-replica.md
+[ADR 0054]: ../decisions/0054-three-repositories-and-a-published-server-image.md
+[ADR 0055]: ../decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
+[ADR 0056]: ../decisions/0056-disabled-and-deleted-users.md

@@ -1,6 +1,6 @@
 # 0030: The backups root is internal state, changed only through a folder picker that moves the blob store
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17), amended by [ADR 0052](0052-a-private-blob-store-on-windows.md)
 
 ## Context
 

@@ -1,6 +1,6 @@
 # 0040: A distroless nonroot image that you build yourself, a healthcheck subcommand, and an example compose file
 
-**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md) and [ADR 0049](0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md)
+**Status:** Accepted (2026-12-17), amended by [ADR 0042](0042-m5-security-review-decisions.md), [ADR 0049](0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md) and [ADR 0054](0054-three-repositories-and-a-published-server-image.md)
 
 ## Context
 

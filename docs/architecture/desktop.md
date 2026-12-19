@@ -94,7 +94,10 @@ backups root. The default backups root is `<data>/backups/`, where `<data>` is t
 are in its `blobs/` folder. The user can move the root to another folder through a native picker, and the core then
 moves the blobs ([ADR 0030]). Database backups always stay in `<data>/backups/db/`, also when the save backups root
 moves ([ADR 0026]). On Linux the folders `backups/db/` and `blobs/` have mode `0700`, and each database backup and
-each blob has mode `0600`.
+each blob has mode `0600`. On Windows `blobs/` gets a protected DACL (the user, `SYSTEM` and `Administrators` only,
+inherited by everything below it), set in the call that creates the folder. A root move refuses an existing empty
+`blobs/` that another account owns, and each write to the store repairs a DACL that changed. On a volume without
+permissions (FAT32, exFAT) the core skips this without a message ([ADR 0052]).
 
 If the database cannot be opened, the app shows a native error dialog that names the database and the log folder,
 then quits. It does not start without tracking. For a corrupt file, the dialog also offers **Move it aside and start
@@ -1667,3 +1670,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0046]: ../decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
+[ADR 0052]: ../decisions/0052-a-private-blob-store-on-windows.md

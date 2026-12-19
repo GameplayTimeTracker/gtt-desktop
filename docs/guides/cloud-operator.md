@@ -40,7 +40,9 @@ start, and the certificate authority limits how often it does that.
 
 ## Build the image
 
-The project publishes no image yet. You build it yourself.
+The project publishes no image yet. You build it yourself. From the first public cloud release, a signed image for
+`amd64` and `arm64` will be on the GitHub Container Registry
+([ADR 0054](../decisions/0054-three-repositories-and-a-published-server-image.md)).
 The first build compiles the server, so it takes several minutes. Later builds reuse the cache.
 
 1. Get the code. Check out the version that you want to run.
@@ -371,7 +373,8 @@ Setup and registration allow 10 requests in 15 minutes per IP. The exact rules a
 
 The limiter keeps its state in the memory of each server process. **The limits apply per replica.**
 With N replicas, a client can make up to N times each limit, and a restart clears the counters.
-The example runs one replica, which is right for most home servers.
+The example runs one replica, which is right for most home servers. Several replicas are supported, and the limits
+stay per replica ([ADR 0053](../decisions/0053-several-replicas-with-limits-per-replica.md)).
 
 The server also limits connections. `GTT_MAX_CONNECTIONS` (default 1024) is the most connections open at once. When
 all are in use, a new connection waits until one closes. A client must send each request head within 10 s, and the

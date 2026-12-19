@@ -12,9 +12,9 @@ This schema is based on the original plan. The tables after it list each change 
 ```dbml
 Table users {
   id uuid [primary key]
-  email varchar [unique, not null, note: 'trimmed, NFC-normalized and stored lower-cased; at most 254 bytes; the login name']
-  username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form']
-  password_hash varchar [not null, note: 'Argon2id PHC string']
+  email varchar [unique, not null, note: 'trimmed, NFC-normalized and stored lower-cased; at most 254 bytes; the login name. M8: nullable, NULL exactly when deleted_at is set']
+  username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form. M8: nullable, like email']
+  password_hash varchar [not null, note: 'Argon2id PHC string. M8: nullable, like email']
   display_name varchar
   profile_picture_blob_id uuid [null, note: 'created in M5 without its foreign key; M7 adds it with blobs']
   profile_picture_updated_at timestamptz [null]
@@ -23,6 +23,8 @@ Table users {
   storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0']
   must_change_password boolean [not null, default: false, note: 'set when an admin resets the password']
   is_active boolean [not null, default: true]
+  deletion_requested_at timestamptz [null, note: 'M8: a pending deletion; the purge runs GTT_TRASH_RETENTION_DAYS later']
+  deleted_at timestamptz [null, note: 'M8: set by the purge; the row stays as an anonymous tombstone']
   created_at timestamptz [not null]
   updated_at timestamptz
 
@@ -346,9 +348,12 @@ Table user_game_daily_totals {
   user_game_id uuid [not null]
   game_id uuid [null, note: 'copied from user_games; updated on identify and merge']
   day date [not null, note: 'UTC']
-  tracked_seconds bigint [not null, default: 0, note: 'public play only; overlaps merged, then attributed tracked > manual > imported']
-  manual_seconds bigint [not null, default: 0]
-  imported_seconds bigint [not null, default: 0, note: 'the dated v2 last session; offsets are in imported_offsets']
+  public_tracked_seconds bigint [not null, default: 0, note: 'public play only; overlaps merged, then attributed tracked > manual > imported']
+  public_manual_seconds bigint [not null, default: 0]
+  public_imported_seconds bigint [not null, default: 0, note: 'the dated v2 last session; offsets are in imported_offsets']
+  all_tracked_seconds bigint [not null, default: 0, note: 'every visibility, merged the same way; only the user\'s own totals read all_* (ADR 0055)']
+  all_manual_seconds bigint [not null, default: 0]
+  all_imported_seconds bigint [not null, default: 0]
 
   indexes {
     (user_game_id, day) [pk]
@@ -470,14 +475,15 @@ The M6 migration also repeats the server's input rules as `CHECK` constraints, w
 The server embeds its migrations (`sqlx::migrate!`) and runs them at start, then the bootstrap, under one
 session-level advisory lock, so several replicas can start at once ([ADR 0036]). Each milestone adds one migration
 in `crates/cloud-server/migrations/` with its own tables. The M5 tables already have every column shown above, so a
-later migration adds tables, foreign keys and checks, not columns to them.
+later migration adds tables, foreign keys and checks, not columns to them. The one exception is the deletion columns of
+`users` in M8 ([ADR 0056]).
 
 | Migration    | Tables                                                                                                 |
 |--------------|--------------------------------------------------------------------------------------------------------|
 | M5 (`0001`)  | `users`, `roles`, `permissions`, `user_roles`, `role_permissions`, `invites`, `auth_sessions`, `server_settings`, `audit_log` |
 | M6 (`0002`)  | `devices`, `oauth_authorization_codes`, `oauth_refresh_grace`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`, `sgdb_cache` (moved from M8, [ADR 0046]); the foreign key `auth_sessions.device_id` (`NO ACTION`) and a `CHECK` that a `device` session has a `device_id` ([ADR 0043]) |
 | M7 (planned) | `blobs`, `save_snapshots`, `save_snapshot_entries`, `upload_sessions`, `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id` |
-| M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`                                      |
+| M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) |
 
 The tables of M6 to M8 follow the [roadmap](../roadmap.md); a milestone may move one when it is built.
 
@@ -489,8 +495,11 @@ The tables of M6 to M8 follow the [roadmap](../roadmap.md); a milestone may move
   the tables, so a `REVOKE` would not bind it; the trigger does. It guards against app bugs and SQL injection through
   the app, not against the owner or a superuser, who can drop it. The example setup connects as a role that is not a
   superuser, and the server logs a warning at start when its role is one ([ADR 0042]).
-- **Delete rules.** M5 never deletes a user (admins disable users), but the rules say what a later feature that does
-  must handle:
+- **Delete rules.** No row of `users` is ever deleted. From M8 a deleted user becomes an anonymous tombstone: the purge
+  clears the personal columns, sets `deleted_at`, and deletes every row that belongs to the user itself, so no rule
+  below ever runs for a user ([ADR 0056]). The M8 migration adds `deletion_requested_at` and `deleted_at`, makes
+  `email`, `username` and `password_hash` nullable, and adds a `CHECK` that they are set exactly when `deleted_at` is
+  not: the one exception to the rule that M5 tables get no new columns. The rules still say what a delete would do:
   - What belongs to a user goes with it: `user_roles`, `auth_sessions` and the invites that the user created
     (`CASCADE`).
   - An invite that a user redeemed stays, without the user (`SET NULL`).
@@ -549,7 +558,7 @@ because the server runs only on Linux.
 | `blobs.unreferenced_since`                         | added    | GC grace period, so GC never deletes a blob that a commit is about to reference                        |
 | `audit_log.details`, append-only                   | changed  | Records what was downloaded; admins cannot erase their own entries. A trigger enforces it ([ADR 0036]) |
 | `private_mode_periods`                             | new      | The server can tell whether private mode covered a session that synced late                            |
-| `user_game_daily_totals`                           | new      | Rankings and public totals read a rollup instead of scanning every session. Seconds per source, overlaps merged ([ADR 0010]) |
+| `user_game_daily_totals`                           | new      | Rankings and public totals read a rollup instead of scanning every session. Seconds per source, overlaps merged ([ADR 0010]). Also every visibility, for the user's own totals ([ADR 0055]) |
 | `imported_offsets`                                 | new      | Legacy v2 playtime ([ADR 0009]), deduplicated per user by `legacy_key`, so the same data imported on two PCs counts once ([ADR 0010]) |
 | `game_sessions` partial unique `(user_id, local_session_id)` for imported sessions | added | The imported v2 last session counts once per user ([ADR 0010]) |
 | `admin_save_unlocks`                               | new      | The 15-minute save unlock works with several replicas                                                  |
@@ -589,3 +598,5 @@ a session ID could log its user out.
 [ADR 0042]: ../decisions/0042-m5-security-review-decisions.md
 [ADR 0043]: ../decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 [ADR 0046]: ../decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+[ADR 0055]: ../decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md
+[ADR 0056]: ../decisions/0056-disabled-and-deleted-users.md

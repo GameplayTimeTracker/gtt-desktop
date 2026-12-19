@@ -7,7 +7,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | #    | Title                                                         | Status   |
 |------|---------------------------------------------------------------|----------|
 | 0001 | [Desktop business logic runs in-process](0001-in-process-desktop-core.md) | Accepted |
-| 0002 | [Monorepo; the C# code is removed from the rewrite branch](0002-monorepo.md) | Accepted |
+| 0002 | [Monorepo; the C# code is removed from the rewrite branch](0002-monorepo.md) | Accepted; superseded in part by 0054 |
 | 0003 | [Cloud server allows plain HTTP, with warnings](0003-plain-http-allowed.md) | Accepted |
 | 0004 | [v2 playtime is imported as a per-game offset](0004-legacy-playtime-as-offset.md) | Superseded by 0009 |
 | 0005 | [The SteamGridDB ID anchors game identity](0005-sgdb-game-identity.md) | Accepted |
@@ -33,19 +33,19 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0025 | [Manual sessions, the overlap rule, and deleting sessions](0025-manual-sessions-and-session-deletion.md) | Accepted, amended by 0047 |
 | 0026 | [Database backups: `VACUUM INTO` a private temporary file, then rename; at most one a day, on exit](0026-database-backup.md) | Accepted |
 | 0027 | [The v2 importer in M3: no save paths, no images, checked paths, and a library banner instead of a wizard](0027-v2-importer-in-m3.md) | Accepted |
-| 0028 | [Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations](0028-save-snapshots-and-restore.md) | Accepted, amended by 0050 |
+| 0028 | [Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations](0028-save-snapshots-and-restore.md) | Accepted, amended by 0050 and 0052 |
 | 0029 | [Retention is a pure function over each game's snapshots; garbage collection runs under the root lock](0029-retention-and-blob-garbage-collection.md) | Accepted |
-| 0030 | [The backups root is internal state, changed only through a folder picker that moves the blob store](0030-the-backups-root-and-moving-it.md) | Accepted |
+| 0030 | [The backups root is internal state, changed only through a folder picker that moves the blob store](0030-the-backups-root-and-moving-it.md) | Accepted, amended by 0052 |
 | 0031 | [Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write](0031-export-format-version-2-and-the-import-review.md) | Accepted |
 | 0032 | [The v2 import, run again, fills the save backup settings of the games it matches by `legacy_key`](0032-v2-import-re-run-fills-save-backup-settings.md) | Accepted |
 | 0033 | [External links: the page sends a link ID, and Rust opens the fixed address for it](0033-external-links-through-fixed-link-ids.md) | Accepted, amended by 0044 |
 | 0034 | [Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release](0034-installers-updater-and-release-workflow.md) | Accepted; release workflow superseded by 0035 |
 | 0035 | [The M4 security review: resolved save paths, a dialog for stricter retention, and signing in a job of its own](0035-m4-security-review-decisions.md) | Accepted |
-| 0036 | [One Postgres migration per milestone, an append-only audit log by trigger, and DB tests against a pinned Postgres 17](0036-postgres-schema-migrations-and-test-database.md) | Accepted, amended by 0042 and 0043 |
+| 0036 | [One Postgres migration per milestone, an append-only audit log by trigger, and DB tests against a pinned Postgres 17](0036-postgres-schema-migrations-and-test-database.md) | Accepted, amended by 0042, 0043 and 0056 |
 | 0037 | [Accounts: Argon2id behind a semaphore, email login, a setup token or env bootstrap, and hashed single-use invites](0037-accounts-passwords-bootstrap-registration-invites.md) | Accepted, amended by 0042 |
 | 0038 | [Web sessions: a hashed cookie token, an Origin and header check on every write, and permissions as marker types](0038-web-sessions-csrf-and-permission-checks.md) | Accepted, amended by 0042 and 0043 |
-| 0039 | [HTTP hardening: headers, a 64 KiB body limit, trusted proxies, per-replica rate limits and the server-info endpoint](0039-http-hardening-headers-limits-proxies-rate-limits.md) | Accepted, amended by 0042 and 0043 |
-| 0040 | [A distroless nonroot image that you build yourself, a healthcheck subcommand, and an example compose file](0040-docker-image-and-example-compose.md) | Accepted, amended by 0042 and 0049 |
+| 0039 | [HTTP hardening: headers, a 64 KiB body limit, trusted proxies, per-replica rate limits and the server-info endpoint](0039-http-hardening-headers-limits-proxies-rate-limits.md) | Accepted, amended by 0042, 0043 and 0053 |
+| 0040 | [A distroless nonroot image that you build yourself, a healthcheck subcommand, and an example compose file](0040-docker-image-and-example-compose.md) | Accepted, amended by 0042, 0049 and 0054 |
 | 0041 | [The M5 web UI: shared `@gtt/ui` parts, account and admin pages, tokens kept out of the address bar, and generated API types](0041-the-m5-web-ui.md) | Accepted |
 | 0042 | [The M5 security review: connection timeouts and a cap, rate-limited password changes, invites bound to their creator, a non-superuser database role, a stricter CSRF origin and ASCII usernames](0042-m5-security-review-decisions.md) | Accepted |
 | 0043 | [Desktop pairing on the server: the OAuth endpoints, devices, refresh rotation with an encrypted retry grace, bearer auth and revocation](0043-desktop-pairing-oauth-devices-token-rotation-revocation.md) | Accepted, amended by 0051 |
@@ -53,9 +53,14 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0045 | [Game identity and mapping: the resolve and map endpoints, catalog rows checked through the proxy, imported offsets, and the Identify game dialog](0045-game-identity-and-mapping.md) | Accepted, amended by 0051 |
 | 0046 | [A part of the SGDB proxy in M6: search and game lookup, with a Postgres cache, single-flight and an upstream limit](0046-sgdb-proxy-search-and-game-lookup-in-m6.md) | Accepted, amended by 0051 |
 | 0047 | [Session sync: the outbox, the sync worker, the batch API, tombstones and the history backfill](0047-session-sync-outbox-worker-batch-api-tombstones.md) | Accepted |
-| 0048 | [The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page](0048-the-m6-web-ui-games-sessions-stats-devices-consent.md) | Accepted, amended by 0051 |
-| 0049 | [Recovering an admin from the command line, and no published image yet](0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md) | Accepted |
+| 0048 | [The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page](0048-the-m6-web-ui-games-sessions-stats-devices-consent.md) | Accepted, amended by 0051 and 0055 |
+| 0049 | [Recovering an admin from the command line, and no published image yet](0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md) | Accepted; the image decision superseded by 0054 |
 | 0050 | [The deleted-games view on the desktop: list, restore, and purge behind a native confirmation](0050-the-deleted-games-view-on-the-desktop.md) | Accepted |
 | 0051 | [The M6 security review: Change address as a new pairing, the bearer CSRF exemption only on bearer routes, SGDB names on verified catalog rows, limits on catalog growth, and native dialogs for lost changes](0051-m6-security-review-decisions.md) | Accepted |
+| 0052 | [A private blob store on Windows: a DACL set when `blobs/` is created, an owner check on a root move, and no DACL on volumes without permissions](0052-a-private-blob-store-on-windows.md) | Accepted |
+| 0053 | [Several replicas are supported, and the rate limits stay per replica](0053-several-replicas-with-limits-per-replica.md) | Accepted |
+| 0054 | [The server moves to its own repository with its own version line, a shared repository for `protocol` and `sgdb`, and a signed multi-arch image on GHCR](0054-three-repositories-and-a-published-server-image.md) | Accepted |
+| 0055 | [The user's own totals read the M8 rollup, which also holds every visibility, kept true by one recompute, a consistency test and a rebuild command](0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md) | Accepted |
+| 0056 | [Disabled users are hidden from everything public; a deletion disables at once and purges after the retention period into an anonymous tombstone row](0056-disabled-and-deleted-users.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

@@ -49,7 +49,10 @@ server (one in the UI; the schema allows more later), and the cloud stores copie
 
 ## Repository layout
 
-The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspace at the same root.
+The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspace at the same root. Before the first
+public cloud release it splits into three ([ADR 0054]): this repository keeps the desktop and `@gtt/ui`; the server, its
+web UI and `docker/` move to a server repository with its own version line from `1.0.0`; and `protocol` and `sgdb` move
+to a shared repository that both pin by tag.
 
 | Path                          | Contents                                           |
 |-------------------------------|----------------------------------------------------|
@@ -137,3 +140,4 @@ The repository is a monorepo ([ADR 0002]): a Cargo workspace and a pnpm workspac
 [ADR 0039]: ../decisions/0039-http-hardening-headers-limits-proxies-rate-limits.md
 [ADR 0040]: ../decisions/0040-docker-image-and-example-compose.md
 [ADR 0042]: ../decisions/0042-m5-security-review-decisions.md
+[ADR 0054]: ../decisions/0054-three-repositories-and-a-published-server-image.md

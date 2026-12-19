@@ -190,7 +190,8 @@ Forget server and the replace step ask in a native dialog. Not tested: pairing a
 desktop tests use a fake server, and the server tests a scripted client), pairing through a real reverse proxy with
 TLS, the Windows Credential Manager with a refresh token, the native dialogs and the browser opening on Windows, the
 SGDB proxy against the real SGDB, several replicas (the limits stay per replica, while the grace works across them),
-and the totals of a user with years of history ([open question](open-questions.md#the-cost-of-a-users-all-time-totals-before-m8)).
+and the totals of a user with years of history (M8 serves them from the rollup,
+[ADR 0055](decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md)).
 
 ## M7: Save sync
 
@@ -201,6 +202,8 @@ and the totals of a user with years of history ([open question](open-questions.m
 - Web UI: browse snapshots, download as zip.
 - Admin save access behind the confirmation string, with audit logging.
 - The "restore saves from an existing game?" step in the add-game flow.
+- Desktop: a private DACL on `blobs/` on Windows, with the owner check of a root move
+  ([ADR 0052](decisions/0052-a-private-blob-store-on-windows.md)).
 
 ## M8: Social and polish
 
@@ -211,6 +214,24 @@ and the totals of a user with years of history ([open question](open-questions.m
 - SGDB proxy: the asset and image routes with the image cache, and its status for admins. Search and game lookup
   come with M6 ([ADR 0046](decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md)).
 - Admin catalog merge, quotas and audit log view.
+- The rollup with public and all-visibility seconds, which also serves the user's own totals, its consistency test
+  and `cloud-server rebuild-totals`
+  ([ADR 0055](decisions/0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md)).
+- Disabled users hidden from everything public, and account deletion by an admin or the user: disable at once, purge
+  after 30 days into an anonymous tombstone ([ADR 0056](decisions/0056-disabled-and-deleted-users.md)).
+- A test of the presence relay with two replicas
+  ([ADR 0053](decisions/0053-several-replicas-with-limits-per-replica.md)).
+
+## Before the first public cloud release
+
+- Split the repository into three: desktop, server, and a shared repository for `protocol` and `sgdb`, keeping the
+  history of each moved folder. The server starts its own version line at `1.0.0`
+  ([ADR 0054](decisions/0054-three-repositories-and-a-published-server-image.md)). The documentation split is an
+  [open question](open-questions.md).
+- The image release workflow in the server repository: a `v1.*` tag builds `amd64` and `arm64` on native runners,
+  tests each, and pushes `ghcr.io/peterkelemen2/gtt-cloud` with the tags `1.2.0`, `1.2`, `1` and `latest`, a keyless
+  cosign signature, build provenance and an SBOM.
+- The operator guide pulls the published image, and shows how to check its signature and provenance.
 
 ## Backlog
 

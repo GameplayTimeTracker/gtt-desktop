@@ -1,6 +1,6 @@
 # 0049: Recovering an admin from the command line, and no published image yet
 
-**Status:** Accepted (2026-12-18)
+**Status:** Accepted (2026-12-18); the image decision superseded by [ADR 0054](0054-three-repositories-and-a-published-server-image.md)
 
 ## Context
 
