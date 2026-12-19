@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Gameplay Time Tracker",
-  "identifier": "io.github.peterkelemen2.gameplaytimetracker",
+  "identifier": "io.github.gameplaytimetracker.desktop",
   "build": {
     "devUrl": "http://localhost:1420",
     "frontendDist": "../dist",
