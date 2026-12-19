@@ -1,6 +1,6 @@
 # 0063: Downloads: a zip streamed with `async_zip`, single ranges for blobs, a stall timeout, and headers that never render a save
 
-**Status:** Accepted (2026-12-19)
+**Status:** Accepted (2026-12-19), amended 2026-12-19: a stored-zip writer of our own instead of `async_zip`
 
 ## Context
 
@@ -19,8 +19,8 @@ decided by the project owner or come from the docs.
 
 ### The archive
 
-- `async_zip` writes the zip with the stored method on the tokio side, into a bounded channel that is the response
-  body. No temp file, no blocking thread per download.
+- The zip is written with the stored method on the tokio side, into a bounded channel that is the response body. No
+  temp file, no blocking thread per download. (Amended: by our own writer, not `async_zip`; see below.)
 - (lead) Zip64 records are written when an entry or the archive passes the 4 GiB or 65 535-entry limits. Reason: a
   blob can be 4 GiB and a snapshot can list 100 000 files.
 - Entry names are the snapshot paths, which passed the path rules at commit; entry times are the files' `mtime`.
@@ -59,6 +59,32 @@ Both routes, and the admin archive, send:
   response a unique origin with no scripts, so even a browser that ignores `attachment` cannot run the file with the
   user's cookie.
 - `Cache-Control: no-store`, as on every `/api/` answer.
+
+## Amendment: our own stored-zip writer instead of `async_zip`
+
+(lead, during the S1 implementation) `async_zip` 0.0.19, the current version, cannot write what this ADR needs:
+
+- Past 65 535 entries or 4 GiB it must use its streaming Zip64 mode. There every entry gets a Zip64 local header, but
+  the data descriptor after it has 4-byte sizes, where the zip format (APPNOTE 4.3.9) requires 8-byte sizes. Info-ZIP
+  `unzip` 6.0, the `unzip` of most Linux systems, refuses such an archive as a possible zip bomb.
+- Its public API cannot add the extended timestamp field.
+
+The project owner chose between `async_zip` on the tokio side and the `zip` crate on the blocking pool behind a pipe,
+with no temp file either way. The decision keeps the part that mattered, a streamed archive with no temp file and no
+blocking thread, and replaces the library with a small writer of stored entries in `cloud-server`
+(`downloads/archive.rs`):
+
+- Each entry is a local header, the bytes and a data descriptor with the CRC-32, so each file is read once.
+- An entry gets Zip64 fields only when its size or its offset reaches `0xFFFFFFFF`; then its descriptor has 8-byte
+  sizes. Every other entry has no Zip64 field, so all readers agree on each descriptor's length. The Zip64 end records
+  are written from 65 535 entries, or when the central directory passes the 4 GiB limits.
+- Names are UTF-8 (flag bit 11). The time is the DOS time in UTC plus the extended timestamp field.
+
+Reason: a few hundred lines that write one fixed layout, checked against three independent readers, are safer than a
+library whose large-archive output real tools refuse. The `zip` crate's streaming Zip64 output was not checked either.
+The tests read every archive back with the `zip` crate, and the writer's output was checked by hand with `unzip -t`,
+Python's `zipfile` and `bsdtar`: a small archive, every Zip64 path under lowered limits, 70 000 entries, and a real
+4.5 GB entry followed by a file past 4 GiB.
 
 ## Consequences
 
