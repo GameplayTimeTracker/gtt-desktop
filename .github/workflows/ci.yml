@@ -93,14 +93,18 @@ jobs:
               - 'packages/**'
               - 'crates/desktop-core/**'
 
+  # Three tasks in parallel on each OS, each on its own runner. The three compile different artifacts
+  # (clippy only checks, the tests build in debug, the benchmark in release), so in one job they would
+  # compile the workspace three times in a row. Each task keeps its own cache for the same reason.
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    name: rust (${{ matrix.os }})
+    name: rust ${{ matrix.task }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest]
+        task: [clippy, test, bench]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -121,11 +125,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: ${{ matrix.task == 'clippy' && 'rustfmt, clippy' || '' }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: check-${{ runner.os }}
+          shared-key: ${{ matrix.task }}-${{ runner.os }}
           # A pull request from a fork may read the cache but does not write it.
           save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
@@ -135,19 +139,22 @@ jobs:
         run: mkdir -p apps/desktop/dist
 
       - name: cargo fmt
-        if: runner.os == 'Linux'
+        if: matrix.task == 'clippy' && runner.os == 'Linux'
         run: cargo fmt --all --check
 
       - name: cargo clippy
+        if: matrix.task == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo test
+        if: matrix.task == 'test'
         run: cargo test --workspace
 
       # The roadmap's tracker performance check (M1): the cost of one poll on Windows, where reading
       # another process's exe path and command line is expensive, and on Linux, where Wine processes
       # also need their prefix looked up (ADR 0015). The numbers go to the job summary.
       - name: Tracker poll benchmark
+        if: matrix.task == 'bench'
         shell: bash
         run: |
           {

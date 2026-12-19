@@ -41,10 +41,10 @@ jobs:
         with:
           toolchain: stable
 
-      # Reads the cache that CI's Windows job writes; never writes its own.
+      # Reads the cache that CI's Windows test job writes; never writes its own.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: check-${{ runner.os }}
+          shared-key: test-${{ runner.os }}
           save-if: false
 
       # tauri::generate_context! and rust-embed need these folders to exist. Empty is enough here.
