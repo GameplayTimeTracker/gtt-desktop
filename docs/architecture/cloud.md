@@ -30,7 +30,8 @@ them; this document still names the milestones M7 and M8, the names from before 
 | Milestone | Server roadmap | Status | Sections                                                                        |
 |-----------|----------------|--------|---------------------------------------------------------------------------------|
 | M7        | S1             | Built  | Save storage: uploads, snapshots, versioning, the trash, retention, downloads, quotas, admin access to saves; enforcing the per-device permissions; the saves pages and the admin storage pages of the web UI |
-| M8        | S2             | Design only | Presence and public stats, rankings, profile pictures, the asset and image routes of the SGDB proxy, the audit log view |
+| M8        | S2             | Design only | Presence and public stats, privacy and the private session, rankings, the rollup, disabled and deleted users |
+| M8        | S3             | Design only | Profile pictures, the asset and image routes of the SGDB proxy, the catalog merge, the audit log view ([ADR 0070]) |
 
 ## HTTP surface
 
@@ -1583,3 +1584,4 @@ volumes:
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
+[ADR 0070]: ../decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md

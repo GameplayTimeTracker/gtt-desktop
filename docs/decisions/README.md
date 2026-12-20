@@ -63,7 +63,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0055 | [The user's own totals read the M8 rollup, which also holds every visibility, kept true by one recompute, a consistency test and a rebuild command](0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md) | Accepted |
 | 0056 | [Disabled users are hidden from everything public; a deletion disables at once and purges after the retention period into an anonymous tombstone row](0056-disabled-and-deleted-users.md) | Accepted |
 | 0057 | [The repository split happens now, and every repository carries the same docs and Claude skills](0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md) | Accepted, amended by 0058 |
-| 0058 | [Each repository has its own roadmap, with milestones named by repository](0058-each-repository-has-its-own-roadmap.md) | Accepted |
+| 0058 | [Each repository has its own roadmap, with milestones named by repository](0058-each-repository-has-its-own-roadmap.md) | Accepted, amended by 0070 |
 | 0059 | [The save sync wire types in `gtt-common` v0.2, released by tag, and a `save_storage` flag in server-info](0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md) | Accepted |
 | 0060 | [Save storage routes: who may call each one, the CSRF groups, body limits, the chunk size, timeouts for uploads and downloads, and the error codes](0060-save-storage-routes-limits-timeouts-and-error-codes.md) | Accepted |
 | 0061 | [Uploads, the blob store and quotas: a shared data volume, the hash state in Postgres, chunks buffered before the row lock, and quota reservations under a user lock](0061-uploads-the-blob-store-and-quotas.md) | Accepted, amended by 0066 |
@@ -75,5 +75,6 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0067 | [D1 cloud backups: a global switch and a per-game toggle, the newest existing snapshot after one confirmation, only the shared path and retention rules, and cloud restore in the game page](0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md) | Accepted, amended by 0069 |
 | 0068 | [The upload worker and cloud restore: one blob at a time with the offset in the outbox row, pauses on the account for permission and quota, and downloads hashed under the root lock](0068-the-upload-worker-and-cloud-restore.md) | Accepted, amended by 0069 |
 | 0069 | [The D1 security review: the source in the cloud restore dialog, a confirmation before a remap, bounded uploads and downloads, gates read again during a run, local clocks that never reject, and NTFS case rules for exact deletes](0069-d1-security-review-and-implementation-details.md) | Accepted |
+| 0070 | [S2 splits into the social core (S2) and pictures, SGDB images and admin tools (S3); C2 splits the same way, and the first public release becomes S4](0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

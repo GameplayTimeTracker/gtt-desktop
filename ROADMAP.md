@@ -68,7 +68,9 @@ of a download, which the fake server cannot produce.
 
 ## D2: Social on the desktop
 
-**Needs:** C2 (the wire types of presence, profiles and privacy) and S2 (the server's social features).
+**Needs:** C2 and C3 (the wire types of presence, privacy, profiles, profile pictures and the SGDB asset routes), and
+S2 and S3 (the server's social core, and its profile pictures and SGDB images). The split of M8 is
+[ADR 0070](docs/decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md).
 
 - Presence: the desktop reports the running session to the server
   ([cloud.md § Presence](docs/architecture/cloud.md#presence-and-public-stats)).

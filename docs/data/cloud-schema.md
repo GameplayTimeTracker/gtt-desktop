@@ -281,7 +281,7 @@ Table save_snapshot_entries {
 Table upload_sessions {
   id uuid [primary key]
   user_id uuid [not null]
-  device_id uuid [null, note: 'NULL for web uploads (the profile picture, S2)']
+  device_id uuid [null, note: 'NULL for web uploads (the profile picture, S3)']
   expected_size bigint [not null, note: 'at least 0 (CHECK)']
   expected_sha256 char(64) [not null, note: 'lower-case hex (CHECK)']
   received_size bigint [not null, default: 0, note: 'CHECK: 0 to expected_size']
@@ -513,7 +513,7 @@ It adds one foreign key to a table that already exists, `users.profile_picture_b
 | M7 (`0003`, built in S1) | `blobs`, `save_snapshots` (with `kept`), `save_snapshot_entries`, `upload_sessions` (with `hash_state`), `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id`; the `CHECK` constraints and indexes of [ADR 0061] and [ADR 0062]; and an `UPDATE` that sets every `users.storage_quota_bytes` that is `NULL` to 10 GiB ([ADR 0061]) |
 | M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) |
 
-The tables of M7 are built (S1). The tables of M8 follow the plan of S2 in the server's `ROADMAP.md`
+The tables of M7 are built (S1). The tables of M8 follow the plan of S2 and S3 in the server's `ROADMAP.md`
 ([where the unfinished milestones went](../roadmap.md#where-the-unfinished-milestones-went)); a milestone may move one
 when it is built.
 

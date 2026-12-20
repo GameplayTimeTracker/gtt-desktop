@@ -211,17 +211,20 @@ and the totals of a user with years of history (M8 serves them from the rollup,
 
 ## Where the unfinished milestones went
 
-Docs written before the split name M7 and M8. This table says which repository milestone holds that work now.
+Docs written before the split name M7 and M8. This table says which repository milestone holds that work now. M8's
+server part is split in S2 and S3, and its wire types in C2 and C3 ([ADR 0070](decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md)).
 
 | Before                                                                                         | Now        |
 |------------------------------------------------------------------------------------------------|------------|
 | M7: the wire types of save sync                                                                | C1         |
 | M7: uploads, snapshots, retention, trash, quotas, blob GC, the web UI's snapshots, admin save access | S1   |
 | M7: snapshot upload and cloud restore on the desktop, the add-game restore step, the private DACL on `blobs/` | D1 |
-| M8: the wire types of presence, profiles, rankings and the SGDB asset routes                   | C2         |
-| M8: presence, the SSE feed, profiles, rankings, the SGDB asset and image routes, admin tools, the rollup, user deletion | S2 |
+| M8: the wire types of presence, privacy, profiles and rankings                                 | C2         |
+| M8: the wire types of profile pictures, the SGDB asset routes, the catalog merge and the audit log | C3     |
+| M8: presence, the SSE feed, privacy, profiles, rankings, the rollup, user deletion             | S2         |
+| M8: profile pictures, the SGDB asset and image routes, the catalog merge, the audit log view    | S3         |
 | M8: presence from the desktop, private sessions and privacy from the tray, profile pictures, SGDB images through the proxy | D2 |
-| Before the first public cloud release: the image release workflow and the operator guide       | S3         |
+| Before the first public cloud release: the image release workflow and the operator guide       | S4         |
 | Backlog                                                                                        | [Backlog](#backlog) |
 
 ## Backlog

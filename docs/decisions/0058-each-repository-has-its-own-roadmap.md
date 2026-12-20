@@ -1,6 +1,6 @@
 # 0058: Each repository has its own roadmap, with milestones named by repository
 
-**Status:** Accepted (2026-12-19). Amends [ADR 0057].
+**Status:** Accepted (2026-12-19). Amends [ADR 0057]. Amended by [ADR 0070](0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md): S2 splits into S2 and S3, C2 into C2 and C3, and the first public release is S4.
 
 ## Context
 
