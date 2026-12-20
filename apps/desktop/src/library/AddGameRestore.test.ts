@@ -83,7 +83,7 @@ describe('the add-game step', () => {
 
   it('links the new game to the picked one, and says what comes next', async () => {
     commands.cloudRestorableUserGames.mockResolvedValue(ok([hades, celeste]))
-    commands.cloudGameMap.mockResolvedValue(ok(hades))
+    commands.cloudGameMap.mockResolvedValue(ok({ outcome: 'mapped', user_game: hades }))
     await addGame()
     await button('Use this game: Hades').trigger('click')
     await flushPromises()
@@ -109,6 +109,18 @@ describe('the add-game step', () => {
       'That game is no longer on the server. The list was reloaded.',
     ])
     expect(hasButton('Skip')).toBe(true)
+  })
+
+  it('keeps the list when the native dialog of a remap is declined', async () => {
+    commands.cloudRestorableUserGames.mockResolvedValue(ok([hades]))
+    commands.cloudGameMap.mockResolvedValue(ok({ outcome: 'declined' }))
+    await addGame()
+    await button('Use this game: Hades').trigger('click')
+    await flushPromises()
+    expect(commands.cloudGameMap).toHaveBeenCalledTimes(1)
+    expect(text(dialog()!)).not.toContain('is linked to')
+    expect(alerts(dialog()!)).toEqual([])
+    expect(hasButton('Use this game: Hades')).toBe(true)
   })
 
   it('does nothing for Skip', async () => {

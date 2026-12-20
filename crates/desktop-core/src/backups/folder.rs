@@ -84,6 +84,25 @@ pub(crate) struct Folder {
     path: PathBuf,
 }
 
+/// What names one file on its volume: the device (Unix) or volume serial number (Windows), and
+/// the inode or 128-bit file ID. A rename keeps it.
+pub(crate) type FileKey = (u64, u128);
+
+/// The [`FileKey`] of an open file: `fstat` on Unix, `GetFileInformationByHandleEx(FileIdInfo)`
+/// on Windows.
+pub(crate) fn file_key(file: &File) -> io::Result<FileKey> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        Ok((metadata.dev(), u128::from(metadata.ino())))
+    }
+    #[cfg(windows)]
+    {
+        win::file_id(file)
+    }
+}
+
 /// The modification time of `metadata` in epoch milliseconds; 0 when the OS gives none.
 pub(crate) fn mtime_ms(metadata: &std::fs::Metadata) -> i64 {
     metadata.modified().map_or(0, mtime_ms_of)
@@ -525,6 +544,17 @@ impl Folder {
     /// (`fstatat(AT_SYMLINK_NOFOLLOW)`) right before `unlinkat`: a link, a folder or a special
     /// file is refused and left in place.
     pub(crate) fn remove_file(&self, name: &OsStr) -> Result<(), OpenError> {
+        self.remove_file_unless(name, &std::collections::HashSet::new())
+            .map(drop)
+    }
+
+    /// [`remove_file`](Self::remove_file), but a file whose [`FileKey`] is in `keep` stays.
+    /// Returns whether the file was deleted.
+    pub(crate) fn remove_file_unless(
+        &self,
+        name: &OsStr,
+        keep: &std::collections::HashSet<FileKey>,
+    ) -> Result<bool, OpenError> {
         use std::os::fd::AsFd;
         let stat = sys::lstatat(self.fd.as_fd(), name)?;
         match kind_of(stat.st_mode) {
@@ -532,8 +562,15 @@ impl Folder {
             Kind::Link => return Err(OpenError::Link),
             Kind::Folder | Kind::Special => return Err(OpenError::WrongKind),
         }
+        // As `MetadataExt::dev` and `ino` give them.
+        #[allow(clippy::cast_sign_loss, clippy::unnecessary_cast)]
+        let key = (stat.st_dev as u64, u128::from(stat.st_ino as u64));
+        if keep.contains(&key) {
+            return Ok(false);
+        }
         // `unlinkat` without `AT_REMOVEDIR` never removes a folder, and never follows a link.
-        sys::unlinkat(self.fd.as_fd(), name).map_err(OpenError::Io)
+        sys::unlinkat(self.fd.as_fd(), name).map_err(OpenError::Io)?;
+        Ok(true)
     }
 
     /// `fsync`s the folder, so that renames in it are on disk. Best effort.
@@ -587,6 +624,36 @@ mod win {
     pub(super) const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
     /// `FILE_SHARE_DELETE`: only for a file that the restore deletes through its own handle.
     pub(super) const SHARE_DELETE: u32 = 0x4;
+
+    /// The volume serial number and the 128-bit file ID of the open `file`
+    /// (`GetFileInformationByHandleEx(FileIdInfo)`): together they name one file.
+    pub(super) fn file_id(file: &File) -> io::Result<super::FileKey> {
+        #![allow(unsafe_code)]
+        use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        };
+
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: the handle is open for the call; `info` is a `FILE_ID_INFO` of the size
+        // passed, which the call fills.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                u32::try_from(std::mem::size_of::<FILE_ID_INFO>()).unwrap_or(u32::MAX),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((
+            info.VolumeSerialNumber,
+            u128::from_le_bytes(info.FileId.Identifier),
+        ))
+    }
 
     /// What an open handle is, from its attributes and reparse tag.
     pub(super) fn handle_kind(file: &File) -> io::Result<super::Kind> {
@@ -824,6 +891,17 @@ impl Folder {
     /// `FILE_FLAG_OPEN_REPARSE_POINT`, checked on the handle, and deleted through the same handle
     /// (`FileDispositionInfo`). A link, a folder or anything else is refused and left in place.
     pub(crate) fn remove_file(&self, name: &OsStr) -> Result<(), OpenError> {
+        self.remove_file_unless(name, &std::collections::HashSet::new())
+            .map(drop)
+    }
+
+    /// [`remove_file`](Self::remove_file), but a file whose [`FileKey`] (read on the handle that
+    /// would delete it) is in `keep` stays. Returns whether the file was deleted.
+    pub(crate) fn remove_file_unless(
+        &self,
+        name: &OsStr,
+        keep: &std::collections::HashSet<FileKey>,
+    ) -> Result<bool, OpenError> {
         #![allow(unsafe_code)]
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
@@ -843,6 +921,9 @@ impl Folder {
             Kind::Link => return Err(OpenError::Link),
             Kind::Folder | Kind::Special => return Err(OpenError::WrongKind),
         }
+        if keep.contains(&win::file_id(&file)?) {
+            return Ok(false);
+        }
         let info = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: the handle is open for `DELETE` and lives until the end of this function;
         // `info` is a valid `FILE_DISPOSITION_INFO` of the size passed.
@@ -857,7 +938,7 @@ impl Folder {
         if ok == 0 {
             return Err(OpenError::Io(io::Error::last_os_error()));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Windows writes the folder's entries itself; nothing to do.

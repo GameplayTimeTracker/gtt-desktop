@@ -161,8 +161,11 @@ impl CloudRestoreHold {
     }
 
     /// Inserts the `cloud_restore` snapshot with `rows` and the rows of the stored blobs, in one
-    /// transaction, then lets the lock go. Emits `backups-changed` and runs the game's retention,
-    /// as after any snapshot.
+    /// transaction, then lets the lock go. Emits `backups-changed`. Runs no retention: nothing may
+    /// expire before the user has answered the restore's dialog ([ADR 0069] § L1); the restore's
+    /// own end runs it, or else the next snapshot or the daily job.
+    ///
+    /// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
     ///
     /// # Errors
     ///
@@ -186,9 +189,7 @@ impl CloudRestoreHold {
             "cloud restore snapshot created"
         );
         self.backups.emit_changed(self.game_id);
-        self.backups
-            .retention_after_snapshot(&self.guard, self.game_id)
-            .await;
+        drop(self.guard);
         Ok(snapshot)
     }
 

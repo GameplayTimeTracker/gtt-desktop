@@ -68,7 +68,7 @@ pub use self::accounts::{
     NewCloudAccount, SessionSync, UploadsPaused,
 };
 pub use self::backups::ExistingSnapshots;
-pub use self::identify::{GameCandidates, MapChoice, UnidentifiedGame};
+pub use self::identify::{GameCandidates, MapChoice, MapOutcome, UnidentifiedGame};
 pub use self::mapping::GameMapping;
 pub use self::outbox::{Jitter, OutboxEntry, OutboxKind, SystemJitter};
 pub use self::proxy::CloudSgdb;
@@ -85,3 +85,18 @@ pub use protocol::UserGame;
 /// A UUID of the server (a remote user, device or user game), stored as `BLOB(16)`. It is no local
 /// row, so it has no typed ID of [`crate::ids`].
 pub type RemoteId = uuid::Uuid;
+
+/// A string of the server for the UI or a dialog ([ADR 0069] § Hardening): without control
+/// characters, Unicode format characters (`Cf`, the bidi controls among them) and line or
+/// paragraph separators, trimmed, and cut at `max_chars` characters. `None` when nothing is left.
+///
+/// [ADR 0069]: ../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+pub(crate) fn clean_server_text(text: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !crate::games::validate::is_hidden(*c))
+        .take(max_chars)
+        .collect();
+    let cleaned = cleaned.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}

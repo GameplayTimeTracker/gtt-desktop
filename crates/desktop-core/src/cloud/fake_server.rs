@@ -19,8 +19,8 @@
 //! `upload-create`, `upload-patch`, `upload-head`, `upload-complete`, `snapshot-commit`,
 //! `snapshot-list`, `snapshot-get`, `blob-get` and `storage`, and [`FakeState::fail_after`] for a
 //! later call; the fields and setters of [`Saves`] (permissions, chunk size, size limit, quota, a
-//! corrupted, longer or cut blob download, a `PATCH` answered late, commits that miss their
-//! blobs); [`FakeState::seed_snapshot`]; and the read-back of what was stored.
+//! corrupted, longer, cut or slow blob download, a `PATCH` answered late, kept only in part or
+//! rewound to 0, commits that miss their blobs); [`FakeState::seed_snapshot`]; and the read-back of what was stored.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -646,6 +646,15 @@ impl FakeUi {
     }
 }
 
+/// A native dialog that approves every question, for tests that are not about it.
+pub(crate) struct ApproveAll;
+
+impl BackupConfirmer for ApproveAll {
+    async fn confirm(&self, _request: &BackupConfirmRequest) -> Confirmation {
+        Confirmation::Approved
+    }
+}
+
 /// The dialogs of Forget server and of `connect_replace(true)`.
 impl BackupConfirmer for FakeUi {
     async fn confirm(&self, request: &BackupConfirmRequest) -> Confirmation {
@@ -1016,6 +1025,14 @@ pub(crate) struct Saves {
     /// The next this many commits answer `422 snapshots.missing_blobs` with every hash of their
     /// manifest, as if GC had taken the blobs.
     pub(crate) commit_misses: usize,
+    /// A `PATCH` keeps only this many bytes of its body and answers the offset after them: a
+    /// server that never lets a blob finish.
+    pub(crate) patch_keep: Option<usize>,
+    /// The next this many `PATCH`es at an offset above 0 drop the upload's bytes and answer
+    /// `409 uploads.offset_mismatch` with offset 0.
+    pub(crate) patch_rewinds: usize,
+    /// A blob download sends its body in pieces of this many bytes, with this pause before each.
+    pub(crate) drip_blob_download: Option<(usize, Duration)>,
 }
 
 impl Default for Saves {
@@ -1036,6 +1053,9 @@ impl Default for Saves {
             drop_blob_download_after: None,
             patch_answer_delays: VecDeque::new(),
             commit_misses: 0,
+            patch_keep: None,
+            patch_rewinds: 0,
+            drip_blob_download: None,
         }
     }
 }
@@ -1543,6 +1563,18 @@ fn patch_answer(saves: &mut Saves, id: Uuid, offset: u64, body: &[u8]) -> Respon
         );
     }
     let current = upload.data.len() as u64;
+    if offset > 0 && offset == current && saves.patch_rewinds > 0 {
+        saves.patch_rewinds -= 1;
+        saves.uploads[at].data.clear();
+        return with_offset(
+            error_with(
+                StatusCode::CONFLICT,
+                protocol::codes::UPLOADS_OFFSET_MISMATCH,
+                &OffsetMismatchDetails { offset: 0 },
+            ),
+            0,
+        );
+    }
     if offset != current {
         return with_offset(
             error_with(
@@ -1562,6 +1594,10 @@ fn patch_answer(saves: &mut Saves, id: Uuid, offset: u64, body: &[u8]) -> Respon
             protocol::codes::UPLOADS_SIZE_EXCEEDED,
         );
     }
+    let body = match saves.patch_keep {
+        Some(keep) => &body[..keep.min(body.len())],
+        None => body,
+    };
     saves.uploads[at].data.extend_from_slice(body);
     let new = saves.uploads[at].data.len() as u64;
     if new == saves.uploads[at].size
@@ -1922,7 +1958,21 @@ async fn blob_get(State(state): Shared, Path(id): Path<String>, headers: HeaderM
             );
             Body::from_stream(cut)
         }
-        _ => Body::from(part),
+        _ => match s.saves.drip_blob_download {
+            Some((piece, pause)) if piece > 0 => {
+                use futures_util::StreamExt;
+                let pieces: Vec<Bytes> = part
+                    .chunks(piece)
+                    .map(|c| Bytes::from(c.to_vec()))
+                    .collect();
+                let slow = futures_util::stream::iter(pieces).then(move |bytes| async move {
+                    tokio::time::sleep(pause).await;
+                    Ok::<_, std::io::Error>(bytes)
+                });
+                Body::from_stream(slow)
+            }
+            _ => Body::from(part),
+        },
     };
     let mut response = Response::builder()
         .status(status)

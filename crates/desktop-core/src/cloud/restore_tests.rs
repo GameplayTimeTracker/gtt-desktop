@@ -13,6 +13,7 @@ use protocol::saves::{SnapshotManifest, SnapshotTrigger as Shared};
 use uuid::Uuid;
 
 use super::backups_tests::{current, known, set};
+use super::fake_server::ApproveAll;
 use super::restore::CloudRestored;
 use super::sync_tests::run;
 use super::upload_tests::{Fx, bytes, fixture};
@@ -722,6 +723,7 @@ async fn the_add_game_step_lists_games_with_snapshots_and_maps_one() {
             MapChoice::UserGame {
                 user_game_id: celeste.id,
             },
+            &ApproveAll,
         )
         .await
         .expect("map");
@@ -742,4 +744,263 @@ async fn the_add_game_step_lists_games_with_snapshots_and_maps_one() {
             .expect("list")
             .is_empty()
     );
+}
+
+// The source in the dialog (ADR 0069 § M1).
+
+impl Dialog {
+    fn message(&self) -> String {
+        self.asked.lock().expect("lock")[0].message.clone()
+    }
+}
+
+#[tokio::test]
+async fn the_dialog_names_the_server_snapshot_its_device_and_its_game() {
+    let fx = fixture(&[("slot.sav", b"old")]).await;
+    let manifest = fx.seed(&[("slot.sav", b"new")]);
+    // A device name with bidi and format controls: they go.
+    fx.server.with(|s| {
+        for stored in &mut s.saves.snapshots {
+            stored.snapshot.device_name = Some("Steam\u{202e}\u{200b}Deck\u{2066}".to_owned());
+        }
+    });
+    let dialog = Dialog::approve();
+    fx.restore(manifest.snapshot.id, &dialog)
+        .await
+        .expect("restore");
+    let message = dialog.message();
+    let lines: Vec<&str> = message.lines().collect();
+    let taken = crate::backups::confirm::local_time(
+        manifest.snapshot.created_at.unix_ms(),
+        &jiff::tz::TimeZone::system(),
+    );
+    assert!(
+        lines.contains(&format!("Taken: {taken}").as_str()),
+        "{message}"
+    );
+    assert!(lines.contains(&"Trigger: From the cloud"), "{message}");
+    let n = lines.len();
+    assert_eq!(lines[n - 3], "Uploaded from: SteamDeck");
+    assert_eq!(lines[n - 2], "Game on the server: Hades");
+    assert_eq!(lines[n - 1], "Game: Hades");
+}
+
+#[tokio::test]
+async fn without_the_servers_game_name_the_dialog_leaves_that_line_out() {
+    let fx = fixture(&[("slot.sav", b"old")]).await;
+    let manifest = fx.seed(&[("slot.sav", b"new")]);
+    fx.server.with(|s| {
+        s.fail("user-games", 500, "internal", None);
+        for stored in &mut s.saves.snapshots {
+            stored.snapshot.device_name = None;
+        }
+    });
+    let dialog = Dialog::approve();
+    let result = fx
+        .restore(manifest.snapshot.id, &dialog)
+        .await
+        .expect("restore");
+    assert_eq!(restored(&result).files_written, 1);
+    let message = dialog.message();
+    assert!(!message.contains("Game on the server"), "{message}");
+    assert!(!message.contains("Uploaded from"), "{message}");
+    assert!(message.ends_with("Game: Hades"), "{message}");
+}
+
+// No retention before the dialog (ADR 0069 § L1).
+
+#[tokio::test]
+async fn a_declined_cloud_restore_expires_nothing() {
+    let fx = fixture(&[("slot.sav", b"old")]).await;
+    fx.core
+        .backups()
+        .config_update_unconfirmed(
+            fx.game,
+            serde_json::from_value(serde_json::json!({ "manual_keep_last": 1 })).expect("patch"),
+        )
+        .await
+        .expect("retention");
+    let manual = fx.snapshot().await;
+    let manifest = fx.seed(&[("slot.sav", b"new")]);
+    let result = fx
+        .restore(manifest.snapshot.id, &Dialog::decline())
+        .await
+        .expect("restore");
+    assert_eq!(result.restore, RestoreOutcome::Declined);
+    let ids: Vec<SnapshotId> = fx.snapshots().await.iter().map(|s| s.id).collect();
+    assert!(ids.contains(&manual), "the manual snapshot stays");
+    assert!(ids.contains(&result.snapshot_id));
+    assert_eq!(ids.len(), 2);
+}
+
+#[tokio::test]
+async fn an_approved_cloud_restore_runs_retention_at_its_end() {
+    let fx = fixture(&[("slot.sav", b"old")]).await;
+    fx.core
+        .backups()
+        .config_update_unconfirmed(
+            fx.game,
+            serde_json::from_value(serde_json::json!({ "manual_keep_last": 1 })).expect("patch"),
+        )
+        .await
+        .expect("retention");
+    let manifest = fx.seed(&[("slot.sav", b"new")]);
+    let result = fx
+        .restore(manifest.snapshot.id, &Dialog::approve())
+        .await
+        .expect("restore");
+    let pre = restored(&result).pre_restore_snapshot_id.expect("pre");
+    // The newest of the manual policy stays: the `pre_restore` snapshot.
+    let ids: Vec<SnapshotId> = fx.snapshots().await.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![pre]);
+}
+
+// The deadlines of the downloads (ADR 0069 § L2).
+
+#[tokio::test]
+async fn a_blob_that_arrives_too_slowly_fails_the_restore_and_stores_nothing() {
+    let mut timing = super::sync_tests::timing();
+    timing.restore.blob_base = Duration::from_millis(300);
+    timing.restore.min_rate = 1_000_000;
+    let fx = super::upload_tests::fixture_with(&[("slot.sav", b"old")], timing).await;
+    let manifest = fx.seed(&[("slot.sav", &bytes(100, 9))]);
+    // 10 bytes every 100 ms: each piece is far within the stall limit, the whole is not.
+    fx.server
+        .with(|s| s.saves.drip_blob_download = Some((10, Duration::from_millis(100))));
+    let rows = fx.blob_rows().await;
+    let before = fx.snapshots().await.len();
+    let started = std::time::Instant::now();
+    let result = fx.restore(manifest.snapshot.id, &Dialog::approve()).await;
+    assert_eq!(code(result), "cloud.unreachable");
+    assert!(
+        started.elapsed() < Duration::from_millis(900),
+        "stopped at the deadline"
+    );
+    assert_eq!(fx.calls("blob-get"), 1);
+    nothing_stored(&fx, &manifest, before, rows).await;
+    assert_eq!(fx.read("slot.sav"), b"old");
+}
+
+#[test]
+fn the_deadline_of_a_blob_is_a_minute_and_its_size_at_64_kib_a_second() {
+    let timing = super::restore::RestoreTiming::default();
+    assert_eq!(timing.blob_deadline(0), Duration::from_secs(60));
+    assert_eq!(
+        timing.blob_deadline(64 * 1024 * 30),
+        Duration::from_secs(90)
+    );
+    assert_eq!(timing.max_total_wait, Duration::from_secs(180));
+}
+
+#[tokio::test]
+async fn the_waits_of_one_restore_are_bounded_in_all() {
+    let mut timing = super::sync_tests::timing();
+    timing.restore.max_total_wait = Duration::from_millis(300);
+    let fx = super::upload_tests::fixture_with(&[("slot.sav", b"old")], timing).await;
+    let manifest = fx.seed(&[("slot.sav", &bytes(1000, 8))]);
+    // Two waits of 200 ms (the tests' longest): the second would pass the 300 ms in all.
+    fx.server.with(|s| {
+        for _ in 0..2 {
+            s.fail("blob-get", 429, protocol::codes::RATE_LIMITED, Some(1));
+        }
+    });
+    let rows = fx.blob_rows().await;
+    let result = fx.restore(manifest.snapshot.id, &Dialog::approve()).await;
+    assert_eq!(code(result), "cloud.rate_limited");
+    assert_eq!(fx.calls("blob-get"), 2);
+    nothing_stored(&fx, &manifest, 0, rows).await;
+}
+
+// A remap asks first (ADR 0069 § M1).
+
+impl Fx {
+    async fn mapped_to(&self, game: crate::ids::GameId) -> Option<Uuid> {
+        self.cloud
+            .game_mapping(game)
+            .await
+            .expect("mapping")
+            .map(|m| m.user_game_id)
+    }
+}
+
+#[tokio::test]
+async fn replacing_a_mapping_asks_first_and_a_declined_dialog_changes_nothing() {
+    let fx = fixture(&[("slot.sav", b"old")]).await;
+    let celeste = fx
+        .server
+        .with(|s| s.add_user_game("Cel\u{202e}este", Some(504_230)));
+    let to_celeste = MapChoice::UserGame {
+        user_game_id: celeste.id,
+    };
+    let maps = fx.calls("map");
+
+    let declined = Dialog::decline();
+    let outcome = fx
+        .cloud
+        .game_map(fx.game, to_celeste, &declined)
+        .await
+        .expect("map");
+    assert_eq!(outcome, super::MapOutcome::Declined);
+    assert_eq!(declined.asked(), 1);
+    let request = declined.asked.lock().expect("lock")[0].clone();
+    assert_eq!(request.approve, "Change");
+    let lines: Vec<&str> = request.message.lines().collect();
+    let n = lines.len();
+    assert_eq!(lines[n - 3], "Now on the server: Hades");
+    assert_eq!(lines[n - 2], "New on the server: Celeste");
+    assert_eq!(lines[n - 1], "Game: Hades");
+    assert_eq!(fx.calls("map"), maps, "nothing was sent");
+    assert_eq!(fx.mapped_to(fx.game).await, Some(fx.user_game));
+
+    let approved = Dialog::approve();
+    let outcome = fx
+        .cloud
+        .game_map(fx.game, to_celeste, &approved)
+        .await
+        .expect("map");
+    assert_eq!(outcome.user_game().id, celeste.id);
+    assert_eq!(approved.asked(), 1);
+    assert_eq!(fx.mapped_to(fx.game).await, Some(celeste.id));
+
+    // The same user game again, or its SGDB ID: no dialog.
+    let none = Dialog::decline();
+    fx.cloud
+        .game_map(fx.game, to_celeste, &none)
+        .await
+        .expect("map")
+        .user_game();
+    fx.cloud
+        .game_map(fx.game, MapChoice::Sgdb { sgdb_id: 504_230 }, &none)
+        .await
+        .expect("map")
+        .user_game();
+    assert_eq!(none.asked(), 0);
+
+    // Keep as unidentified makes a new user game: it asks.
+    let declined = Dialog::decline();
+    let outcome = fx
+        .cloud
+        .game_map(fx.game, MapChoice::Unidentified, &declined)
+        .await
+        .expect("map");
+    assert_eq!(outcome, super::MapOutcome::Declined);
+    assert_eq!(declined.asked(), 1);
+    assert_eq!(fx.mapped_to(fx.game).await, Some(celeste.id));
+}
+
+#[tokio::test]
+async fn mapping_a_game_without_a_mapping_needs_no_dialog() {
+    let fx = fixture(&[("slot.sav", b"old")]).await;
+    let local = insert_game(&fx.core, "Homebrew").await;
+    // The worker resolves new games on its own; this one waits for the user.
+    assert_eq!(fx.mapped_to(local).await, None);
+    let dialog = Dialog::decline();
+    let user_game = fx
+        .cloud
+        .game_map(local, MapChoice::Unidentified, &dialog)
+        .await
+        .expect("map")
+        .user_game();
+    assert_eq!(dialog.asked(), 0);
+    assert_eq!(fx.mapped_to(local).await, Some(user_game.id));
 }

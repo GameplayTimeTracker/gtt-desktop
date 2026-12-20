@@ -32,7 +32,10 @@
 //!   starts the blob again from its first byte.
 //! - `416` starts the blob again without `Range` (up to 3 times).
 //! - `429` waits `Retry-After` (at most 60 s; 5 s without one) and tries again, up to 3 times per
-//!   blob, then `cloud.rate_limited`.
+//!   blob and at most 3 minutes in all for the restore, then `cloud.rate_limited`.
+//! - Each blob must arrive within 60 s + its size at 64 KiB/s, its `429` waits not counted
+//!   ([ADR 0069] § L2); else the restore fails with `cloud.unreachable`. The restore holds the
+//!   root lock, which every snapshot, GC and root move waits for.
 //! - `403 devices.download_not_allowed` is `cloud.download_not_allowed`.
 //!
 //! A restore that fails removes its `.tmp` files and the blobs it stored that have no row: it
@@ -41,12 +44,15 @@
 //! lock go, so GC never sees a downloaded blob without its row. Progress goes out as
 //! `backup-progress` with the operation `cloud_download`: files are blobs, bytes their sizes.
 //!
-//! When the user declines the dialog of the local restore, the `cloud_restore` snapshot stays
-//! ([ADR 0067]).
+//! The dialog of the local restore names the server snapshot ([ADR 0069] § M1): its time, the
+//! device that uploaded it and the game's name on the server (from one `GET /api/v1/user-games`;
+//! without it that line is left out), cleaned of control and format characters. When the user
+//! declines it, the `cloud_restore` snapshot stays ([ADR 0067]); its insert runs no retention.
 //!
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 //! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 //! [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+//! [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
 //! [sync.md § Snapshots]: ../../../../docs/architecture/sync.md#snapshots
 
 use std::collections::{HashMap, HashSet};
@@ -67,8 +73,8 @@ use crate::backups::blobs::{PartialBlob, Written};
 use crate::backups::progress::Progress;
 use crate::backups::save_path::KnownFolders;
 use crate::backups::{
-    BackupConfirmer, BackupFailure, Backups, CloudRestoreHold, RestoreOutcome, SnapshotFile,
-    SnapshotTrigger, known, manifest_of,
+    BackupConfirmer, BackupFailure, Backups, CloudRestoreHold, CloudSource, RestoreOutcome,
+    SnapshotFile, SnapshotTrigger, known, manifest_of,
 };
 use crate::db;
 use crate::error::{CloudFailure, CoreError, CoreResult};
@@ -104,6 +110,9 @@ const MAX_CURSOR_BYTES: usize = 512;
 /// The longest device name kept from the server, in characters.
 const MAX_DEVICE_NAME_CHARS: usize = 100;
 
+/// The longest game name of the server that the restore dialog shows, in characters.
+const MAX_GAME_NAME_CHARS: usize = 200;
+
 /// The time limits of a cloud restore. [`RestoreTiming::default`] holds the values of
 /// [ADR 0068]; tests use short ones.
 ///
@@ -114,6 +123,15 @@ pub(crate) struct RestoreTiming {
     pub(crate) stall: Duration,
     /// The longest `Retry-After` that a restore waits.
     pub(crate) max_wait: Duration,
+    /// The part of a blob's deadline that does not depend on its size ([ADR 0069] § L2).
+    ///
+    /// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+    pub(crate) blob_base: Duration,
+    /// The slowest rate that a blob may arrive at, in bytes per second: its size at this rate is
+    /// the rest of its deadline.
+    pub(crate) min_rate: u64,
+    /// The longest that one restore waits in all for `429` answers.
+    pub(crate) max_total_wait: Duration,
 }
 
 impl Default for RestoreTiming {
@@ -121,7 +139,22 @@ impl Default for RestoreTiming {
         Self {
             stall: Duration::from_secs(30),
             max_wait: Duration::from_secs(60),
+            blob_base: Duration::from_secs(60),
+            min_rate: 64 * 1024,
+            max_total_wait: Duration::from_secs(3 * 60),
         }
+    }
+}
+
+impl RestoreTiming {
+    /// How long a blob of `size` bytes may take, its `429` waits not counted: [`blob_base`]
+    /// + `size` at [`min_rate`].
+    ///
+    /// [`blob_base`]: Self::blob_base
+    /// [`min_rate`]: Self::min_rate
+    pub(crate) fn blob_deadline(&self, size: u64) -> Duration {
+        let ms = size.saturating_mul(1000) / self.min_rate.max(1);
+        self.blob_base.saturating_add(Duration::from_millis(ms))
     }
 }
 
@@ -137,8 +170,8 @@ pub struct CloudSnapshot {
     /// The sum of the file sizes, in bytes.
     #[specta(type = f64)]
     pub total_size: u64,
-    /// The name of the device that uploaded it; `None` once the device is gone. Control
-    /// characters are removed, and it is cut at 100 characters.
+    /// The name of the device that uploaded it; `None` once the device is gone. Control, format
+    /// (bidi) and separator characters are removed, and it is cut at 100 characters.
     pub device_name: Option<String>,
 }
 
@@ -158,15 +191,10 @@ pub struct CloudRestored {
     pub restore: RestoreOutcome,
 }
 
-/// A device name from the server, for the UI: no control characters, at most 100 characters.
+/// A device name from the server, for the UI: no control, format (bidi) or separator characters,
+/// at most 100 characters ([`super::clean_server_text`]).
 fn clean_device_name(name: &str) -> Option<String> {
-    let name: String = name
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_DEVICE_NAME_CHARS)
-        .collect();
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    super::clean_server_text(name, MAX_DEVICE_NAME_CHARS)
 }
 
 /// The error of a cloud restore call.
@@ -198,6 +226,15 @@ fn restore_error(error: ApiError) -> CoreError {
 
 fn bad_response() -> CoreError {
     CloudFailure::BadResponse.into()
+}
+
+/// `cloud.rate_limited`, with the server's `Retry-After` when it sent one.
+fn rate_limited(retry_after: Option<Duration>) -> CoreError {
+    CoreError::Cloud {
+        failure: CloudFailure::RateLimited,
+        details: retry_after
+            .map(|after| serde_json::json!({ "retry_after_secs": after.as_secs() })),
+    }
 }
 
 /// A blob to download: its hash, size and server ID.
@@ -287,6 +324,8 @@ enum Attempt {
     Done,
     /// Go on with the next request: the counters say whether it may.
     Again,
+    /// The server asked to wait this long (`429`) before the next request; its `Retry-After`.
+    Wait(Duration, Option<Duration>),
 }
 
 /// The retries left of one blob.
@@ -428,7 +467,8 @@ impl Cloud {
     }
 
     /// The add-game step's list ([ADR 0067] § The add-game step): the user's games on the server
-    /// that have snapshots, newest snapshot first. Empty unless the account is `active`, the
+    /// that have snapshots, newest snapshot first, their names cleaned of control and format
+    /// characters. Empty unless the account is `active`, the
     /// server has save storage and cloud backups are on. Picking one is
     /// [`game_map`](Self::game_map) with [`MapChoice::UserGame`](super::MapChoice::UserGame).
     ///
@@ -452,6 +492,13 @@ impl Cloud {
             .await?
             .into_iter()
             .filter(|game| game.snapshot_count > 0)
+            .map(|mut game| {
+                // Shown in the add-game step: no control, format (bidi) or separator characters.
+                game.display_name =
+                    super::clean_server_text(&game.display_name, MAX_GAME_NAME_CHARS)
+                        .unwrap_or_else(|| "(no name)".to_owned());
+                game
+            })
             .collect();
         games.sort_by(|a, b| {
             b.latest_snapshot_at
@@ -472,8 +519,9 @@ impl Cloud {
     ///   `backups.root_unavailable` before any download
     /// - `backups.snapshot_not_found` when the server has no such snapshot (`404`)
     /// - `cloud.download_not_allowed`; `cloud.bad_response` for a manifest or a blob that the
-    ///   checks refuse; `cloud.unreachable` after 3 dropped connections of one blob;
-    ///   `cloud.rate_limited` after 3 waits; `cloud.not_connected`, `cloud.needs_reauth`,
+    ///   checks refuse; `cloud.unreachable` after 3 dropped connections of one blob, or for a
+    ///   blob past its deadline; `cloud.rate_limited` after 3 waits of one blob or 3 minutes of
+    ///   waits in all; `cloud.not_connected`, `cloud.needs_reauth`,
     ///   `cloud.server_error`
     /// - `backups.write_failed` when a blob cannot be written
     /// - after the `cloud_restore` snapshot exists: the errors of `Backups::restore`
@@ -512,9 +560,19 @@ impl Cloud {
                 tracing::warn!(reason, "the server sent a manifest that the checks refuse");
                 bad_response()
             })?;
+        let source = CloudSource {
+            created_at: manifest.snapshot.created_at.unix_ms(),
+            device_name: manifest
+                .snapshot
+                .device_name
+                .as_deref()
+                .and_then(clean_device_name),
+            game_name: self.server_game_name(user_game).await,
+        };
         drop(manifest);
 
         let mut hold = backups.begin_cloud_restore(game).await?;
+        let mut waited = Duration::ZERO;
         let wanted: Vec<(String, u64)> = checked
             .blobs
             .iter()
@@ -550,7 +608,7 @@ impl Cloud {
         );
         for blob in downloads {
             if let Err(error) = self
-                .download_blob(backups, &mut hold, blob, &progress)
+                .download_blob(backups, &mut hold, blob, &progress, &mut waited)
                 .await
             {
                 progress.finish();
@@ -564,12 +622,30 @@ impl Cloud {
         let snapshot = hold.commit(checked.rows).await?;
 
         let restore = backups
-            .restore_with(snapshot.id, exact, confirmer, known)
+            .restore_from_cloud(snapshot.id, exact, confirmer, known, source)
             .await?;
         Ok(CloudRestored {
             snapshot_id: snapshot.id,
             restore,
         })
+    }
+
+    /// The name of `user_game` on the server, for the restore dialog, cleaned; `None` when the
+    /// list cannot be read or does not hold it (the dialog then leaves the line out).
+    async fn server_game_name(&self, user_game: RemoteId) -> Option<String> {
+        match self.user_games().await {
+            Ok(games) => games
+                .into_iter()
+                .find(|g| g.id == user_game)
+                .and_then(|g| super::clean_server_text(&g.display_name, MAX_GAME_NAME_CHARS)),
+            Err(error) => {
+                tracing::info!(
+                    code = error.code(),
+                    "the server's game name could not be read; the dialog goes without it"
+                );
+                None
+            }
+        }
     }
 
     /// `GET /api/v1/snapshots/{id}`, with a refresh on `401`.
@@ -597,24 +673,50 @@ impl Cloud {
         }
     }
 
-    /// One blob into the store (see the module documentation).
+    /// One blob into the store (see the module documentation). `waited` is the time that the
+    /// restore has waited for `429` answers so far.
     async fn download_blob(
         &self,
         backups: &Backups,
         hold: &mut CloudRestoreHold,
         remote: &RemoteBlob,
         progress: &Progress,
+        waited: &mut Duration,
     ) -> CoreResult<()> {
+        let timing = self.timing().restore;
         let mut blob = hold.begin_blob(&remote.sha256).await?;
         let mut retries = Retries::default();
+        // The deadline of the blob; a `429` wait moves it on by the wait.
+        let mut deadline = tokio::time::Instant::now() + timing.blob_deadline(remote.size);
         loop {
-            let (back, attempt) = self
-                .fetch_blob(backups, blob, remote, &mut retries, progress)
-                .await?;
+            // A blob dropped here (the deadline passed) removes its `.tmp` file.
+            let fetched = tokio::time::timeout_at(
+                deadline,
+                self.fetch_blob(backups, blob, remote, &mut retries, progress),
+            )
+            .await;
+            let Ok(fetched) = fetched else {
+                tracing::warn!(
+                    size = remote.size,
+                    "a blob did not arrive within its deadline; the restore stops"
+                );
+                return Err(CloudFailure::Unreachable.into());
+            };
+            let (back, attempt) = fetched?;
             blob = back;
             match attempt {
                 Attempt::Again => {}
                 Attempt::Done => break,
+                Attempt::Wait(wait, retry_after) => {
+                    if waited.saturating_add(wait) > timing.max_total_wait {
+                        tracing::warn!("the restore waited too long for the server; it stops");
+                        return Err(rate_limited(retry_after));
+                    }
+                    *waited += wait;
+                    tracing::info!(secs = wait.as_secs(), "the server asks to wait; waiting");
+                    tokio::time::sleep(wait).await;
+                    deadline += wait;
+                }
             }
         }
         let written = tokio::task::spawn_blocking(move || blob.finish())
@@ -684,17 +786,10 @@ impl Cloud {
             })) => {
                 retries.waits += 1;
                 if retries.waits > MAX_RETRIES {
-                    return Err(CoreError::Cloud {
-                        failure: CloudFailure::RateLimited,
-                        details: retry_after.map(
-                            |after| serde_json::json!({ "retry_after_secs": after.as_secs() }),
-                        ),
-                    });
+                    return Err(rate_limited(retry_after));
                 }
                 let wait = retry_after.unwrap_or(DEFAULT_WAIT).min(timing.max_wait);
-                tracing::info!(secs = wait.as_secs(), "the server asks to wait; waiting");
-                tokio::time::sleep(wait).await;
-                return Ok((blob, Attempt::Again));
+                return Ok((blob, Attempt::Wait(wait, retry_after)));
             }
             Err(error) => return Err(restore_error(error)),
         };
@@ -910,6 +1005,11 @@ mod tests {
             Some("Laptop".to_owned())
         );
         assert_eq!(clean_device_name(" \u{1b} "), None);
+        assert_eq!(
+            clean_device_name("\u{202e}Lap\u{200e}top\u{2066}\u{200b}\u{feff}"),
+            Some("Laptop".to_owned())
+        );
+        assert_eq!(clean_device_name("\u{202a}\u{2069}"), None);
         assert_eq!(
             clean_device_name(&"x".repeat(300)).map(|n| n.chars().count()),
             Some(100)

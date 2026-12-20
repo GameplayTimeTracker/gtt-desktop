@@ -5,7 +5,8 @@ import { toIpcError, unwrap } from '../ipc'
 import { describeCloudError } from './errors'
 
 // The global **Cloud backups** switch of Settings → Cloud (ADR 0067) and the notices of a pause of the uploads
-// (ADR 0068). The parent shows it only while the server stores saves and the account is active.
+// (ADR 0068). The parent shows it only while the server stores saves and the account is active. On a plain http
+// server it says that save files go unencrypted (ADR 0069 § Hardening; the session warning of ADR 0003 is above).
 const props = defineProps<{ status: CloudStatus }>()
 const emit = defineEmits<{ changed: [] }>()
 
@@ -48,6 +49,9 @@ async function toggle(event: Event): Promise<void> {
     <p :id="`${id}-help`" class="muted">
       GTT uploads the snapshots of your games to the server, so you can restore them on another
       computer. Each game has its own switch on its page.
+    </p>
+    <p v-if="status.plain_http" class="notice">
+      This server uses plain http: save files go to it unencrypted.
     </p>
     <p v-if="status.uploads_paused === 'quota_exceeded'" class="notice">
       Cloud storage is full: the quota covers stored files, uploads in progress and snapshot

@@ -10,6 +10,7 @@ use std::path::Path;
 use protocol::saves::{GameRetention, RetentionPolicy, RetentionRule};
 use uuid::Uuid;
 
+use super::fake_server::ApproveAll;
 use super::sync::{RunOutcome, Trigger};
 use super::sync_tests::{account, connect, run, setup};
 use super::{
@@ -920,11 +921,11 @@ async fn resolve_and_map_send_the_games_retention() {
     assert_eq!(of(without), None);
 
     cloud
-        .game_map(with, MapChoice::Unidentified)
+        .game_map(with, MapChoice::Unidentified, &ApproveAll)
         .await
         .expect("map");
     cloud
-        .game_map(without, MapChoice::Unidentified)
+        .game_map(without, MapChoice::Unidentified, &ApproveAll)
         .await
         .expect("map");
     let maps = server.with(|s| s.map_requests.clone());

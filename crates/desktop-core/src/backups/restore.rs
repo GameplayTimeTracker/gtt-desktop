@@ -23,7 +23,8 @@
 //!    refused (`backups.unsafe_path`). On Windows the folder's children are then opened from
 //!    that real path. Then the `pre_restore` snapshot is made (none when the save folder holds no
 //!    file in the scope).
-//! 4. **Paths.** Every relative path is checked again, before any write.
+//! 4. **Paths.** Every relative path is checked again, before any write. The `created_at` checks
+//!    of the shared rules do not apply to a local snapshot ([`check_rows`]).
 //! 5. **Folders** are opened one component at a time from the handle of their parent, never
 //!    through a link ([`Folder::create_folder`]), starting at the handle of the plan. A missing
 //!    save folder is created, but only the last component, from its parent's handle.
@@ -34,7 +35,9 @@
 //! 7. **Exact restore** deletes the files of the plan, one at a time through the handle of their
 //!    folder, after reading their type again. Links and folders are never deleted. A file that the
 //!    `pre_restore` snapshot does not hold (it could not be read) is not deleted either, because
-//!    nothing could bring it back; the summary lists it.
+//!    nothing could bring it back; the summary lists it. Names compare as the file system does
+//!    (on Windows, NTFS's simple upper-casing: [`ntfs_name_key`]), and a file with the same file
+//!    ID as one that this restore wrote is never deleted.
 //!
 //! A failure after the `pre_restore` snapshot names it in the details
 //! (`pre_restore_snapshot_id`). The shutdown ([`Backups::stop`]) stops a restore between two
@@ -56,8 +59,8 @@ use serde::{Deserialize, Serialize};
 
 use super::blobs::{self, BlobStore};
 use super::config::GlobScope;
-use super::confirm::{BackupConfirmer, RestoreConfirmInfo, restore_confirm_request};
-use super::folder::{Folder, Kind, OpenError};
+use super::confirm::{BackupConfirmer, CloudSource, RestoreConfirmInfo, restore_confirm_request};
+use super::folder::{FileKey, Folder, Kind, OpenError, file_key};
 use super::lock::{Acquired, Admission, OperationKey, OperationKind};
 use super::progress::Progress;
 use super::root::BackupsRoot;
@@ -229,7 +232,7 @@ impl Plan {
         (!same).then(|| resolved.into_owned())
     }
 
-    fn confirm_info(&self) -> RestoreConfirmInfo {
+    fn confirm_info(&self, cloud: Option<CloudSource>) -> RestoreConfirmInfo {
         RestoreConfirmInfo {
             game_name: self.game_name.clone(),
             trigger: self.snapshot.trigger,
@@ -240,6 +243,7 @@ impl Plan {
             write_bytes: self.write_bytes,
             exact: self.exact,
             deletes: self.deletes.clone(),
+            cloud,
         }
     }
 }
@@ -293,12 +297,14 @@ pub(crate) fn manifest_of(
     Ok(files)
 }
 
-/// Checks every stored row of a snapshot made at `created_at` before anything is written
-/// ([ADR 0028] § Restore, step 4) with [`manifest_of`]. A snapshot made under older, looser rules
-/// is refused like any other bad snapshot.
+/// Checks every stored row of a local snapshot before anything is written ([ADR 0028] § Restore,
+/// step 4) with [`manifest_of`]. A snapshot made under older, looser rules is refused like any
+/// other bad snapshot.
 ///
-/// `now` for the manifest check is the later of the local clock and `created_at`: the snapshot
-/// exists, so a clock set back since it was made must not make it unrestorable.
+/// Both `created_at` checks are skipped ([ADR 0069] § L4): the snapshot exists, so whatever its
+/// time says (a clock set back, or before 2000, when it was made) it stays restorable. The check
+/// runs with a `created_at` and a `now` inside the valid range. A server manifest keeps them
+/// (`checked_manifest` of the cloud restore).
 ///
 /// # Errors
 ///
@@ -306,12 +312,10 @@ pub(crate) fn manifest_of(
 /// `backups.blob_corrupt` for a bad hash.
 ///
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
-pub(crate) fn check_rows(
-    created_at: Timestamp,
-    rows: &[SnapshotFile],
-    now: Timestamp,
-) -> CoreResult<()> {
-    match manifest_of(created_at, rows, now.max(created_at)) {
+/// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+pub(crate) fn check_rows(rows: &[SnapshotFile]) -> CoreResult<()> {
+    let valid = shared::SNAPSHOT_MIN_CREATED_AT.unix_ms();
+    match manifest_of(valid, rows, valid) {
         Ok(_) => Ok(()),
         Err(RowsProblem::Path(problem, _)) => {
             tracing::warn!(
@@ -476,8 +480,27 @@ fn write_failed(error: &io::Error) -> CoreError {
     BackupFailure::WriteFailed.into()
 }
 
+/// A name as NTFS compares it ([ADR 0069] § L5): each character upper-cased on its own, by the
+/// simple mapping, as NTFS's upcase table does. A character whose upper case is one other
+/// character of the Basic Multilingual Plane becomes it (`σ` and `ς` both become `Σ`); one whose
+/// upper case is longer (`ß` → `SS`), or outside that plane, stays as it is. No Unicode
+/// normalization: NTFS keeps `é` and `e` + U+0301 apart.
+///
+/// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+pub(crate) fn ntfs_name_key(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(one), None) if c <= '\u{FFFF}' && one <= '\u{FFFF}' => one,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
 /// The deletes and links of an exact restore: the files in the scope that the snapshot does not
-/// hold. On Windows names compare without regard to case, as the file system does. Blocking.
+/// hold. On Windows names compare as NTFS compares them ([`ntfs_name_key`]). Blocking.
 fn find_deletes(
     target: &SaveTarget,
     scope: &GlobScope,
@@ -489,10 +512,10 @@ fn find_deletes(
     };
     let key = |path: &str| {
         if Platform::NATIVE == Platform::Windows {
-            // Windows compares names without regard to case. Not `path_conflict_key`: NTFS
-            // keeps two names that differ only in Unicode normalization apart, so an exact
-            // restore deletes the one that the snapshot does not hold.
-            path.to_lowercase()
+            // NTFS's own case rule. Not `path_conflict_key`: NTFS keeps two names that differ
+            // only in Unicode normalization apart, so an exact restore deletes the one that the
+            // snapshot does not hold.
+            ntfs_name_key(path)
         } else {
             path.to_owned()
         }
@@ -609,7 +632,8 @@ fn copy_blob(reader: &mut blobs::BlobReader, file: &mut std::fs::File) -> CoreRe
     }
 }
 
-/// Writes one file ([ADR 0028] § Restore, step 6). Blocking.
+/// Writes one file ([ADR 0028] § Restore, step 6). Returns its [`FileKey`] when the OS gives one.
+/// Blocking.
 ///
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 fn write_file(
@@ -617,7 +641,7 @@ fn write_file(
     name: &str,
     store: &BlobStore,
     row: &SnapshotFile,
-) -> CoreResult<()> {
+) -> CoreResult<Option<FileKey>> {
     let target = OsStr::new(name);
     require_free_or_file(folder, target)?;
     let tmp = tmp_name(name);
@@ -644,6 +668,8 @@ fn write_file(
     {
         tracing::debug!(%error, "cannot set the time of a restored file");
     }
+    // The rename keeps it: the written file, whatever name it ends up under.
+    let key = file_key(&file).ok();
     drop(file);
     let renamed = written
         // Read again right before the rename: a link put in place meanwhile is refused.
@@ -653,12 +679,12 @@ fn write_file(
                 .rename(&tmp, target)
                 .map_err(|error| write_failed(&error))
         });
-    if renamed.is_err() {
+    if let Err(error) = renamed {
         let _ = folder.remove_file(&tmp);
-        return renamed;
+        return Err(error);
     }
     folder.sync();
-    Ok(())
+    Ok(key)
 }
 
 /// The relative path split into its folders and its name.
@@ -737,6 +763,9 @@ fn write_into(save_folder: &Folder, input: &WriteRest) -> CoreResult<WriteDone> 
     let store = BlobStore::of(&input.root);
     let mut done = WriteDone::default();
     let mut chain = FolderChain::default();
+    // The files this restore wrote: an exact delete never removes one of them, whatever its
+    // name ([ADR 0069] § L5).
+    let mut written: HashSet<FileKey> = HashSet::new();
     for row in &input.rows {
         if input.stop.load(Ordering::Relaxed) {
             return Err(stopped());
@@ -750,7 +779,9 @@ fn write_into(save_folder: &Folder, input: &WriteRest) -> CoreResult<WriteDone> 
             .open(save_folder, &folders, true)
             .map_err(folder_error)?
             .ok_or_else(|| CoreError::from(BackupFailure::WriteFailed))?;
-        write_file(folder, name, &store, row)?;
+        if let Some(key) = write_file(folder, name, &store, row)? {
+            written.insert(key);
+        }
         done.written += 1;
         input.progress.add(1, u64::try_from(row.size).unwrap_or(0));
         input.progress.tick();
@@ -781,10 +812,13 @@ fn write_into(save_folder: &Folder, input: &WriteRest) -> CoreResult<WriteDone> 
             }
             Err(OpenError::Io(error)) => return Err(write_failed(&error)),
         };
-        match folder.remove_file(OsStr::new(name)) {
-            Ok(()) => {
+        match folder.remove_file_unless(OsStr::new(name), &written) {
+            Ok(true) => {
                 done.deleted += 1;
                 folder.sync();
+            }
+            Ok(false) => {
+                tracing::warn!("an exact restore kept a file that it had just written");
             }
             Err(OpenError::Link) => done.links.push(path.clone()),
             Err(OpenError::WrongKind) => {}
@@ -922,7 +956,7 @@ impl Backups {
             .fetch_all(&mut *conn)
             .await?
         };
-        check_rows(snapshot.created_at, &rows, crate::db::now())?;
+        check_rows(&rows)?;
         let root = self.root().await?;
         let context = SavePathContext::new(
             known,
@@ -1052,6 +1086,37 @@ impl Backups {
         confirmer: &C,
         known: KnownFolders,
     ) -> CoreResult<RestoreOutcome> {
+        self.restore_from(snapshot_id, exact, confirmer, known, None)
+            .await
+    }
+
+    /// The local restore of a cloud restore: [`restore_with`](Self::restore_with) of the new
+    /// `cloud_restore` snapshot, whose dialog names the server snapshot (`source`). Its end runs
+    /// the game's retention also without a `pre_restore` snapshot, for the `cloud_restore` one
+    /// ([ADR 0069] § L1).
+    ///
+    /// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+    pub(crate) async fn restore_from_cloud<C: BackupConfirmer>(
+        &self,
+        snapshot_id: SnapshotId,
+        exact: bool,
+        confirmer: &C,
+        known: KnownFolders,
+        source: CloudSource,
+    ) -> CoreResult<RestoreOutcome> {
+        self.restore_from(snapshot_id, exact, confirmer, known, Some(source))
+            .await
+    }
+
+    async fn restore_from<C: BackupConfirmer>(
+        &self,
+        snapshot_id: SnapshotId,
+        exact: bool,
+        confirmer: &C,
+        known: KnownFolders,
+        cloud: Option<CloudSource>,
+    ) -> CoreResult<RestoreOutcome> {
+        let from_cloud = cloud.is_some();
         let snapshot = self.snapshot_get(snapshot_id).await?;
         let game_id = snapshot.game_id;
         self.game_and_config(game_id).await?;
@@ -1066,7 +1131,7 @@ impl Backups {
         self.refuse_running(game_id).await?;
         let plan = self.plan(snapshot, exact, known).await?;
 
-        let request = restore_confirm_request(&plan.confirm_info(), &TimeZone::system());
+        let request = restore_confirm_request(&plan.confirm_info(cloud), &TimeZone::system());
         if confirmer.confirm(&request).await != Confirmation::Approved {
             return Ok(RestoreOutcome::Declined);
         }
@@ -1074,7 +1139,6 @@ impl Backups {
         // The save folder must still resolve to the folder that the dialog named, before even
         // the `pre_restore` snapshot reads it.
         let Plan {
-            snapshot,
             save_path,
             mut target,
             resolved,
@@ -1098,7 +1162,7 @@ impl Backups {
             .await?
             .map(|created| created.snapshot.id);
         let undo = |error| with_undo(error, pre_restore);
-        check_rows(snapshot.created_at, &rows, crate::db::now()).map_err(undo)?;
+        check_rows(&rows).map_err(undo)?;
 
         // Only the files that the `pre_restore` snapshot holds are deleted.
         let held: HashSet<String> = match pre_restore {
@@ -1155,10 +1219,11 @@ impl Backups {
             exact,
             "snapshot restored"
         );
-        // The pre-restore snapshot is a new snapshot: apply the game's retention now, as after
-        // any snapshot (ADR 0029). Not before the write: retention could then delete the snapshot
-        // that is being restored, and GC its blobs.
-        if pre_restore.is_some() {
+        // The pre-restore snapshot (and the `cloud_restore` snapshot of a cloud restore) is a new
+        // snapshot: apply the game's retention now, as after any snapshot (ADR 0029). Not before
+        // the write: retention could then delete the snapshot that is being restored, and GC its
+        // blobs. Not before the dialog either (ADR 0069 § L1).
+        if pre_restore.is_some() || from_cloud {
             self.retention_after_snapshot(&guard, game_id).await;
         }
         drop(guard);
@@ -1169,5 +1234,66 @@ impl Backups {
             not_deleted,
             pre_restore_snapshot_id: pre_restore,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::ffi::OsStr;
+
+    use super::super::folder::{Folder, file_key};
+    use super::ntfs_name_key;
+
+    #[test]
+    fn names_compare_as_ntfs_upper_cases_them() {
+        // ASCII.
+        assert_eq!(ntfs_name_key("Save/slot1.SAV"), "SAVE/SLOT1.SAV");
+        assert_eq!(ntfs_name_key("a.sav"), ntfs_name_key("A.Sav"));
+        // Both lower-case sigmas are one name with the capital, as on NTFS.
+        assert_eq!(ntfs_name_key("σ"), "Σ");
+        assert_eq!(ntfs_name_key("ς"), "Σ");
+        assert_eq!(ntfs_name_key("ὀδυσσεύς"), ntfs_name_key("ὈΔΥΣΣΕΎΣ"));
+        // `ß` upper-cases to two characters: it stays, and is not `SS` or `ẞ`.
+        assert_eq!(ntfs_name_key("ß"), "ß");
+        assert_ne!(ntfs_name_key("straße"), ntfs_name_key("STRASSE"));
+        assert_ne!(ntfs_name_key("ß"), ntfs_name_key("ẞ"));
+        // Other characters with a longer upper case stay too.
+        assert_eq!(ntfs_name_key("ŉ"), "ŉ");
+        // No normalization: NTFS keeps these two apart.
+        assert_ne!(ntfs_name_key("caf\u{e9}"), ntfs_name_key("cafe\u{301}"));
+        // Outside the Basic Multilingual Plane nothing changes (NTFS's table has none).
+        assert_eq!(ntfs_name_key("\u{10428}"), "\u{10428}");
+        // The Kelvin sign is its own upper case; `k` is not it.
+        assert_ne!(ntfs_name_key("k"), ntfs_name_key("\u{212a}"));
+    }
+
+    #[test]
+    fn a_delete_keeps_a_file_with_a_key_it_is_told_to_keep() {
+        let dir = tempfile::tempdir_in(crate::db::temp_folder()).expect("tempdir");
+        std::fs::write(dir.path().join("kept.sav"), b"x").expect("write");
+        std::fs::write(dir.path().join("gone.sav"), b"y").expect("write");
+        let folder = Folder::open_path(dir.path()).expect("folder");
+        let kept = file_key(&folder.open_file(OsStr::new("kept.sav")).expect("open")).expect("key");
+        let keep: HashSet<_> = [kept].into();
+        assert!(
+            !folder
+                .remove_file_unless(OsStr::new("kept.sav"), &keep)
+                .expect("kept")
+        );
+        assert!(dir.path().join("kept.sav").exists());
+        assert!(
+            folder
+                .remove_file_unless(OsStr::new("gone.sav"), &keep)
+                .expect("deleted")
+        );
+        assert!(!dir.path().join("gone.sav").exists());
+        // The key follows the file through a rename.
+        std::fs::rename(dir.path().join("kept.sav"), dir.path().join("other.sav")).expect("mv");
+        assert!(
+            !folder
+                .remove_file_unless(OsStr::new("other.sav"), &keep)
+                .expect("kept")
+        );
     }
 }

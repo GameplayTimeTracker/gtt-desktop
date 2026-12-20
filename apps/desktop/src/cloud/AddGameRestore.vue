@@ -32,7 +32,11 @@ async function pick(game: UserGame): Promise<void> {
   busy.value = true
   error.value = null
   try {
-    await unwrap(commands.cloudGameMap(props.gameId, { kind: 'user_game', user_game_id: game.id }))
+    const outcome = await unwrap(
+      commands.cloudGameMap(props.gameId, { kind: 'user_game', user_game_id: game.id }),
+    )
+    // Declined: the game was linked meanwhile, and the user kept that link in the native dialog.
+    if (outcome.outcome === 'declined') return
     linked.value = game
     await nextTick()
     closeButton.value?.focus()

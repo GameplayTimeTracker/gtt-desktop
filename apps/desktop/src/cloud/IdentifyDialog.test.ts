@@ -25,7 +25,7 @@ beforeEach(() => {
   resetCore()
   commands.cloudGameCandidates.mockResolvedValue(ok({ outcome: 'needs_decision', candidates: [a] }))
   commands.cloudUserGames.mockResolvedValue(ok([a, b]))
-  commands.cloudGameMap.mockResolvedValue(ok(a))
+  commands.cloudGameMap.mockResolvedValue(ok({ outcome: 'mapped', user_game: a }))
   commands.assetsSgdbSearch.mockResolvedValue(
     ok([{ id: 1245, name: 'Hades II', year: 2024, verified: true }]),
   )
@@ -53,6 +53,21 @@ describe('the Identify game dialog', () => {
     })
     expect(wrapper.emitted('changed')).toBeTruthy()
     expect(wrapper.emitted('close')).toBeTruthy()
+  })
+
+  it('stays open and changes nothing when the native dialog is declined', async () => {
+    commands.cloudGameMap.mockResolvedValue(ok({ outcome: 'declined' }))
+    await open()
+    await button('Use Celeste').trigger('click')
+    await flushPromises()
+    expect(commands.cloudGameMap).toHaveBeenCalledWith('g1', {
+      kind: 'user_game',
+      user_game_id: 'u2',
+    })
+    expect(wrapper.emitted('changed')).toBeFalsy()
+    expect(wrapper.emitted('close')).toBeFalsy()
+    expect(alerts(wrapper.element)).toEqual([])
+    expect(hasButton('Use Celeste')).toBe(true)
   })
 
   it('filters the user games', async () => {

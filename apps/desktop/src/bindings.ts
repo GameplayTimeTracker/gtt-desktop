@@ -415,10 +415,17 @@ export const commands = {
 	/**
 	 * Sends the Identify game decision: a user game, an SGDB ID, or `unidentified`. An identified
 	 * user game or an SGDB result sets the local SGDB ID; `game.conflict` names the local game that
-	 * has it already (nothing is sent). `cloud.user_game_not_found`, `cloud.sgdb_unknown`,
-	 * `cloud.offset_out_of_range`, `validation.invalid` (`sgdb_id`), and the cloud codes of a call.
+	 * has it already (nothing is sent). A decision that replaces the game's mapping with another
+	 * server game asks first in a native dialog that Rust shows, naming the game and the old and the
+	 * new server game ([ADR 0069] § M1); a game without a mapping needs none. Returns
+	 * `{ outcome: "mapped", user_game }`, or `{ outcome: "declined" }` when the user does not confirm
+	 * or another native dialog is open: then nothing changed. `cloud.user_game_not_found`,
+	 * `cloud.sgdb_unknown`, `cloud.offset_out_of_range`, `validation.invalid` (`sgdb_id`), and the
+	 * cloud codes of a call.
+	 * 
+	 * [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
 	 */
-	cloudGameMap: (gameId: GameId, choice: MapChoice, options?: InvokeOptions) => typedError<UserGame_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_game_map", { gameId, choice }, options)),
+	cloudGameMap: (gameId: GameId, choice: MapChoice, options?: InvokeOptions) => typedError<MapOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_game_map", { gameId, choice }, options)),
 	/**
 	 * The game's mapping for the account: `{ user_game_id }`, or `null` without an account or a
 	 * mapping. The desktop does not store the user game's name; `cloud_user_games` has it.
@@ -890,8 +897,8 @@ export type CloudSnapshot_Deserialize = {
 	/**  The sum of the file sizes, in bytes. */
 	total_size: number | null,
 	/**
-	 *  The name of the device that uploaded it; `None` once the device is gone. Control
-	 *  characters are removed, and it is cut at 100 characters.
+	 *  The name of the device that uploaded it; `None` once the device is gone. Control, format
+	 *  (bidi) and separator characters are removed, and it is cut at 100 characters.
 	 */
 	device_name?: string | null,
 };
@@ -907,8 +914,8 @@ export type CloudSnapshot_Serialize = {
 	/**  The sum of the file sizes, in bytes. */
 	total_size: number | null,
 	/**
-	 *  The name of the device that uploaded it; `None` once the device is gone. Control
-	 *  characters are removed, and it is cut at 100 characters.
+	 *  The name of the device that uploaded it; `None` once the device is gone. Control, format
+	 *  (bidi) and separator characters are removed, and it is cut at 100 characters.
 	 */
 	device_name: string | null,
 };
@@ -2102,6 +2109,38 @@ export type MapChoice =
 { kind: "sgdb"; sgdb_id: number } | 
 /**  **Keep as unidentified**: a new user game without a catalog game. */
 { kind: "unidentified" };
+
+/**
+ *  What `cloud_game_map` did. In JSON: `{ "outcome": "mapped", "user_game": { … } }` or
+ *  `{ "outcome": "declined" }`.
+ */
+export type MapOutcome = MapOutcome_Serialize | MapOutcome_Deserialize;
+
+/**
+ *  What `cloud_game_map` did. In JSON: `{ "outcome": "mapped", "user_game": { … } }` or
+ *  `{ "outcome": "declined" }`.
+ */
+export type MapOutcome_Deserialize = 
+/**  The game is mapped to this user game. */
+{ outcome: "mapped"; user_game: UserGame_Deserialize } | 
+/**
+ *  The user did not approve replacing the mapping (or another native dialog was open, or the
+ *  mapping changed while the dialog was open). Nothing changed.
+ */
+{ outcome: "declined" };
+
+/**
+ *  What `cloud_game_map` did. In JSON: `{ "outcome": "mapped", "user_game": { … } }` or
+ *  `{ "outcome": "declined" }`.
+ */
+export type MapOutcome_Serialize = 
+/**  The game is mapped to this user game. */
+{ outcome: "mapped"; user_game: UserGame_Serialize } | 
+/**
+ *  The user did not approve replacing the mapping (or another native dialog was open, or the
+ *  mapping changed while the dialog was open). Nothing changed.
+ */
+{ outcome: "declined" };
 
 /**  A row of `game_processes`. */
 export type Matcher = {

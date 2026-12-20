@@ -72,7 +72,7 @@ pub use self::config::{
     MAX_KEEP_LAST, MAX_MIN_SESSION_MINUTES,
 };
 pub use self::confirm::{
-    BackupConfirmRequest, BackupConfirmer, MAX_SHOWN_DELETES, RestoreConfirmInfo,
+    BackupConfirmRequest, BackupConfirmer, CloudSource, MAX_SHOWN_DELETES, RestoreConfirmInfo,
     RetentionChangeInfo, SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request,
     retention_confirm_request,
 };

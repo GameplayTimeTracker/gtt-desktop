@@ -29,6 +29,7 @@ use protocol::{AuthorizeDecision, AuthorizeRequest, AuthorizeResponse, CLIENT_ID
 use reqwest::header::{CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
 
 use super::backups_tests::known;
+use super::fake_server::ApproveAll;
 use super::service::{BrowserOpen, ConnectUi, Timing};
 use super::{BackfillChoice, Cloud, ConnectOutcome, ExistingSnapshotsChoice, MapChoice, outbox};
 use crate::Core;
@@ -361,9 +362,10 @@ async fn e2e_save_sync_pairs_uploads_lists_and_restores_against_the_real_server(
     // Identify the game: the real `games:resolve` mapped it by its SGDB ID during the first run;
     // `:map` with the same SGDB ID must agree.
     let mapped = cloud
-        .game_map(game, MapChoice::Sgdb { sgdb_id: 424_242 })
+        .game_map(game, MapChoice::Sgdb { sgdb_id: 424_242 }, &ApproveAll)
         .await
-        .expect("map");
+        .expect("map")
+        .user_game();
     assert_eq!(mapped.sgdb_id, Some(424_242));
 
     // The upload worker: chunked upload, `blobs:check`, commit.

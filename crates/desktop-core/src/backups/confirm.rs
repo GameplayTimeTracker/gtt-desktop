@@ -151,6 +151,20 @@ pub fn size_text(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// The server snapshot of a cloud restore, as its confirmation names it ([ADR 0069] § M1). The
+/// local snapshot is only a copy made a moment ago; this is the save that it holds.
+///
+/// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudSource {
+    /// When the server snapshot was taken, on the device that made it.
+    pub created_at: Timestamp,
+    /// The device that uploaded it, cleaned; `None` when the server names none.
+    pub device_name: Option<String>,
+    /// The game's name on the server, cleaned; `None` when it could not be read.
+    pub game_name: Option<String>,
+}
+
 /// What the restore confirmation shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreConfirmInfo {
@@ -169,6 +183,8 @@ pub struct RestoreConfirmInfo {
     pub exact: bool,
     /// For an exact restore: the relative paths of the files it deletes, all of them.
     pub deletes: Vec<String>,
+    /// For a cloud restore: the server snapshot. Its time replaces the local snapshot's.
+    pub cloud: Option<CloudSource>,
 }
 
 /// The confirmation of `backups_restore` ([ADR 0028] § Restore, step 2). Every path (the save
@@ -178,12 +194,23 @@ pub struct RestoreConfirmInfo {
 /// its own labelled line. The approve button is **Restore**, or **Restore and delete** for an
 /// exact restore.
 ///
+/// A cloud restore ([`RestoreConfirmInfo::cloud`]) shows the server snapshot's time as "Taken",
+/// and names the device that uploaded it and the game's name on the server, each on its own
+/// labelled line right before the game's name, escaped as names are ([ADR 0069] § M1). A line
+/// whose value the server did not give is left out.
+///
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+/// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
 #[must_use]
 pub fn restore_confirm_request(info: &RestoreConfirmInfo, zone: &TimeZone) -> BackupConfirmRequest {
-    let mut intro = "The files of this snapshot are written into the save folder, and replace the \
-                     files of the same name there."
-        .to_owned();
+    let mut intro = if info.cloud.is_some() {
+        "The files of this snapshot from the cloud are written into the save folder, and replace \
+         the files of the same name there."
+    } else {
+        "The files of this snapshot are written into the save folder, and replace the files of \
+         the same name there."
+    }
+    .to_owned();
     if info.exact {
         intro.push_str(
             " The files in the save folder that are in the backup's scope and not in this \
@@ -196,7 +223,15 @@ pub fn restore_confirm_request(info: &RestoreConfirmInfo, zone: &TimeZone) -> Ba
     let mut lines = vec![
         intro,
         String::new(),
-        format!("Taken: {}", local_time(info.created_at, zone)),
+        format!(
+            "Taken: {}",
+            local_time(
+                info.cloud
+                    .as_ref()
+                    .map_or(info.created_at, |cloud| cloud.created_at),
+                zone
+            )
+        ),
         format!("Trigger: {}", trigger_label(info.trigger)),
         format!("Save folder: {}", escape_hidden(&info.save_path)),
     ];
@@ -221,6 +256,14 @@ pub fn restore_confirm_request(info: &RestoreConfirmInfo, zone: &TimeZone) -> Ba
                 "    and {} more",
                 info.deletes.len() - MAX_SHOWN_DELETES
             ));
+        }
+    }
+    if let Some(cloud) = &info.cloud {
+        if let Some(device) = &cloud.device_name {
+            lines.push(format!("Uploaded from: {}", shown_name(device)));
+        }
+        if let Some(name) = &cloud.game_name {
+            lines.push(format!("Game on the server: {}", shown_name(name)));
         }
     }
     lines.push(format!("Game: {}", shown_name(&info.game_name)));

@@ -14,8 +14,8 @@ use serde_json::json;
 
 use super::*;
 use crate::backups::{
-    BackupConfirmRequest, BackupConfirmer, RESTORE_TMP_SUFFIX, RestoreConfirmInfo, RestoreOutcome,
-    RestoreSummary, SnapshotCreated, SnapshotTrigger, restore_confirm_request,
+    BackupConfirmRequest, BackupConfirmer, CloudSource, RESTORE_TMP_SUFFIX, RestoreConfirmInfo,
+    RestoreOutcome, RestoreSummary, SnapshotCreated, SnapshotTrigger, restore_confirm_request,
 };
 use crate::db::testing::insert_game;
 use crate::error::CoreResult;
@@ -700,18 +700,6 @@ async fn rows_that_break_the_shared_rules_are_refused_before_any_write() {
     }
     set_row_path(&core, id, &current, "z.sav").await;
 
-    // A snapshot dated before 2000 breaks the manifest rules as well.
-    sqlx::query("UPDATE backup_snapshot SET created_at = ?2 WHERE id = ?1")
-        .bind(id)
-        .bind(946_684_799_999_i64)
-        .execute(core.pool())
-        .await
-        .expect("update");
-    let dialog = Dialog::approving();
-    let result = restore(&core, id, false, &dialog).await;
-    assert_eq!(code(result), "backups.unsafe_path");
-    assert!(dialog.asked().is_empty());
-
     assert_eq!(
         read(saves.path(), "a.sav").as_deref(),
         Some(&b"current"[..])
@@ -719,8 +707,34 @@ async fn rows_that_break_the_shared_rules_are_refused_before_any_write() {
     assert_eq!(pre_restore_count(&core, game).await, 0);
 }
 
-/// A snapshot dated after the local clock (the clock was set back since) still restores:
-/// `check_manifest` runs with the later of the two as `now`.
+/// A local snapshot dated before 2000 (made by a clock set wrong) still restores: the `created_at`
+/// checks of the shared rules do not apply to a snapshot that exists (ADR 0069 § L4).
+#[tokio::test]
+async fn a_snapshot_dated_before_2000_still_restores() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    write(saves.path(), "a.sav", b"a");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let taken = snapshot(&core, game).await;
+    write(saves.path(), "a.sav", b"current");
+    let id = taken.snapshot.id;
+    for at in [946_684_799_999_i64, 0, -86_400_000] {
+        sqlx::query("UPDATE backup_snapshot SET created_at = ?2 WHERE id = ?1")
+            .bind(id)
+            .bind(at)
+            .execute(core.pool())
+            .await
+            .expect("update");
+        let dialog = Dialog::approving();
+        restored(restore(&core, id, false, &dialog).await.expect("restore"));
+        assert_eq!(dialog.asked().len(), 1);
+        assert_eq!(read(saves.path(), "a.sav").as_deref(), Some(&b"a"[..]));
+        write(saves.path(), "a.sav", b"current");
+    }
+}
+
+/// A snapshot dated after the local clock (the clock was set back since) still restores: the
+/// `created_at` checks do not apply to a local snapshot.
 #[tokio::test]
 async fn a_snapshot_from_the_future_of_the_local_clock_still_restores() {
     let core = core().await;
@@ -1528,7 +1542,41 @@ fn info(deletes: Vec<String>) -> RestoreConfirmInfo {
         write_bytes: 1536,
         exact: true,
         deletes,
+        cloud: None,
     }
+}
+
+#[test]
+fn the_confirmation_of_a_cloud_restore_names_the_server_snapshot() {
+    let mut cloud = info(Vec::new());
+    cloud.trigger = SnapshotTrigger::CloudRestore;
+    cloud.cloud = Some(CloudSource {
+        created_at: 1_700_000_000_000,
+        device_name: Some("Steam\u{202e}Deck".to_owned()),
+        game_name: Some("Hades\nGame: Other".to_owned()),
+    });
+    let request = restore_confirm_request(&cloud, &TimeZone::UTC);
+    let lines: Vec<&str> = request.message.lines().collect();
+    assert!(lines[0].contains("from the cloud"));
+    // The server snapshot's time, not the local copy's.
+    assert!(lines.contains(&"Taken: 2023-11-14 22:13"), "{lines:?}");
+    assert!(!request.message.contains("2025-12-17"));
+    assert!(lines.contains(&"Trigger: From the cloud"));
+    let n = lines.len();
+    assert_eq!(lines[n - 3], "Uploaded from: Steam\\u{202e}Deck");
+    assert_eq!(lines[n - 2], "Game on the server: Hades Game: Other");
+    assert_eq!(lines[n - 1], "Game: Half-Life 2");
+
+    // A value that the server did not give: only its line is left out.
+    cloud.cloud = Some(CloudSource {
+        created_at: 1_700_000_000_000,
+        device_name: None,
+        game_name: None,
+    });
+    let request = restore_confirm_request(&cloud, &TimeZone::UTC);
+    assert!(!request.message.contains("Uploaded from"));
+    assert!(!request.message.contains("Game on the server"));
+    assert!(request.message.contains("Taken: 2023-11-14 22:13"));
 }
 
 #[test]

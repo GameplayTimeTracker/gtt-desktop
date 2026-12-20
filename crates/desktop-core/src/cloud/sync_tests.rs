@@ -9,7 +9,7 @@ use std::time::Duration;
 use protocol::SgdbGame;
 use uuid::Uuid;
 
-use super::fake_server::{Browser, FakeServer, FakeUi, RefreshMode};
+use super::fake_server::{ApproveAll, Browser, FakeServer, FakeUi, RefreshMode};
 use super::http::ClientLimits;
 use super::loopback::LoopbackLimits;
 use super::outbox::Jitter;
@@ -54,10 +54,13 @@ pub(super) fn timing() -> Timing {
             proxy_info_ttl: Duration::from_secs(600),
             upload_budget: Duration::from_secs(600),
             chunk_timeout: Duration::from_secs(5),
+            // Small chunks for small test blobs; the real least is tested on its own.
+            min_server_chunk: 1000,
         },
         restore: super::restore::RestoreTiming {
             stall: Duration::from_secs(5),
             max_wait: Duration::from_millis(200),
+            ..super::restore::RestoreTiming::default()
         },
     }
 }
@@ -490,7 +493,7 @@ async fn tombstones_go_before_upserts_and_unmapped_sessions_wait() {
 
     // Once identified, the session goes.
     cloud
-        .game_map(homebrew, MapChoice::Unidentified)
+        .game_map(homebrew, MapChoice::Unidentified, &ApproveAll)
         .await
         .expect("map");
     run(&cloud).await;
@@ -998,27 +1001,31 @@ async fn identify_candidates_user_games_and_the_three_choices() {
             MapChoice::UserGame {
                 user_game_id: celeste.id,
             },
+            &ApproveAll,
         )
         .await
-        .expect("map");
+        .expect("map")
+        .user_game();
     assert_eq!(picked.id, celeste.id);
     assert_eq!(mapped(&core, a).await, Some(celeste.id));
     assert_eq!(sgdb_of(&core, a).await, Some(500));
 
     // An SGDB result.
     let hades = cloud
-        .game_map(b, MapChoice::Sgdb { sgdb_id: 700 })
+        .game_map(b, MapChoice::Sgdb { sgdb_id: 700 }, &ApproveAll)
         .await
-        .expect("map");
+        .expect("map")
+        .user_game();
     assert_eq!(hades.sgdb_id, Some(700));
     assert_eq!(sgdb_of(&core, b).await, Some(700));
     assert_eq!(mapped(&core, b).await, Some(hades.id));
 
     // Keep as unidentified.
     let kept = cloud
-        .game_map(c, MapChoice::Unidentified)
+        .game_map(c, MapChoice::Unidentified, &ApproveAll)
         .await
-        .expect("map");
+        .expect("map")
+        .user_game();
     assert_eq!(kept.sgdb_id, None);
     assert_eq!(sgdb_of(&core, c).await, None);
     assert_eq!(mapped(&core, c).await, Some(kept.id));
@@ -1057,7 +1064,7 @@ async fn identify_errors_name_the_conflict_and_surface_404() {
     // Another local game has the SGDB ID: refused before the server moves anything.
     let maps = server.with(|s| s.count("map"));
     let error = cloud
-        .game_map(a, MapChoice::Sgdb { sgdb_id: 500 })
+        .game_map(a, MapChoice::Sgdb { sgdb_id: 500 }, &ApproveAll)
         .await
         .expect_err("conflict");
     assert_eq!(error.code(), "game.conflict");
@@ -1068,6 +1075,7 @@ async fn identify_errors_name_the_conflict_and_surface_404() {
             MapChoice::UserGame {
                 user_game_id: taken.id,
             },
+            &ApproveAll,
         )
         .await
         .expect_err("conflict");
@@ -1081,6 +1089,7 @@ async fn identify_errors_name_the_conflict_and_surface_404() {
             MapChoice::UserGame {
                 user_game_id: Uuid::new_v4(),
             },
+            &ApproveAll,
         )
         .await
         .expect_err("gone");
@@ -1088,19 +1097,19 @@ async fn identify_errors_name_the_conflict_and_surface_404() {
     // The server's own 404.
     server.with(|s| s.fail("map", 404, "not_found", None));
     let error = cloud
-        .game_map(a, MapChoice::Unidentified)
+        .game_map(a, MapChoice::Unidentified, &ApproveAll)
         .await
         .expect_err("404");
     assert_eq!(error.code(), "cloud.user_game_not_found");
     server.with(|s| s.sgdb_unknown.insert(800));
     let error = cloud
-        .game_map(a, MapChoice::Sgdb { sgdb_id: 800 })
+        .game_map(a, MapChoice::Sgdb { sgdb_id: 800 }, &ApproveAll)
         .await
         .expect_err("unknown");
     assert_eq!(error.code(), "cloud.sgdb_unknown");
     assert_eq!(
         cloud
-            .game_map(a, MapChoice::Sgdb { sgdb_id: 0 })
+            .game_map(a, MapChoice::Sgdb { sgdb_id: 0 }, &ApproveAll)
             .await
             .expect_err("zero")
             .code(),

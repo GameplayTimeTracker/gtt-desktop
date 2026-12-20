@@ -8,8 +8,13 @@
 //! - [`Cloud::user_games`]: all the user's user games, for the dialog's filter.
 //! - [`Cloud::game_map`]: the user's decision (`:map`). An identified user game or an SGDB result
 //!   sets the local SGDB ID; one that another local game has is refused with `game.conflict`
-//!   before the request, naming that game.
+//!   before the request, naming that game. A decision that **replaces** the game's mapping with
+//!   another user game asks first in a native dialog that names the game and the old and the new
+//!   server game ([ADR 0069] § M1): from D1 the mapping decides whose saves a cloud restore writes
+//!   into the game's folder, and the page can call this. Mapping a game that has no mapping needs
+//!   no dialog.
 //!
+//! [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
 //! [ADR 0045]: ../../../../docs/decisions/0045-game-identity-and-mapping.md
 //! [sync.md § Game mapping]: ../../../../docs/architecture/sync.md#game-mapping
 
@@ -25,11 +30,13 @@ use super::sync::{
     ApiError, CloudGame, LIST_MAX_ANSWER, RESOLVE_MAX_ANSWER, apply_mapping, sgdb_conflict,
     sgdb_owner,
 };
-use super::{Cloud, OutboxKind};
+use super::{Cloud, OutboxKind, mapping};
+use crate::backups::{BackupConfirmRequest, BackupConfirmer};
 use crate::db;
 use crate::error::{CloudFailure, CoreError, CoreResult, Entity};
 use crate::events::GamesChanged;
 use crate::ids::{CloudAccountId, GameId};
+use crate::launcher::Confirmation;
 
 /// A game that needs identifying (`cloud_games_unidentified`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -60,6 +67,63 @@ pub enum MapChoice {
     Sgdb { sgdb_id: u64 },
     /// **Keep as unidentified**: a new user game without a catalog game.
     Unidentified,
+}
+
+/// What `cloud_game_map` did. In JSON: `{ "outcome": "mapped", "user_game": { … } }` or
+/// `{ "outcome": "declined" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum MapOutcome {
+    /// The game is mapped to this user game.
+    Mapped { user_game: UserGame },
+    /// The user did not approve replacing the mapping (or another native dialog was open, or the
+    /// mapping changed while the dialog was open). Nothing changed.
+    Declined,
+}
+
+#[cfg(test)]
+impl MapOutcome {
+    /// The user game of `mapped`; panics on `declined`.
+    pub(crate) fn user_game(self) -> UserGame {
+        match self {
+            Self::Mapped { user_game } => user_game,
+            Self::Declined => panic!("the mapping was declined"),
+        }
+    }
+}
+
+/// The longest server game name that the remap dialog shows, in characters.
+const MAX_SHOWN_NAME_CHARS: usize = 200;
+
+/// A user game of the server as the remap dialog names it: its cleaned name, or a fallback.
+fn server_game_label(game: Option<&UserGame>, fallback: &str) -> String {
+    game.and_then(|g| super::clean_server_text(&g.display_name, MAX_SHOWN_NAME_CHARS))
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+/// The native confirmation of a remap ([ADR 0069] § M1): the local game, the old and the new
+/// server game. Every name is a value on its own labelled line, the local game's last; the
+/// approve button is **Change**.
+///
+/// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+fn remap_confirm_request(game: &str, old: &str, new: &str) -> BackupConfirmRequest {
+    use crate::backups::confirm::shown_name;
+    let lines = [
+        "This game is linked to another game on the server. After the change, its snapshots \
+         upload to the new server game, and a restore from the cloud writes that game's saves \
+         into this game's save folder."
+            .to_owned(),
+        String::new(),
+        format!("Now on the server: {}", shown_name(old)),
+        format!("New on the server: {}", shown_name(new)),
+        format!("Game: {}", shown_name(game)),
+    ];
+    BackupConfirmRequest {
+        title: "Link this game to another server game?".to_owned(),
+        message: lines.join("\n"),
+        approve: "Change".to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
 }
 
 /// The error of an identify call: the codes the dialog shows.
@@ -205,6 +269,11 @@ impl Cloud {
     /// Sends the user's decision (`:map`), writes the mapping and, for an identified user game
     /// or an SGDB result, the local SGDB ID. Returns the user game.
     ///
+    /// When the game is mapped already and the decision may map it to another user game, a
+    /// native dialog asks first (see the module documentation); `declined` changes nothing. A
+    /// user game is another one unless it has the mapped ID; an SGDB ID is another one unless
+    /// the mapped user game has that SGDB ID; **Keep as unidentified** always makes a new one.
+    ///
     /// # Errors
     ///
     /// - `game.not_found` (also for a deleted game)
@@ -215,17 +284,33 @@ impl Cloud {
     ///   `cloud.sgdb_unknown`, `cloud.offset_out_of_range`
     /// - `cloud.no_account`, `cloud.not_connected`, `cloud.needs_reauth`, `cloud.unreachable`,
     ///   `cloud.rate_limited`, `cloud.server_error`, `cloud.bad_response`
-    pub async fn game_map(&self, game: GameId, choice: MapChoice) -> CoreResult<UserGame> {
+    pub async fn game_map<C: BackupConfirmer>(
+        &self,
+        game: GameId,
+        choice: MapChoice,
+        confirmer: &C,
+    ) -> CoreResult<MapOutcome> {
         let account = self.require_account_id().await?;
         let local = self.live_game(game).await?;
+        let mapped = {
+            let mut conn = self.pool().acquire().await?;
+            mapping::get(&mut conn, account, game)
+                .await?
+                .map(|m| m.remote_user_game_id)
+        };
+        // The user games, read once: for the user game asked for and for the dialog.
+        let needs_list = mapped.is_some() || matches!(choice, MapChoice::UserGame { .. });
+        let games = if needs_list {
+            self.user_games().await?
+        } else {
+            Vec::new()
+        };
         let target = match choice {
             MapChoice::UserGame { user_game_id } => {
                 // The user game's SGDB ID becomes the local one: refuse a local conflict before
                 // the server moves anything.
-                let known = self
-                    .user_games()
-                    .await?
-                    .into_iter()
+                let known = games
+                    .iter()
                     .find(|g| g.id == user_game_id)
                     .ok_or_else(|| CoreError::from(CloudFailure::UserGameNotFound))?;
                 if let Some(sgdb_id) = known.sgdb_id {
@@ -245,6 +330,45 @@ impl Cloud {
             }
             MapChoice::Unidentified => MapTarget::Unidentified,
         };
+        if let Some(old) = mapped {
+            let old_game = games.iter().find(|g| g.id == old);
+            let new = match choice {
+                MapChoice::UserGame { user_game_id } if user_game_id == old => None,
+                MapChoice::UserGame { user_game_id } => Some(server_game_label(
+                    games.iter().find(|g| g.id == user_game_id),
+                    "(unnamed)",
+                )),
+                MapChoice::Sgdb { sgdb_id }
+                    if old_game.and_then(|g| g.sgdb_id) == Some(sgdb_id) =>
+                {
+                    None
+                }
+                MapChoice::Sgdb { sgdb_id } => Some(server_game_label(
+                    games.iter().find(|g| g.sgdb_id == Some(sgdb_id)),
+                    &format!("A new game for SteamGridDB ID {sgdb_id}"),
+                )),
+                MapChoice::Unidentified => Some("A new game, without a catalog game".to_owned()),
+            };
+            if let Some(new) = new {
+                let old_label = server_game_label(old_game, "(no longer on the server)");
+                let request = remap_confirm_request(&local.name, &old_label, &new);
+                if confirmer.confirm(&request).await != Confirmation::Approved {
+                    return Ok(MapOutcome::Declined);
+                }
+                // The mapping may have changed while the dialog was open.
+                let now_mapped = {
+                    let mut conn = self.pool().acquire().await?;
+                    mapping::get(&mut conn, account, game)
+                        .await?
+                        .map(|m| m.remote_user_game_id)
+                };
+                if now_mapped != Some(old) {
+                    tracing::info!(game_id = %game, "the mapping changed while the dialog was open; nothing sent");
+                    return Ok(MapOutcome::Declined);
+                }
+                tracing::info!(game_id = %game, "the user approved linking the game to another server game");
+            }
+        }
         let path = format!("/api/v1/devices/me/games/{}:map", game.as_uuid());
         let request = Request {
             method: Method::POST,
@@ -266,7 +390,9 @@ impl Cloud {
         self.write_mapping(account, game, &answer.user_game, overwrite)
             .await?;
         tracing::info!(game_id = %game, kind = ?std::mem::discriminant(&choice), "the game was identified");
-        Ok(answer.user_game)
+        Ok(MapOutcome::Mapped {
+            user_game: answer.user_game,
+        })
     }
 
     /// `game.conflict` if another local game has `sgdb_id`.

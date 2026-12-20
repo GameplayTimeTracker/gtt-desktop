@@ -107,7 +107,9 @@ async function pick(choice: MapChoice): Promise<void> {
   busy.value = true
   error.value = null
   try {
-    await unwrap(commands.cloudGameMap(props.gameId, choice))
+    const outcome = await unwrap(commands.cloudGameMap(props.gameId, choice))
+    // Declined: the user kept the game's link to its server game in the native dialog. Nothing changed.
+    if (outcome.outcome === 'declined') return
     emit('changed')
     emit('close')
   } catch (thrown) {

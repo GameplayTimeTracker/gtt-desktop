@@ -8,8 +8,9 @@
 //! passed since `uploads_paused_at`, at **Sync now**, and at the first run after the core starts;
 //! otherwise it sends nothing.
 //!
-//! **One snapshot.** The stored rows go through the shared rules first ([`manifest_of`]): a
-//! snapshot that breaks them is a rejection without a request. Then `blobs:check`, at most
+//! **One snapshot.** The stored rows go through the shared rules first ([`manifest_of`], with
+//! `now` the later of the local clock and the snapshot's time, so a local clock never rejects):
+//! a snapshot that breaks them is a rejection without a request. Then `blobs:check`, at most
 //! [`BLOBS_CHECK_MAX_HASHES`] distinct hashes per call; each missing blob, one at a time
 //! ([`Cloud::upload_blob`]); and the commit, with the snapshot's ID as `client_snapshot_id`. A
 //! commit that the server stores (`201`, or `200` for a retry) sets `cloud_synced_at` and deletes
@@ -25,8 +26,18 @@
 //! (30 s) halves the chunk size for the rest of the run, down to 256 KiB; one that still times out
 //! at 256 KiB stops the run as `cloud.unreachable`.
 //!
-//! **The time budget.** No new blob starts after the budget (10 minutes) of the step: the row
-//! stays as it is, and the worker runs again a second later, sessions first.
+//! **Bounds of one blob** ([ADR 0069] § M2). A `chunk_size` below 64 KiB is `cloud.bad_response`.
+//! The `offset_mismatch` answers of one blob are counted for the run and never reset: the fifth
+//! fails the row. One blob sends at most 2 × its size + 4 chunks in a run; more fails the row as
+//! `cloud.bad_response`, with backoff.
+//!
+//! **The time budget.** No new blob and no new chunk starts after the budget (10 minutes) of the
+//! step: the row stays as it is (its progress was saved after the last chunk), and the worker runs
+//! again a second later, sessions first.
+//!
+//! **The gates are read again** ([ADR 0069] § L3): before each row and before each new blob, the
+//! account's switch and save storage and the game's toggle. A row whose switch is now off waits,
+//! untouched.
 //!
 //! **Answers** ([ADR 0068] § The failure matrix, as built):
 //!
@@ -39,7 +50,7 @@
 //! | `409 uploads.not_open`, `404` of an upload | the upload is forgotten and created again |
 //! | `409 uploads.too_many_open` | the row fails, with backoff |
 //! | `422 uploads.hash_mismatch` | the local blob is hashed again: damaged rejects the row, intact gets one new upload in the run |
-//! | `422 uploads.blob_too_large`, `422 snapshots.invalid_manifest` | the row is rejected |
+//! | `422 uploads.blob_too_large`, `422 snapshots.invalid_manifest` | the row is rejected; `created_at_in_future` (the server's clock judges) fails the row, with backoff |
 //! | `422 snapshots.missing_blobs` | those blobs, and the commit again, once per run |
 //! | `404` of the commit, `games.not_mapped` | the mapping is cleared and `game.resolve` queued; the row waits |
 //! | anything else | the row fails, with backoff |
@@ -48,6 +59,7 @@
 //! run drops the row when the snapshot is gone. A successful blob or commit ends a pause.
 //!
 //! [ADR 0068]: ../../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+//! [ADR 0069]: ../../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
 //! [sync.md § Snapshots]: ../../../../../docs/architecture/sync.md#snapshots
 
 use std::collections::{BTreeMap, HashSet};
@@ -60,7 +72,7 @@ use protocol::WireTime;
 use protocol::codes;
 use protocol::saves::{
     BLOBS_CHECK_MAX_HASHES, BlobsCheckRequest, BlobsCheckResponse, InvalidManifestDetails,
-    MissingBlobsDetails, OffsetMismatchDetails, Sha256, SnapshotCommitRequest,
+    ManifestProblem, MissingBlobsDetails, OffsetMismatchDetails, Sha256, SnapshotCommitRequest,
     TUS_RESUMABLE_HEADER, TUS_VERSION, UPLOAD_CHUNK_SIZE, UPLOAD_CONTENT_TYPE,
     UPLOAD_OFFSET_HEADER, UploadCreateRequest, UploadCreateResponse,
 };
@@ -75,7 +87,7 @@ use crate::backups::{RowsProblem, SnapshotFile, SnapshotTrigger, manifest_of, wi
 use crate::cloud::accounts::{self, CloudAccount, CloudBackups, UploadsPaused};
 use crate::cloud::http::{Answer, Exchange, HttpError, Payload};
 use crate::cloud::outbox::{self, OutboxKind};
-use crate::cloud::{Cloud, RemoteId, mapping, rejections};
+use crate::cloud::{Cloud, RemoteId, clean_server_text, mapping, rejections};
 use crate::db;
 use crate::error::{CloudFailure, CoreError, CoreResult};
 use crate::ids::{CloudAccountId, GameId, OutboxEntryId, SnapshotId};
@@ -102,9 +114,26 @@ const CHECK_MAX_ANSWER: usize = 256 * 1024;
 const COMMIT_MAX_ANSWER: usize = 8 * 1024 * 1024;
 
 /// How often one blob is created in one run (a lost upload, a hash mismatch), and how many
-/// `offset_mismatch` answers in a row it takes, before the row fails.
+/// `offset_mismatch` answers of one blob in one run it takes (counted, never reset), before the
+/// row fails.
 const MAX_CREATES_PER_BLOB: u32 = 3;
 const MAX_MISMATCHES: u32 = 4;
+
+/// The smallest `chunk_size` taken from the server ([ADR 0069] § M2); a smaller one is
+/// `cloud.bad_response`. [`SyncTiming`](super::SyncTiming) holds it, so tests can use small
+/// chunks.
+///
+/// [ADR 0069]: ../../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+pub(crate) const MIN_SERVER_CHUNK: u64 = 64 * 1024;
+
+/// The most bytes that one blob sends in one run: 2 × its size and 4 chunks of the chunk size in
+/// use ([ADR 0069] § M2). More fails the row (`cloud.bad_response`).
+///
+/// [ADR 0069]: ../../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+const fn max_sent(size: u64, chunk: u64) -> u64 {
+    size.saturating_mul(2)
+        .saturating_add(chunk.saturating_mul(4))
+}
 
 /// The payload of a `snapshot.upload` row: the open uploads by hash ([ADR 0068] § The upload
 /// state lives in the outbox row). In JSON:
@@ -224,7 +253,7 @@ enum Outcome {
     Dropped,
     /// The row went away while the step worked on it (Forget server): nothing to write.
     Abandoned,
-    /// The row waits, untouched (its game lost its mapping meanwhile).
+    /// The row waits, untouched (a switch was turned off, or its game lost its mapping, meanwhile).
     Waits,
     /// Refused for good: `sync_rejection`, and the row goes.
     Rejected { code: String, message: String },
@@ -279,15 +308,11 @@ impl Refusal {
             .and_then(|details| serde_json::from_value(details.clone()).ok())
     }
 
-    /// `details.reason` (and `details.index`), for the rejection's message; untrusted, so cut.
+    /// `details.reason` (and `details.index`), for the rejection's message; untrusted, so cleaned
+    /// of control, format (bidi) and separator characters and cut ([`clean_server_text`]).
     fn reason(&self) -> Option<String> {
         let details = self.details.as_ref()?;
-        let reason = details.get("reason")?.as_str()?;
-        let reason: String = reason
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(100)
-            .collect();
+        let reason = clean_server_text(details.get("reason")?.as_str()?, 100)?;
         Some(
             match details.get("index").and_then(serde_json::Value::as_u64) {
                 Some(index) => format!("{reason} (file {index})"),
@@ -321,10 +346,14 @@ fn refusal(error: ApiError) -> Result<Refusal, RunError> {
             upload_offset,
             ..
         }) if !matches!(status, 401 | 429 | 503) => {
-            let text = code.as_ref().map_or_else(
-                || format!("HTTP {status}"),
-                |code| format!("HTTP {status} {code}"),
-            );
+            // The code is the server's text: cleaned for `last_error`, which the UI shows.
+            let text = code
+                .as_deref()
+                .and_then(|code| clean_server_text(code, 100))
+                .map_or_else(
+                    || format!("HTTP {status}"),
+                    |code| format!("HTTP {status} {code}"),
+                );
             Ok(Refusal {
                 status,
                 code,
@@ -353,6 +382,10 @@ struct Step {
     chunk_cap: u64,
     /// The account's pause, as the step left it.
     paused: Option<UploadsPaused>,
+    /// The smallest `chunk_size` taken from the server.
+    min_server_chunk: u64,
+    /// The game of the row being sent, for the gates before each blob.
+    game: Option<GameId>,
 }
 
 /// A local blob, opened through the store's handles.
@@ -418,6 +451,8 @@ impl Cloud {
             chunk_timeout: timing.chunk_timeout,
             chunk_cap: UPLOAD_CHUNK_SIZE,
             paused: account.uploads_paused,
+            min_server_chunk: timing.min_server_chunk,
+            game: None,
         };
         for row in &rows {
             let outcome = self.upload_row(row, &mut step).await?;
@@ -558,7 +593,10 @@ impl Cloud {
         if trigger == SnapshotTrigger::CloudRestore {
             return Ok(Outcome::Dropped);
         }
-        let manifest = match manifest_of(snapshot.created_at, &files, db::now()) {
+        step.game = Some(snapshot.game_id);
+        // A local clock never rejects: only the server's clock judges `created_at`.
+        let now = db::now().max(snapshot.created_at);
+        let manifest = match manifest_of(snapshot.created_at, &files, now) {
             Ok(manifest) => manifest,
             Err(problem) => return Ok(local_rejection(problem)),
         };
@@ -657,6 +695,17 @@ impl Cloud {
                 continue;
             }
             if refused.status == 422 && refused.is(codes::SNAPSHOTS_INVALID_MANIFEST) {
+                let future = refused
+                    .details::<InvalidManifestDetails>()
+                    .is_some_and(|d| d.reason == ManifestProblem::CreatedAtInFuture);
+                if future {
+                    // The clocks disagree for now: tried again later, never refused for good.
+                    tracing::warn!(snapshot_id = %id, "the server finds the snapshot's time in the future; tried again later");
+                    return Ok(Outcome::Failed(format!(
+                        "{}: created_at_in_future",
+                        refused.text
+                    )));
+                }
                 let reason = refused
                     .reason()
                     .unwrap_or_else(|| "no reason given".to_owned());
@@ -684,8 +733,14 @@ impl Cloud {
         if step.started.elapsed() >= step.budget {
             return Ok(Some(Outcome::OutOfTime));
         }
+        if !self.gates_open(step).await? {
+            return Ok(Some(Outcome::Waits));
+        }
         let mut creates = 0_u32;
         let mut hash_retried = false;
+        // For the whole blob in this run: never reset ([ADR 0069] § M2).
+        let mut mismatches = 0_u32;
+        let mut sent_bytes = 0_u64;
         'upload: loop {
             // The upload to go on with: a known one that the server still has, or a create.
             let known = progress
@@ -734,7 +789,11 @@ impl Cloud {
                         chunk_size,
                         expires_at,
                     }) => {
-                        if offset > size || chunk_size == 0 {
+                        if offset > size || chunk_size < step.min_server_chunk {
+                            tracing::warn!(
+                                chunk_size,
+                                "the server opened an upload with a chunk size below the least; refused"
+                            );
                             return Ok(Some(Outcome::Failed(CloudFailure::BadResponse.code())));
                         }
                         OpenUpload {
@@ -766,6 +825,10 @@ impl Cloud {
                     }
                 }
             };
+            if open.chunk_size < step.min_server_chunk {
+                // A stored upload of an older run: its chunk size is refused as a new one would be.
+                return Ok(Some(Outcome::Failed(CloudFailure::BadResponse.code())));
+            }
             progress.uploads.insert(hash.as_str().to_owned(), open);
             if !self.save_progress(row, progress).await? {
                 return Ok(Some(Outcome::Abandoned));
@@ -805,10 +868,21 @@ impl Cloud {
             if blob.len != size {
                 return Ok(Some(damaged()));
             }
-            let mut mismatches = 0_u32;
             while open.offset < size {
+                // The progress was saved after the last chunk: stopping here loses nothing.
+                if step.started.elapsed() >= step.budget {
+                    return Ok(Some(Outcome::OutOfTime));
+                }
                 let cap = step.chunk_cap.min(open.chunk_size).max(1);
                 let len = (size - open.offset).min(cap);
+                if sent_bytes.saturating_add(len) > max_sent(size, cap) {
+                    tracing::warn!(
+                        size,
+                        sent = sent_bytes,
+                        "a blob sent more than twice its size in one run; the row fails"
+                    );
+                    return Ok(Some(Outcome::Failed(CloudFailure::BadResponse.code())));
+                }
                 let bytes = match read_chunk(Arc::clone(&blob.file), open.offset, len).await {
                     Ok(bytes) => bytes,
                     Err(error) => {
@@ -818,6 +892,7 @@ impl Cloud {
                         )));
                     }
                 };
+                sent_bytes = sent_bytes.saturating_add(len);
                 let sent = tokio::time::timeout(
                     step.chunk_timeout,
                     self.patch(open.upload_id, open.offset, &bytes, step.chunk_timeout),
@@ -844,7 +919,6 @@ impl Cloud {
                 match answer {
                     Ok(Some(offset)) if offset > open.offset && offset <= size => {
                         open.offset = offset;
-                        mismatches = 0;
                     }
                     Ok(_) => return Ok(Some(Outcome::Failed(CloudFailure::BadResponse.code()))),
                     Err(error) => {
@@ -919,6 +993,15 @@ impl Cloud {
             Ok(false) => damaged(),
             _ => Outcome::Failed(text),
         }
+    }
+
+    /// The gates of the row being sent, read again before a new blob ([`gates_open`]).
+    async fn gates_open(&self, step: &Step) -> Result<bool, RunError> {
+        let Some(game) = step.game else {
+            return Ok(true);
+        };
+        let mut conn = self.pool().acquire().await.map_err(CoreError::from)?;
+        Ok(gates_open(&mut conn, step.account, game).await?)
     }
 
     /// Writes the row's progress. `false` when the row is gone.
@@ -1153,7 +1236,7 @@ impl Cloud {
 enum Loaded {
     /// The snapshot is gone.
     Gone,
-    /// The game is not mapped (any more) or is deleted: the row waits.
+    /// A switch is off, or the game is not mapped (any more) or is deleted: the row waits.
     Waits,
     Ready {
         snapshot: LocalSnapshot,
@@ -1176,6 +1259,9 @@ async fn load(
     let Some(snapshot) = snapshot else {
         return Ok(Loaded::Gone);
     };
+    if !gates_open(conn, account, snapshot.game_id).await? {
+        return Ok(Loaded::Waits);
+    }
     let deleted: Option<bool> = sqlx::query_scalar("SELECT is_deleted FROM game WHERE id = ?1")
         .bind(snapshot.game_id)
         .fetch_optional(&mut *conn)
@@ -1198,6 +1284,28 @@ async fn load(
         files,
         user_game: mapping.remote_user_game_id,
     })
+}
+
+/// Whether the switches still let the game's snapshots upload ([ADR 0069] § L3): the account has
+/// save storage and cloud backups on, and the game's toggle is not off. Read again before each
+/// row and each new blob, so that a switch turned off stops a run that has started.
+///
+/// [ADR 0069]: ../../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
+async fn gates_open(
+    conn: &mut SqliteConnection,
+    account: CloudAccountId,
+    game: GameId,
+) -> CoreResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM cloud_accounts AS a
+                        WHERE a.id = ?1 AND a.save_storage = 1 AND a.cloud_backups = 'on')
+            AND NOT EXISTS (SELECT 1 FROM game_backup_config AS c
+                            WHERE c.game_id = ?2 AND c.cloud_sync = 0)",
+    )
+    .bind(account)
+    .bind(game)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// A local blob whose content no longer matches its name.
@@ -1238,4 +1346,32 @@ async fn read_chunk(file: Arc<File>, offset: u64, len: u64) -> io::Result<Vec<u8
     })
     .await
     .map_err(|_| io::Error::other("the read task failed"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(code: &str, details: serde_json::Value) -> Refusal {
+        refusal(ApiError::Http(HttpError::Status {
+            status: 422,
+            code: Some(code.to_owned()),
+            details: Some(details),
+            upload_offset: None,
+            retry_after: None,
+        }))
+        .expect("a refusal")
+    }
+
+    #[test]
+    fn the_reason_and_the_code_of_a_refusal_lose_control_and_bidi_characters() {
+        let refusal = refused(
+            "snapshots.\u{202e}invalid\u{200b}_manifest\n",
+            serde_json::json!({ "reason": "path\u{202e}_in\u{2066}valid\u{7}\u{2028}", "index": 3 }),
+        );
+        assert_eq!(refusal.reason().as_deref(), Some("path_invalid (file 3)"));
+        assert_eq!(refusal.text, "HTTP 422 snapshots.invalid_manifest");
+        let long = refused("x", serde_json::json!({ "reason": "r".repeat(500) }));
+        assert_eq!(long.reason().map(|r| r.chars().count()), Some(100));
+    }
 }

@@ -91,6 +91,8 @@ pub(crate) struct SyncTiming {
     pub(crate) upload_budget: Duration,
     /// A `PATCH` chunk that takes longer halves the chunk size for the rest of the run.
     pub(crate) chunk_timeout: Duration,
+    /// A server `chunk_size` below this is `cloud.bad_response` ([`upload::MIN_SERVER_CHUNK`]).
+    pub(crate) min_server_chunk: u64,
 }
 
 impl Default for SyncTiming {
@@ -101,6 +103,7 @@ impl Default for SyncTiming {
             proxy_info_ttl: Duration::from_secs(10 * 60),
             upload_budget: Duration::from_secs(10 * 60),
             chunk_timeout: Duration::from_secs(30),
+            min_server_chunk: upload::MIN_SERVER_CHUNK,
         }
     }
 }

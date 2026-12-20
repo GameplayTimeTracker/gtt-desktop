@@ -85,6 +85,17 @@ describe('the Cloud backups switch in Settings → Cloud', () => {
     expect(switchBox().checked).toBe(true)
   })
 
+  it('says that save files go unencrypted to a plain http server', async () => {
+    commands.cloudStatus.mockResolvedValue(ok(savesStatus()))
+    await open()
+    expect(section()).not.toContain('save files go to it unencrypted')
+    app.wrapper.unmount()
+    resetStores()
+    commands.cloudStatus.mockResolvedValue(ok(savesStatus({ plain_http: true })))
+    await open()
+    expect(section()).toContain('save files go to it unencrypted')
+  })
+
   it('shows the notice of a full quota', async () => {
     commands.cloudStatus.mockResolvedValue(ok(savesStatus({ uploads_paused: 'quota_exceeded' })))
     await open()

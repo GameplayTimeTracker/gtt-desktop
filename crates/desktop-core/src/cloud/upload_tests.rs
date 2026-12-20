@@ -1365,3 +1365,179 @@ async fn an_outbox_write_runs_the_worker_for_a_sendable_upload() {
     assert_eq!(report.outcome, RunOutcome::Done { errors: false });
     assert!(fx.synced_at(snap).await.is_some());
 }
+
+// The bounds of one blob (ADR 0069 § M2).
+
+#[test]
+fn the_least_chunk_size_of_the_server_is_64_kib() {
+    assert_eq!(super::sync::SyncTiming::default().min_server_chunk, kib(64));
+}
+
+#[tokio::test]
+async fn no_new_chunk_starts_after_the_time_budget() {
+    let data = bytes(5000, 40);
+    let fx = fixture_with(
+        &[("slot.sav", &data)],
+        timing_with(Duration::from_millis(400), Duration::from_secs(5)),
+    )
+    .await;
+    fx.server.with(|s| {
+        s.set_chunk_size(1000);
+        s.saves
+            .patch_answer_delays
+            .extend([Duration::from_millis(300), Duration::from_millis(300)]);
+    });
+    let snap = fx.snapshot().await;
+    let report = run(&fx.cloud).await;
+    assert_eq!(report.outcome, RunOutcome::Done { errors: false });
+    // Two chunks of the five, then the budget: the row stays due, with its progress.
+    assert_eq!(accepted(&fx.patches()), vec![(0, 1000), (1000, 1000)]);
+    let (attempts, _, _) = fx.row(snap).await.expect("row");
+    assert_eq!(attempts, 0, "the row stays due");
+    let progress = fx.progress(snap).await;
+    assert_eq!(
+        progress
+            .uploads
+            .values()
+            .map(|open| open.offset)
+            .collect::<Vec<_>>(),
+        vec![2000]
+    );
+    assert_eq!(report.wake_in, Some(Duration::from_secs(1)));
+}
+
+#[tokio::test]
+async fn a_server_that_takes_one_byte_a_chunk_fails_the_row_after_twice_the_size() {
+    let data = bytes(5000, 41);
+    let fx = fixture(&[("slot.sav", &data)]).await;
+    fx.server.with(|s| {
+        s.set_chunk_size(1000);
+        s.saves.patch_keep = Some(1);
+    });
+    let snap = fx.snapshot().await;
+    let report = run(&fx.cloud).await;
+    assert_eq!(report.outcome, RunOutcome::Done { errors: true });
+    // 2 × 5000 + 4 × 1000 bytes: 14 chunks of 1000, each taken one byte at a time.
+    let patches = fx.patches();
+    assert_eq!(patches.len(), 14, "{patches:?}");
+    assert_eq!(patches.last().map(|p| p.offset), Some(13));
+    let (attempts, _, error) = fx.row(snap).await.expect("row");
+    assert_eq!(attempts, 1);
+    assert_eq!(error.as_deref(), Some("cloud.bad_response"));
+    assert!(fx.synced_at(snap).await.is_none());
+}
+
+#[tokio::test]
+async fn offset_mismatches_of_one_blob_are_never_reset_by_progress() {
+    let data = bytes(5000, 42);
+    let fx = fixture(&[("slot.sav", &data)]).await;
+    // Each chunk after the first is answered "the server has 0": progress, then a rewind.
+    fx.server.with(|s| {
+        s.set_chunk_size(1000);
+        s.saves.patch_rewinds = 100;
+    });
+    let snap = fx.snapshot().await;
+    let report = run(&fx.cloud).await;
+    assert_eq!(report.outcome, RunOutcome::Done { errors: true });
+    // Five rounds of (0 taken, 1000 rewound): the fifth mismatch fails the row.
+    let sent = sent(&fx);
+    assert_eq!(sent.len(), 10, "{sent:?}");
+    assert_eq!(sent.iter().filter(|p| p.2 == 409).count(), 5);
+    let (attempts, _, error) = fx.row(snap).await.expect("row");
+    assert_eq!(attempts, 1);
+    assert_eq!(error.as_deref(), Some("HTTP 409 uploads.offset_mismatch"));
+}
+
+#[tokio::test]
+async fn a_chunk_size_below_the_least_is_a_bad_response() {
+    for chunk in [1, 999] {
+        let fx = fixture(&[("slot.sav", &bytes(3000, 43))]).await;
+        fx.server.with(|s| s.set_chunk_size(chunk));
+        let snap = fx.snapshot().await;
+        let report = run(&fx.cloud).await;
+        assert_eq!(report.outcome, RunOutcome::Done { errors: true });
+        assert!(fx.patches().is_empty(), "nothing sent with chunk {chunk}");
+        let (attempts, _, error) = fx.row(snap).await.expect("row");
+        assert_eq!(attempts, 1);
+        assert_eq!(error.as_deref(), Some("cloud.bad_response"));
+    }
+}
+
+// The gates, read again during a run (ADR 0069 § L3).
+
+/// A fixture with two blobs of 3000 bytes each, sent in chunks of 1000, the first chunk answered
+/// late so that a switch can be turned off while the first blob uploads.
+async fn two_blobs() -> (Fx, SnapshotId) {
+    let fx = fixture(&[("a.sav", &bytes(3000, 44)), ("b.sav", &bytes(3000, 45))]).await;
+    fx.server.with(|s| {
+        s.set_chunk_size(1000);
+        s.saves
+            .patch_answer_delays
+            .push_back(Duration::from_millis(400));
+    });
+    let snap = fx.snapshot().await;
+    (fx, snap)
+}
+
+#[tokio::test]
+async fn turning_the_global_switch_off_stops_a_run_before_the_next_blob() {
+    let (fx, snap) = two_blobs().await;
+    let cloud = fx.cloud.clone();
+    let off = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        cloud.set_cloud_backups(false).await.expect("off");
+    });
+    let report = run(&fx.cloud).await;
+    off.await.expect("off task");
+    assert_eq!(report.outcome, RunOutcome::Done { errors: false });
+    // The first blob finished; the second never started; no commit.
+    assert_eq!(fx.calls("upload-create"), 1);
+    assert_eq!(fx.calls("snapshot-commit"), 0);
+    let (attempts, _, error) = fx.row(snap).await.expect("row");
+    assert_eq!((attempts, error), (0, None), "the row waits, untouched");
+    assert!(fx.synced_at(snap).await.is_none());
+}
+
+#[tokio::test]
+async fn turning_the_games_toggle_off_stops_a_run_before_the_next_blob() {
+    let (fx, snap) = two_blobs().await;
+    let core = fx.core.clone();
+    let game = fx.game;
+    let off = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        core.backups()
+            .set_cloud_sync(game, false)
+            .await
+            .expect("off");
+    });
+    let report = run(&fx.cloud).await;
+    off.await.expect("off task");
+    assert_eq!(report.outcome, RunOutcome::Done { errors: false });
+    assert_eq!(fx.calls("upload-create"), 1);
+    assert_eq!(fx.calls("snapshot-commit"), 0);
+    let (attempts, _, error) = fx.row(snap).await.expect("row");
+    assert_eq!((attempts, error), (0, None), "the row waits, untouched");
+}
+
+// Clocks (ADR 0069 § L4).
+
+#[tokio::test]
+async fn a_snapshot_ahead_of_the_servers_clock_fails_with_backoff_and_is_never_rejected() {
+    let fx = fixture(&[("slot.sav", b"data")]).await;
+    let snap = fx.snapshot().await;
+    // Made by a clock an hour fast: the local check takes the later of the two times.
+    sqlx::query("UPDATE backup_snapshot SET created_at = ?2 WHERE id = ?1")
+        .bind(snap)
+        .bind(crate::db::now() + 3_600_000)
+        .execute(fx.core.pool())
+        .await
+        .expect("time");
+    let report = run(&fx.cloud).await;
+    assert_eq!(report.outcome, RunOutcome::Done { errors: true });
+    assert_eq!(fx.calls("snapshot-commit"), 1, "it was sent");
+    assert!(fx.rejections().await.is_empty());
+    let (attempts, _, error) = fx.row(snap).await.expect("row");
+    assert_eq!(attempts, 1);
+    let error = error.expect("error");
+    assert!(error.contains("created_at_in_future"), "{error}");
+}

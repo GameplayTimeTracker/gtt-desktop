@@ -33,7 +33,7 @@
 //! it sends no token to the new address. The sync and identify commands ([`cloud_sync_now`],
 //! [`cloud_game_candidates`], [`cloud_user_games`], [`cloud_game_map`]) talk only to the stored
 //! server address. [`cloud_forget`] and [`cloud_connect_replace`] drop waiting changes only after
-//! a native confirmation.
+//! a native confirmation; [`cloud_game_map`] replaces a game's mapping only after one.
 //!
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
@@ -56,7 +56,7 @@ use desktop_core::backups::{
 use desktop_core::cloud::{
     BackfillChoice, CloudRejection, CloudRestored, CloudSnapshotPage, CloudStatus, ConnectOutcome,
     ExistingSnapshots, ExistingSnapshotsChoice, ForgetOutcome, GameCandidates, GameCloudMapping,
-    MapChoice, UnidentifiedGame, UserGame,
+    MapChoice, MapOutcome, UnidentifiedGame, UserGame,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -1181,15 +1181,25 @@ pub(crate) async fn cloud_user_games(core: State<'_, Core>) -> IpcResult<Vec<Use
 
 /// Sends the Identify game decision: a user game, an SGDB ID, or `unidentified`. An identified
 /// user game or an SGDB result sets the local SGDB ID; `game.conflict` names the local game that
-/// has it already (nothing is sent). `cloud.user_game_not_found`, `cloud.sgdb_unknown`,
-/// `cloud.offset_out_of_range`, `validation.invalid` (`sgdb_id`), and the cloud codes of a call.
+/// has it already (nothing is sent). A decision that replaces the game's mapping with another
+/// server game asks first in a native dialog that Rust shows, naming the game and the old and the
+/// new server game ([ADR 0069] § M1); a game without a mapping needs none. Returns
+/// `{ outcome: "mapped", user_game }`, or `{ outcome: "declined" }` when the user does not confirm
+/// or another native dialog is open: then nothing changed. `cloud.user_game_not_found`,
+/// `cloud.sgdb_unknown`, `cloud.offset_out_of_range`, `validation.invalid` (`sgdb_id`), and the
+/// cloud codes of a call.
+///
+/// [ADR 0069]: ../../../../docs/decisions/0069-d1-security-review-and-implementation-details.md
 #[tauri::command]
 pub(crate) async fn cloud_game_map(
+    window: WebviewWindow<Wry>,
     core: State<'_, Core>,
     game_id: GameId,
     choice: MapChoice,
-) -> IpcResult<UserGame> {
-    ipc(core.cloud().game_map(game_id, choice).await)
+) -> IpcResult<MapOutcome> {
+    // The confirmer takes the one native-dialog slot only when it is asked.
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core.cloud().game_map(game_id, choice, &confirmer).await)
 }
 
 /// The game's mapping for the account: `{ user_game_id }`, or `null` without an account or a
