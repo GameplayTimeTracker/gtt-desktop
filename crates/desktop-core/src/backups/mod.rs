@@ -32,6 +32,7 @@
 //! [ADR 0030]: ../../../../docs/decisions/0030-the-backups-root-and-moving-it.md
 //! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
+pub(crate) mod acl;
 mod auto;
 pub(crate) mod blobs;
 mod config;

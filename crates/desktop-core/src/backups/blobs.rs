@@ -11,12 +11,15 @@
 //! - When the hash of the bytes is not the expected one, the `.tmp` file is removed and the
 //!   caller learns the real hash ([`Written::Mismatch`]): the source changed while it was copied.
 //! - On every failure the `.tmp` file is removed.
-//! - On Unix, blobs have mode `0600` and the folders of the store `0700`, whatever the umask.
+//! - On Unix, blobs have mode `0600` and the folders of the store `0700`, whatever the umask. On
+//!   Windows `blobs/` is created with a private DACL that its folders and files inherit, and each
+//!   open to write checks it again ([`ensure_private`], [ADR 0052]).
 //! - [`BlobStore::open`] opens a blob for a restore; [`BlobReader`] hashes what it reads, and
 //!   [`BlobReader::finish`] says whether the content matched its name.
 //!
 //! [ADR 0006]: ../../../../docs/decisions/0006-content-addressed-backups.md
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+//! [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -28,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
 
 use super::BackupFailure;
+use super::acl::{self, PrivateError};
 use super::folder::{Folder, OpenError};
 use super::root::{BLOBS_DIR, BackupsRoot};
 use crate::error::{CoreError, CoreResult};
@@ -139,6 +143,29 @@ pub(crate) fn open_existing(root: &BackupsRoot) -> Result<Option<OpenStore>, Ope
     }
 }
 
+/// Checks `blobs/`, opened to write (a snapshot, GC, a root move), and sets its private DACL
+/// again when it was changed ([ADR 0052]). Nothing to do on Unix. Blocking.
+///
+/// # Errors
+///
+/// `backups.unsafe_path` when another account owns the folder; `backups.write_failed` when its
+/// permissions cannot be read or set.
+///
+/// [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
+pub(crate) fn ensure_private(blobs: &Folder) -> CoreResult<()> {
+    match acl::ensure_private(blobs) {
+        Ok(()) => Ok(()),
+        Err(PrivateError::ForeignOwner) => {
+            tracing::warn!("another account owns the folder of the blob store");
+            Err(BackupFailure::UnsafePath.into())
+        }
+        Err(PrivateError::Io(error)) => {
+            tracing::warn!(%error, "cannot make the blob store private");
+            Err(BackupFailure::WriteFailed.into())
+        }
+    }
+}
+
 impl BlobStore {
     /// The store of `root`, for reading: nothing is created.
     pub(crate) fn of(root: &BackupsRoot) -> Self {
@@ -150,12 +177,14 @@ impl BlobStore {
 
     /// The store of `root`, ready for writing: creates the root (when missing, by its path) and
     /// opens it, then opens `blobs/` from its handle, never through a link, and creates it when
-    /// missing (mode `0700` on Unix). Blocking.
+    /// missing (mode `0700` on Unix, the private DACL on Windows). Then [`ensure_private`].
+    /// Blocking.
     ///
     /// # Errors
     ///
-    /// `backups.unsafe_path` when `blobs/` is a link or no folder; `backups.write_failed` when a
-    /// folder cannot be created or opened.
+    /// `backups.unsafe_path` when `blobs/` is a link or no folder, or another account owns it;
+    /// `backups.write_failed` when a folder cannot be created or opened, or its permissions
+    /// cannot be set.
     pub(crate) fn prepare(root: &BackupsRoot) -> CoreResult<Self> {
         let write_failed = |error: &dyn std::fmt::Display| {
             tracing::warn!(%error, "cannot create the blob store");
@@ -171,13 +200,14 @@ impl BlobStore {
             Err(OpenError::Io(error)) => return Err(write_failed(&error)),
         };
         let blobs = root_folder
-            .create_private_folder(OsStr::new(BLOBS_DIR))
+            .create_store_folder(OsStr::new(BLOBS_DIR))
             .map_err(|error| match error {
                 OpenError::Link | OpenError::WrongKind => {
                     CoreError::from(BackupFailure::UnsafePath)
                 }
                 OpenError::Io(error) => write_failed(&error),
             })?;
+        ensure_private(&blobs)?;
         Ok(Self {
             blobs: root.blobs(),
             open: Some(Arc::new(OpenStore {

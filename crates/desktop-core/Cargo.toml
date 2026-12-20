@@ -50,6 +50,10 @@ windows-sys = { workspace = true, features = [
   "Win32_System_WindowsProgramming",
   # Save restores: deleting a file through the handle that was checked (ADR 0028).
   "Win32_Storage_FileSystem",
+  # The private DACL of the blob store (ADR 0052): the token user's SID, the security descriptor
+  # in `CreateDirectoryW`, and `GetSecurityInfo` / `SetSecurityInfo` on a folder handle.
+  "Win32_Security",
+  "Win32_Security_Authorization",
   # The launcher: process creation flags, and opening a URI with ShellExecuteW.
   "Win32_Foundation",
   "Win32_System_Com",

@@ -94,6 +94,8 @@ const ROOT_REASONS: Record<string, string> = {
   system_folder: 'A system folder cannot hold the save backups.',
   blobs_not_empty:
     'This folder already has a blobs folder with files in it. Choose another folder.',
+  blobs_foreign_owner:
+    'Another user account owns the blobs folder in this folder. Delete it or choose another folder.',
   current_root:
     'This is the current backups folder, or a folder inside it or around it. Choose another folder.',
   gtt_data: "A folder inside GTT's data folder cannot hold the save backups.",

@@ -28,6 +28,7 @@ use std::sync::atomic::AtomicBool;
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
+use super::acl;
 use super::blobs::{self, BlobStore, CopyError, Written, is_sha256};
 use super::confirm::{BackupConfirmer, root_move_confirm_request};
 use super::folder::{Folder, OpenError};
@@ -59,6 +60,8 @@ pub enum RootRejectReason {
     SystemFolder,
     /// `<folder>/blobs` exists and is not an empty folder.
     BlobsNotEmpty,
+    /// `<folder>/blobs` is an empty folder that another account owns (Windows, ADR 0052).
+    BlobsForeignOwner,
     /// The current root, a folder inside it, or a folder that contains it.
     CurrentRoot,
     /// Inside GTT's data folder (only the default root itself is allowed there).
@@ -78,6 +81,7 @@ impl RootRejectReason {
             Self::Root => "root",
             Self::SystemFolder => "system_folder",
             Self::BlobsNotEmpty => "blobs_not_empty",
+            Self::BlobsForeignOwner => "blobs_foreign_owner",
             Self::CurrentRoot => "current_root",
             Self::GttData => "gtt_data",
             Self::SavePath => "save_path",
@@ -95,6 +99,10 @@ impl RootRejectReason {
             Self::SystemFolder => "A system folder cannot hold the save backups",
             Self::BlobsNotEmpty => {
                 "This folder already holds a blobs folder with files. Pick another folder"
+            }
+            Self::BlobsForeignOwner => {
+                "Another user account owns the blobs folder in this folder. Delete it or pick \
+                 another folder"
             }
             Self::CurrentRoot => {
                 "This is the current backups folder, or a folder inside or around it"
@@ -477,7 +485,10 @@ impl Backups {
 }
 
 /// The picked folder exists, is a folder and no link, and its `blobs/` is absent or an empty
-/// folder. Blocking.
+/// folder that the current user owns (the owner is checked on Windows only, [ADR 0052]; the
+/// move then sets the private DACL on it, [`BlobStore::prepare`]). Blocking.
+///
+/// [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
 fn check_folder(folder: &Path) -> CoreResult<()> {
     let metadata =
         std::fs::symlink_metadata(folder).map_err(|_| reject(RootRejectReason::NotFolder))?;
@@ -492,10 +503,18 @@ fn check_folder(folder: &Path) -> CoreResult<()> {
         Ok(metadata) if metadata.is_dir() && !crate::legacy::files::is_link(&metadata) => {
             let empty = std::fs::read_dir(folder.join(root::BLOBS_DIR))
                 .is_ok_and(|mut entries| entries.next().is_none());
-            if empty {
+            if !empty {
+                return Err(reject(RootRejectReason::BlobsNotEmpty));
+            }
+            // An owner can always change the DACL: another account's `blobs/` is refused. One
+            // that cannot be opened or read is refused too.
+            let mine = Folder::open_path(&folder.join(root::BLOBS_DIR))
+                .ok()
+                .is_some_and(|blobs| acl::owner_is_current_user(&blobs).unwrap_or(false));
+            if mine {
                 Ok(())
             } else {
-                Err(reject(RootRejectReason::BlobsNotEmpty))
+                Err(reject(RootRejectReason::BlobsForeignOwner))
             }
         }
         _ => Err(reject(RootRejectReason::BlobsNotEmpty)),

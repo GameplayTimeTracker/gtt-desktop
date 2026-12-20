@@ -137,6 +137,7 @@ describe('describeRootError', () => {
     ['root', 'drive or file-system root'],
     ['system_folder', 'system folder'],
     ['blobs_not_empty', 'blobs folder'],
+    ['blobs_foreign_owner', 'Another user account owns'],
     ['current_root', 'current backups folder'],
     ['gtt_data', "GTT's data folder"],
     ['save_path', 'save folder of a game'],

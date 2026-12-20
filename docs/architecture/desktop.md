@@ -1393,10 +1393,13 @@ does it write the new root, and it deletes the old blobs last. The copy, its und
 the old blobs all work through folder handles, as GC does: a `<aa>/` folder swapped for a link is never entered. A failure before that write deletes the copies and
 keeps the old root (`backups.move_failed`, with a reason such as `blob_corrupt` when a blob of the old store is
 damaged). A refused folder is `backups.root_rejected` with a reason: `invalid_path`, `not_folder`, `link`, `root`,
-`system_folder`, `blobs_not_empty`, `current_root`, `gtt_data` or `save_path`. The command returns `null` (cancelled),
-`{ outcome: "declined" }` or `{ outcome: "moved", root, left_behind }`; it sends `backup-progress` (operation `move`)
-and no other event. A chosen root that is missing (an unplugged drive) makes snapshots and
-restores fail with `backups.root_unavailable`; the core creates nothing in its place.
+`system_folder`, `blobs_not_empty`, `blobs_foreign_owner`, `current_root`, `gtt_data` or `save_path`. The command
+returns `null` (cancelled), `{ outcome: "declined" }` or `{ outcome: "moved", root, left_behind }`; it sends
+`backup-progress` (operation `move`) and no other event. A chosen root that is missing (an unplugged drive) makes
+snapshots and restores fail with `backups.root_unavailable`; the core creates nothing in its place. On Windows
+`blobs/` gets a private, protected DACL (the user, `SYSTEM` and `Administrators`) in its create call, set again when a
+write finds it changed, and an empty `blobs/` that another account owns is refused with `blobs_foreign_owner`
+([ADR 0052]); a volume without permissions (FAT32, exFAT) is skipped.
 
 ### Native dialogs
 

@@ -2,6 +2,7 @@
 //! on every platform), the picked save folder, the backups root, the root lock, the path rules,
 //! the blob store, snapshots and restores.
 
+mod acl;
 mod blobs;
 mod config;
 mod gc;

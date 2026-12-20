@@ -289,6 +289,7 @@ describe('a failure', () => {
     ['root', 'drive or file-system root'],
     ['system_folder', 'A system folder cannot hold'],
     ['blobs_not_empty', 'already has a blobs folder'],
+    ['blobs_foreign_owner', 'Another user account owns the blobs folder'],
     ['current_root', 'the current backups folder'],
     ['gtt_data', "inside GTT's data folder"],
     ['save_path', 'save folder of a game'],

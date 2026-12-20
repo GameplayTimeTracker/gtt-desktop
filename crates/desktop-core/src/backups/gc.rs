@@ -191,7 +191,9 @@ impl Backups {
     ///
     /// # Errors
     ///
-    /// `backups.root_unavailable` (nothing is deleted); `internal.database`.
+    /// `backups.root_unavailable` (nothing is deleted); `internal.database`; on Windows
+    /// `backups.unsafe_path` when another account owns `blobs/`, `backups.write_failed` when its
+    /// DACL cannot be set (the rows are deleted, the files stay for the full scan).
     pub(crate) async fn gc_db_locked(&self, _guard: &OperationGuard) -> CoreResult<u64> {
         let root = self.root().await?;
         self.gc_db_with(root).await
@@ -236,6 +238,11 @@ impl Backups {
                     None
                 }
             };
+            // Opened to write: another account's `blobs/` is refused, a changed DACL is set
+            // again (ADR 0052). The rows are gone; the full scan deletes the files later.
+            if let Some(store) = &store {
+                blobs::ensure_private(&store.blobs)?;
+            }
             let mut failed = 0_u64;
             let mut shard: Option<(String, Folder)> = None;
             for (sha256, size) in &unreferenced {
@@ -268,7 +275,8 @@ impl Backups {
     ///
     /// # Errors
     ///
-    /// `backups.root_unavailable`; `internal.database`.
+    /// `backups.root_unavailable`; `internal.database`; on Windows `backups.unsafe_path` or
+    /// `backups.write_failed` as in [`gc_db_locked`](Self::gc_db_locked).
     pub(crate) async fn gc_full_locked(&self, guard: &OperationGuard) -> CoreResult<()> {
         self.gc_db_locked(guard).await?;
         let root = self.root().await?;
@@ -283,7 +291,7 @@ impl Backups {
         let progress = Progress::new(self.events.clone(), None, BackupOperation::Gc);
         let scanned = {
             let progress = progress.clone();
-            blocking(move || Ok(scan_store(&root, &rows, &progress))).await
+            blocking(move || scan_store(&root, &rows, &progress)).await
         };
         progress.finish();
         let scan = scanned?;
@@ -354,21 +362,26 @@ fn delete_blob(
 /// Works through folder handles, so it never follows a link: `blobs/` from the root's handle,
 /// each `<aa>/` from the handle of `blobs/`, and each delete through its folder's handle.
 ///
+/// `blobs/` is opened to write: another account's is refused (`backups.unsafe_path`), and a
+/// changed DACL is set again ([ADR 0052]).
+///
 /// [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
-fn scan_store(root: &BackupsRoot, rows: &HashSet<String>, progress: &Progress) -> Scan {
+/// [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
+fn scan_store(root: &BackupsRoot, rows: &HashSet<String>, progress: &Progress) -> CoreResult<Scan> {
     let mut scan = Scan::default();
     let blobs = match blobs::open_existing(root) {
         Ok(Some(store)) => store.blobs,
         // No store yet: nothing to scan.
-        Ok(None) => return scan,
+        Ok(None) => return Ok(scan),
         // `blobs/` is a link or no folder: left alone.
         Err(_) => {
             scan.unknown += 1;
-            return scan;
+            return Ok(scan);
         }
     };
+    blobs::ensure_private(&blobs)?;
     let Ok(entries) = blobs.entries() else {
-        return scan;
+        return Ok(scan);
     };
     let mut shards = Vec::new();
     for entry in entries {
@@ -399,7 +412,7 @@ fn scan_store(root: &BackupsRoot, rows: &HashSet<String>, progress: &Progress) -
         progress.add(1, 0);
         progress.tick();
     }
-    scan
+    Ok(scan)
 }
 
 /// Scans one `<aa>/` folder; true when it is empty afterwards. `now` is in epoch milliseconds.

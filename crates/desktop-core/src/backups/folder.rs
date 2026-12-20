@@ -486,6 +486,12 @@ impl Folder {
         Ok(folder)
     }
 
+    /// [`create_private_folder`](Self::create_private_folder) for `blobs/` itself: on Unix the
+    /// same, mode `0700`.
+    pub(crate) fn create_store_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
+        self.create_private_folder(name)
+    }
+
     /// [`create_new_file`](Self::create_new_file) with mode `0600`, whatever the umask.
     pub(crate) fn create_new_private_file(&self, name: &OsStr) -> io::Result<File> {
         use std::os::fd::AsFd;
@@ -750,10 +756,38 @@ impl Folder {
         self.open_folder(name)
     }
 
-    /// [`create_folder`](Self::create_folder): on Windows the new folder inherits the
-    /// permissions of the store's folder.
+    /// [`create_folder`](Self::create_folder): on Windows the new folder inherits the private
+    /// DACL of `blobs/` ([`create_store_folder`](Self::create_store_folder)).
     pub(crate) fn create_private_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
         self.create_folder(name)
+    }
+
+    /// Opens `blobs/` (`name`) in this root, never through a link, and creates it first when it
+    /// is missing, with the private security descriptor in the `CreateDirectoryW` call itself
+    /// ([ADR 0052]): it is never open, not even for a moment. It is created under the root's
+    /// real path (`GetFinalPathNameByHandleW`, `\\?\` prefixed, so a long path works too), or
+    /// its open path when the OS gives none. On a volume without permissions it gets none.
+    ///
+    /// [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
+    pub(crate) fn create_store_folder(&self, name: &OsStr) -> Result<Self, OpenError> {
+        let parent = win::final_path(&self.handle).unwrap_or_else(|_| self.path.clone());
+        match super::acl::create_private_dir(&self.handle, &parent, name) {
+            Ok(()) => {}
+            // A folder, a file or a link: `open_folder` tells them apart.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(OpenError::Io(error)),
+        }
+        self.open_folder(name)
+    }
+
+    /// The handle of the open folder: for reading and setting its security ([`super::acl`]).
+    pub(crate) const fn handle(&self) -> &File {
+        &self.handle
+    }
+
+    /// The path that the folder's children are opened from.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Creates the new regular file `name` for writing: never an existing name (`CREATE_NEW`,

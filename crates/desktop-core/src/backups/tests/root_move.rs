@@ -226,6 +226,26 @@ async fn a_target_with_a_blob_store_is_refused() {
     change(&core, target.path()).await.expect("move");
 }
 
+/// On Windows a move into an empty `blobs/` that the user owns sets its private DACL (ADR 0052).
+#[cfg(windows)]
+#[tokio::test]
+async fn a_move_into_an_empty_blobs_folder_makes_it_private() {
+    use crate::backups::acl::dacl_is_private;
+    use crate::backups::acl::test_support::{current_user_sid, read_security};
+    use crate::backups::folder::Folder;
+
+    let core = core().await;
+    game_with_snapshot(&core).await;
+    let target = super::tempdir().expect("tempdir");
+    // Made by the user, so it inherits the permissions of the temporary folder.
+    std::fs::create_dir(target.path().join("blobs")).expect("mkdir");
+    change(&core, target.path()).await.expect("move");
+    let me = current_user_sid().expect("sid");
+    let blobs = Folder::open_path(&target.path().join("blobs")).expect("blobs");
+    let security = read_security(blobs.handle()).expect("security");
+    assert!(dacl_is_private(&security, &me), "{security:?}");
+}
+
 #[tokio::test]
 async fn a_target_inside_or_around_the_current_root_is_refused() {
     let core = core().await;
