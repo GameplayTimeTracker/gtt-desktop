@@ -187,7 +187,8 @@ this section. It reads `cloud_status` and updates on `cloud-sync-changed`.
 ([ADR 0045]). Before any pick it says plainly that a wrong or missing identification attaches the game to the wrong
 shared stats and save history. It shows the server's candidates (`cloud_game_candidates`), a filter over all the
 user's user games (`cloud_user_games`), SGDB results (`assets_sgdb_search`; a note says when search is off), and
-**Keep as unidentified**. The pick goes to `cloud_game_map`. `game.conflict` names the other game that has the
+**Keep as unidentified**. The pick goes to `cloud_game_map`. A pick that replaces the game's mapping asks in a native dialog from Rust; on
+`declined` nothing changed ([ADR 0069]). `game.conflict` names the other game that has the
 `sgdb_id`. The dialog never opens on its own.
 
 ### Deleted games (desktop)
@@ -620,3 +621,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
 [ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
+[ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md

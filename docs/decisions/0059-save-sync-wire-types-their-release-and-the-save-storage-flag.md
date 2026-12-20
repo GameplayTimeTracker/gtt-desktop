@@ -76,8 +76,8 @@ quota), so a `number` holds it exactly. Reason: a blob can be larger than 4 GiB,
   keep working against an S1 server.
 - Clients that deny unknown fields on answers would break on the new fields. None does: only request types deny
   unknown fields ([`protocol` crate docs]).
-- D1 has the path rules and the retention decision ready in `protocol`. Until it uses them, the desktop keeps its own
-  copies, and the tests in `protocol` are the reference.
+- D1 uses the path rules and the retention decision of `protocol` and has no copies of its own ([ADR 0067]). The tests
+  in `protocol` are the reference.
 
 [ADR 0044]: 0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 [ADR 0054]: 0054-three-repositories-and-a-published-server-image.md
@@ -87,3 +87,4 @@ quota), so a `number` holds it exactly. Reason: a blob can be larger than 4 GiB,
 [cloud.md § Snapshots]: ../architecture/cloud.md#snapshots
 [desktop.md § Retention]: ../architecture/desktop.md#retention
 [`protocol` crate docs]: https://github.com/GameplayTimeTracker/gtt-common/blob/main/crates/protocol/src/lib.rs
+[ADR 0067]: 0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md

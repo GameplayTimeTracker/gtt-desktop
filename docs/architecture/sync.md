@@ -127,10 +127,16 @@ shared stats or save history. Users can re-identify a game later from either sid
 - **Soft-deleted games** are not resolved. Their sessions wait in the outbox until the game is restored, or go with a
   purge ([desktop.md § Deleted games](desktop.md#deleted-games)).
 
-**Adding a game while connected.** If the user has `user_games` with snapshots on the server, the add-game flow asks:
-"Restore saves from an existing game?" The list shows the user's existing `user_games`, identified or not, with their
-latest snapshot dates. Picking one maps the new local game to it (copying its `sgdb_id` if it has one) and offers to
-restore the latest snapshot into the save path once the user sets one.
+**Adding a game while connected.** The add-game flow asks "Restore saves from an existing game?" while the account is
+`active`, the server has save storage, cloud backups are on, and at least one of the user's `user_games` has
+snapshots on the server. The list shows those `user_games`, identified or not, with the date of their latest snapshot.
+Picking one maps the new local game to it (`:map` with `user_game_id`, copying its `sgdb_id` if it has one). The game
+page then offers the newest snapshot in its Cloud section once the game has a save path ([ADR 0067]).
+
+**Replacing a mapping asks first.** `cloud_game_map` shows a native dialog before it replaces the mapping of a game
+with another `user_game`. The dialog names the local game and the old and the new server game. A first mapping needs
+none. A mapping decides which saves a cloud restore writes into the game's folder, so a script in the page must not
+change it silently ([ADR 0069]).
 
 ## Sessions
 
@@ -240,10 +246,11 @@ flowchart TD
 
 ## Snapshots
 
-The server side of this section is built (S1, [ADR 0059] to [ADR 0066]; routes in
-[cloud.md § API routes (M7)](cloud.md#api-routes-m7)). On the desktop side (D1), the upload (steps 1 to 5) and
-**Restore from cloud** below are built in the core, as [ADR 0068] describes them; the game page's Cloud section is not
-built yet.
+The server side of this section is S1 ([ADR 0059] to [ADR 0066]; routes in
+[cloud.md § API routes (M7)](cloud.md#api-routes-m7)). The desktop side is D1: [ADR 0067] (the switches and the shared
+rules), [ADR 0068] (the upload worker and cloud restore) and [ADR 0069] (the security review). The upload step runs
+after the session steps, oldest snapshot first, one blob at a time, with the upload state in the outbox row. A run
+starts no new blob after 10 minutes, and the worker reads the switches again before each row and each blob.
 
 1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the account's global
    **Cloud backups** switch (`cloud_backups`) and the game's toggle (`game_backup_config.cloud_sync`) are both on, the
@@ -289,7 +296,10 @@ single `Range` to resume a dropped connection, up to 3 times; `416` starts the b
 creates a local `cloud_restore` snapshot from the server manifest, and then runs the normal local restore. These
 routes need `can_download` ([cloud.md § Per-device permissions](cloud.md#per-device-permissions)); without it the
 desktop answers `cloud.download_not_allowed`. A cloud restore is therefore also a local snapshot, and gets the same
-safety checks and `pre_restore` backup. A restore that fails stores nothing.
+safety checks and `pre_restore` backup. A restore that fails stores nothing. The native dialog names the server
+snapshot's time, its device and the game's name on the server ([ADR 0069]). The `cloud_restore` snapshot never
+uploads, and runs no retention until the restore ends. Each blob has a deadline of 60 s plus its size at 64 KiB/s;
+one restore waits at most 3 minutes in total for `429` answers.
 
 The desktop does not trust the server more than a local file:
 
@@ -315,8 +325,8 @@ the other.
 
 ## Failure matrix
 
-The server side of every row below is built (S1). On the desktop (D1), the upload rows are built as the table of
-[ADR 0068] § The failure matrix, as built, says, which is more exact than this one; the download rows are its design.
+The server side of every row below is built (S1). The desktop (D1) behaves as the rows say; [ADR 0068] § The failure
+matrix, as built, and [ADR 0069] give the details.
 
 | Situation                                 | Behavior                                                                      |
 |-------------------------------------------|-------------------------------------------------------------------------------|
@@ -325,22 +335,24 @@ The server side of every row below is built (S1). On the desktop (D1), the uploa
 | Refresh response lost                     | Retry with the same refresh token within 2 minutes. The server returns the same new pair. The new refresh token is stored before the new access token is used. |
 | Refresh token rejected (revoked, or replayed after the grace window) | Mark the account `needs_reauth`, delete the stored token, stop the worker, and show a banner with **Re-pair**. |
 | Any other `401 auth.unauthenticated`      | Refresh once. A revoked device's refresh gets `401`, so the account goes to `needs_reauth` as above. |
-| `429` or `503`                            | Wait at least as long as `Retry-After` says (at most 1 hour), then go on with the usual backoff. This covers `snapshots.busy` and `uploads.busy` (`Retry-After: 1`: the server holds too many manifests or chunks at once) and `429 rate_limited` on downloads (a user's third archive or ninth blob download at once). |
+| `429` or `503` on an upload or a commit, also `uploads.busy`, `snapshots.busy` and `503 storage.disk_full` | Stop the run. Wait at least as long as `Retry-After` says (at most 1 hour; disk full: 10 minutes), then the next run resumes from the saved offset. |
+| `429` on a blob download                  | Wait `Retry-After` (5 s without one, at most 60 s) and try again, up to 3 times and 3 minutes in total for one restore. A `503` fails the restore at once. |
 | A row rejected by the server checks       | Drop it from the outbox, log it, and record it in `sync_rejection` (the newest 200 per account), which the sync details show. Never retry it. |
 | Server too old or too new (`api_version`), or desktop too old | Pause the worker and show a version message. No data is touched. Checked again on **Sync now** and at the next start. |
-| `422` missing blobs on commit (`snapshots.missing_blobs`) | Upload the missing blobs, then retry the commit.                |
-| `403 devices.upload_not_allowed` (the device lost `can_upload`) | Pause snapshot uploads, keep the outbox entries, and show a notice. |
-| `403 devices.download_not_allowed` (the device lost `can_download`) | Pause cloud restore, and show a notice.                 |
-| `403 storage.quota_exceeded`              | Pause snapshot uploads, keep the outbox entries, and show a notice. The notice says that the quota is used up (blobs, uploads in progress and snapshot entries); the user frees space in the web UI or asks an admin. |
-| `503 storage.disk_full`, `503 uploads.busy` or `503 snapshots.busy` | Wait at least as long as `Retry-After` says (disk full: 10 minutes), then retry the same request. |
-| `409 uploads.offset_mismatch`             | Resume from the offset in `details` and the `Upload-Offset` header.           |
-| `409 uploads.not_open` (the upload `expired` or `failed`) | Start a new upload for the blob. `details.status` says which.       |
-| `409 uploads.too_many_open`               | Wait for an open upload to finish, then retry. The worker keeps fewer than 8 uploads running. |
-| `422 uploads.hash_mismatch`               | Start a new upload. The local blob may be damaged, so hash it again first. The server also sends this when the temp file of a finished upload had the wrong length. |
-| `422 uploads.blob_too_large`              | The file is over `GTT_MAX_BLOB_BYTES`. Drop the snapshot from the outbox, record it in `sync_rejection` and show a notice. |
-| `422 snapshots.invalid_manifest`          | Drop it from the outbox and record it in `sync_rejection`, as for any row that the server refuses. Never retry it. `details.reason` and `index` say why. |
-| `416 request.range_not_satisfiable` on a blob download | The partial local file does not fit the blob: start the download again without `Range`. |
-| Mapping deleted on the server (`not_mapped`, `games.not_mapped`) | Clear the local mapping and run game mapping again. The sessions wait in the outbox. |
+| `403 devices.upload_not_allowed` (the device lost `can_upload`) | Set `uploads_paused`, keep the outbox rows, show a notice. The other steps go on. The worker tries one snapshot again after an hour, at **Sync now** and at the first run after a start. An upload that succeeds ends the pause. |
+| `403 storage.quota_exceeded`              | The same pause. The notice says that the quota is used up (blobs, uploads in progress and snapshot entries); the user frees space in the web UI or asks an admin. |
+| `403 devices.download_not_allowed` (the device lost `can_download`) | `cloud.download_not_allowed`. The Cloud section shows a notice and hides **Restore**. |
+| `409 uploads.offset_mismatch`             | Resume from the offset in `details` or `Upload-Offset`. A blob that keeps getting mismatches fails the row (a bound per blob and run, [ADR 0069]). |
+| `409 uploads.not_open` (the upload `expired` or `failed`) | Forget the upload and create a new one for the blob.                |
+| `409 uploads.too_many_open`               | Fail the row with the usual backoff. This desktop keeps one open upload at most, so the others are old or from another device, and they expire within 24 hours. |
+| `422 uploads.hash_mismatch`               | Hash the local blob again. A damaged blob rejects the row. An intact one gets one new upload in this run, then the usual backoff. |
+| `422 uploads.blob_too_large`              | Reject the row (`sync_rejection`) and show it in the sync details. Never retried. |
+| `422 snapshots.invalid_manifest`          | Reject the row, with `details.reason` in the message. Never retried. The one exception is `created_at_in_future` (a clock that runs fast): that is a row failure with backoff, and the upload's local check uses the later of the local clock and the snapshot's time ([ADR 0069]). |
+| `422 snapshots.missing_blobs`             | Upload the missing hashes and commit again, once per run. Then the usual backoff. |
+| `416 request.range_not_satisfiable` on a blob download | Start that blob again without `Range`.                           |
+| A download that drops                     | Resume with one `Range` request, up to 3 times. A blob must arrive within 60 s plus its size at 64 KiB/s, else the restore fails with `cloud.unreachable` and stores nothing. |
+| A blob or manifest that fails a check     | `cloud.bad_response`. The restore stores nothing and deletes its temporary files. |
+| Mapping deleted on the server (`not_mapped`, `games.not_mapped`, or `404` on the commit) | Clear the local mapping and run game mapping again. The rows wait in the outbox. |
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
@@ -353,3 +365,4 @@ The server side of every row below is built (S1). On the desktop (D1), the uploa
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
+[ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md

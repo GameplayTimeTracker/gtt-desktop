@@ -21,8 +21,8 @@ with idempotent commits, retention, the trash, blob GC and the background jobs, 
 blobs with `Range`), per-user quotas that count the snapshot entries too, the admin storage overview and quotas, admin
 access to saves behind a confirmation string, the enforcement of `can_upload` and `can_download`, `save_storage` in
 `server-info`, the migration `0003`, and the saves, trash and admin storage pages of the web UI. The server side is
-complete. The desktop side (D1) is not built: no desktop uploads a snapshot yet, so no real saves are stored, and the saves
-pages of the web UI show empty lists until D1 ships.
+complete. The desktop side (D1) is built too: the desktop uploads snapshots and restores them from the cloud
+([ADR 0067] to [ADR 0069], [sync.md § Snapshots](sync.md#snapshots)).
 
 The other sections describe M8. They are design only, and no code reads them yet. The server's `ROADMAP.md` plans
 them; this document still names the milestones M7 and M8, the names from before the split ([ADR 0058]):
@@ -772,12 +772,12 @@ that other devices stored. The user game list, `me/storage` and `devices/me` wor
 
 Save backups are content-addressed snapshots, matching the desktop ([ADR 0006]). Schema:
 [cloud-schema.md](../data/cloud-schema.md). The server side is built (M7, S1): [ADR 0059] to [ADR 0066] decide it, and
-the routes are in [§ API routes (M7)](#api-routes-m7). The desktop side (D1) is not built: the sections below say what
-a desktop will call. The web UI reads, deletes and downloads snapshots, but uploads nothing.
+the routes are in [§ API routes (M7)](#api-routes-m7). The desktop side (D1) is built ([ADR 0067] to [ADR 0069]): the sections below
+are the calls that the desktop makes. The web UI reads, deletes and downloads snapshots, but uploads nothing.
 
 ```mermaid
 sequenceDiagram
-    participant D as Desktop (D1)
+    participant D as Desktop
     participant S as Server
     D->>S: POST /blobs:check { hashes }
     S-->>D: { missing }
@@ -1581,3 +1581,5 @@ volumes:
 [ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+[ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
+[ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md

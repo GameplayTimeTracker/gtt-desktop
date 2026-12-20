@@ -37,6 +37,35 @@ Left open from those milestones:
 - A private DACL on `blobs/` on Windows, with the owner check of a root move
   ([ADR 0052](docs/decisions/0052-a-private-blob-store-on-windows.md)). This item does not need S1.
 
+**Done.** The desktop pins `gtt-common` `v0.2.2` and uses only its rules: the path rules, the manifest check and the
+retention decision of `protocol::saves` replace the desktop's own copies, and the two rules that only the desktop had
+(`< > " | ? *`, `COM0` and `LPT0`) moved into `gtt-common`, so the server refuses them too
+([ADR 0067](docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md)).
+Migration 0010 with the cloud columns of the backup tables, the `cloud_restore` trigger and the state of the global
+**Cloud backups** switch on the account; the switch turns on when the desktop first sees a server with save storage, a
+modal says so after the backfill question and asks once to upload the newest existing snapshot of each game, and each
+game has its own toggle. `games:resolve` and `:map` send the game's retention, and a server without save storage keeps
+session sync and hides cloud backups. The `snapshot.upload` step of the sync worker: `blobs:check`, resumable uploads
+one blob at a time with the offset in the outbox row, an idempotent commit, `cloud_synced_at`, pauses on the account
+for a lost permission or a full quota, and every save row of the failure matrix. Cloud restore from the game page's
+Cloud section: the manifest is checked with the local rules, each blob is hashed before it is stored, under the root
+lock, into a local `cloud_restore` snapshot, and then the normal restore runs
+([ADR 0068](docs/decisions/0068-the-upload-worker-and-cloud-restore.md)). The add-game step "Restore saves from an
+existing game?". The private DACL on `blobs/` on Windows, with the owner check of a root move; on the Windows CI runner
+it showed that an elevated process owns new folders through the Administrators group, which the owner check now
+accepts ([ADR 0052](docs/decisions/0052-a-private-blob-store-on-windows.md)). A local end-to-end test starts the real
+server with docker compose and pairs, uploads two snapshots, lists them and restores one byte for byte; it ran and
+passed ([guide](docs/guides/e2e-save-sync.md)). A security review of the whole milestone closed its gaps: the cloud
+restore dialog names the server snapshot, its device and its game, replacing a game's mapping asks in a native dialog,
+uploads and downloads are bounded against a hostile server, a switch turned off stops the next blob, a wrong local
+clock never rejects a snapshot, and exact deletes compare names as NTFS does
+([ADR 0069](docs/decisions/0069-d1-security-review-and-implementation-details.md)). Not tested: the Windows code paths
+beyond the CI runner (the DACL on real NTFS volumes with other user accounts, an owner that is another account, FAT32
+and exFAT volumes, exact deletes with NTFS case rules), the native dialogs and the UI against a real server, a real
+server over a real network or through a reverse proxy with TLS, plain HTTP through a real man in the middle, very large
+saves (blobs of several GiB, 100 000 files) and slow lines, token refresh during a long upload, and the stall timeout
+of a download, which the fake server cannot produce.
+
 ## D2: Social on the desktop
 
 **Needs:** C2 (the wire types of presence, profiles and privacy) and S2 (the server's social features).

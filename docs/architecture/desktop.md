@@ -25,7 +25,7 @@ stops tracking. `tauri-plugin-single-instance` is required: two instances would 
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
 | `backups`   | Save snapshots, restore, retention, blob garbage collection and the backups root ([ADR 0028], [ADR 0029], [ADR 0030]) |
-| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker ([sync.md](sync.md)) |
+| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker, the snapshot upload and the cloud restore ([sync.md](sync.md), [ADR 0068]) |
 | `events`    | The internal broadcast bus; the shell forwards it to the webview              |
 
 The shell, not the core, opens external links ([ADR 0033]), the cloud's authorize page ([ADR 0044]) and drives the
@@ -255,7 +255,9 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     after the exchange succeeds. It returns the outcomes of `cloud_connect_begin`.
   - `cloud_games_unidentified()` lists the games that need identifying. `cloud_game_candidates(game_id)` asks the
     server for one game's candidates, and `cloud_user_games()` for all the user's user games.
-    `cloud_game_map(game_id, choice)` sends the decision and returns the user game. `choice` is
+    `cloud_game_map(game_id, choice)` sends the decision and returns a `MapOutcome`: `{ outcome: "mapped", user_game }`, or
+    `{ outcome: "declined" }` when the user does not confirm the dialog that a replaced mapping asks, or another native
+    dialog is open, and nothing changed ([ADR 0069]). `choice` is
     `{ kind: "user_game", user_game_id }`, `{ kind: "sgdb", sgdb_id }` or `{ kind: "unidentified" }`.
     `cloud_games_unidentified()` returns `[{ game_id, name }]`, and `cloud_game_candidates` returns
     `{ outcome: "mapped", user_game }`, `{ outcome: "needs_decision", candidates }` or `{ outcome: "rejected", code }`.
@@ -274,8 +276,8 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     the operation `cloud_download`. `cloud_restorable_user_games()` lists the user's games that have server snapshots
     (empty unless the account is `active`, the server has save storage and cloud backups are on), for the add-game step.
   - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,
-    `cloud_account_change_url`, `cloud_connect_replace` and `cloud_forget` open native dialogs in the shared slot, and
-    a busy slot gives `declined`.
+    `cloud_account_change_url`, `cloud_connect_replace`, `cloud_forget`, `cloud_restore` and `cloud_game_map` (when it
+    replaces a mapping) open native dialogs in the shared slot, and a busy slot gives `declined`.
 
 Events. The core's bus carries each one except `core-resync` and `update-status`, which the shell makes. The webview
 may listen to them and may not emit any.
@@ -355,6 +357,7 @@ cloud data (user game names, device and display names).
   - the import reviews of the JSON import and of the v2 import, and the v2 import's Startup shortcut dialog
   - the confirmations of a restore, of a snapshot delete and of a stricter retention
   - the confirmation of a backups root move
+  - the confirmation of a replaced game mapping ([ADR 0069])
   - the update question
   - the cloud connect confirmation, which names the server's origin, and the Change address confirmation, which
     names the old and the new origin ([ADR 0044])
@@ -1416,7 +1419,7 @@ write finds it changed, and an empty `blobs/` that another account owns is refus
 
 ### Native dialogs
 
-Four operations ask in a native dialog from Rust. The core writes the text, with every path escaped and, when the
+Five operations ask in a native dialog from Rust. The core writes the text, with every path escaped and, when the
 dialog names a game, the game's name on the last line. Only the approve button approves. **Cancel**, closing the
 dialog and a busy dialog slot all decline.
 
@@ -1426,10 +1429,14 @@ dialog and a busy dialog slot all decline.
 | `backups_snapshot_delete`        | Delete this snapshot?  | **Delete**                                     |
 | `backups_config_update`          | Keep fewer snapshots?  | **Change**                                     |
 | `backups_root_change_via_picker` | Move the save backups? | **Move**                                       |
+| `cloud_game_map` (only when it replaces a mapping) | Link this game to another server game? | **Change**        |
 
 The restore dialog shows the time and trigger of the snapshot, the save folder (and its resolved form, when it
 differs), the number and size of the files to write, and for an exact restore the files to delete (at most 15 named,
-then "and N more"). The root move dialog shows the number and size of the blobs, and the old and the new folder.
+then "and N more"). A cloud restore uses the same dialog (`cloud_restore` runs the local restore): it shows the server
+snapshot's time as "Taken", and names the device that made it and the game's name on the server, each cleaned and on its
+own line ([ADR 0069]). The root move dialog shows the number and size of the blobs, and the old and the new folder. The
+remap dialog names the local game and the old and the new server game; a first mapping needs none.
 
 ### Errors
 
@@ -1697,3 +1704,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0052]: ../decisions/0052-a-private-blob-store-on-windows.md
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
+[ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
