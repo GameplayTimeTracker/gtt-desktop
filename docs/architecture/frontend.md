@@ -558,7 +558,10 @@ shows "Cannot reach the server" with a **Try again** button.
   ([desktop.md § Themes](desktop.md#themes)). The engine still writes only known token names, and never builds CSS
   text from strings.
 - **One SSE stream per browser.** The cloud web UI opens one presence stream per browser, not per tab
-  ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
+  ([cloud.md § Presence](cloud.md#presence-and-public-stats)). The leader tab holds the Web Lock `gtt-presence-stream`.
+  Web Locks exist only in a secure context, so over plain HTTP the leader holds a lease in `localStorage` instead: it
+  writes its tab ID and the time every 5 s, and another tab takes over when the lease is older than 15 s. The leader
+  passes events to the other tabs through `BroadcastChannel` ([ADR 0078]). The election is a module of its own.
 
 ## Accessibility baseline
 
@@ -622,3 +625,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
+[ADR 0078]: ../decisions/0078-the-s2-web-ui.md

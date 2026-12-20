@@ -18,7 +18,7 @@ Table users {
   display_name varchar
   profile_picture_blob_id uuid [null, note: 'created in M5 without its foreign key; the M7 migration (0003) adds it, NO ACTION, with a partial index. S1 writes nothing to it']
   profile_picture_updated_at timestamptz [null]
-  default_visibility varchar [not null, default: 'public', note: 'public | private']
+  default_visibility varchar [not null, default: 'public', note: 'public | private (CHECK from M8)']
   private_mode_until timestamptz [null, note: 'private session; NULL = off, infinity = until turned off']
   storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0. The M7 migration sets every NULL to 10 GiB; from M7 only an admin sets NULL. 0 to 2^53 - 1 through the API']
   must_change_password boolean [not null, default: false, note: 'set when an admin resets the password']
@@ -36,7 +36,7 @@ Table users {
 Table private_mode_periods {
   user_id uuid [not null]
   started_at timestamptz [not null]
-  ended_at timestamptz [null, note: 'NULL while private mode is on']
+  ended_at timestamptz [null, note: 'NULL while the end is not known (a private default, or a private session until turned off); else the end, which may be in the future. CHECK: ended_at > started_at. One row per span in which the user is private, whatever the reason (ADR 0073)']
 
   indexes {
     (user_id, started_at) [pk]
@@ -321,12 +321,13 @@ Table game_sessions {
 }
 
 Table live_sessions {
+  id uuid [unique, not null, note: 'made when the row is inserted, kept by every heartbeat; the key of a feed entry (ADR 0075)']
   device_id uuid [not null]
   user_game_id uuid [not null]
   user_id uuid [not null]
   started_at timestamptz [not null]
   last_heartbeat_at timestamptz [not null]
-  visibility varchar [not null, note: 'the more restrictive of the client value and the server setting']
+  visibility varchar [not null, note: 'public | private (CHECK). Once private, it stays private (ADR 0073)']
 
   indexes {
     (device_id, user_game_id) [pk]
@@ -359,12 +360,15 @@ Table user_game_daily_totals {
   public_imported_seconds bigint [not null, default: 0, note: 'the dated v2 last session; offsets are in imported_offsets']
   all_tracked_seconds bigint [not null, default: 0, note: 'every visibility, merged the same way; only the user\'s own totals read all_* (ADR 0055)']
   all_manual_seconds bigint [not null, default: 0]
-  all_imported_seconds bigint [not null, default: 0]
+  all_imported_seconds bigint [not null, default: 0, note: 'CHECK: every seconds column is 0 to 86 400, and each set (public_*, all_*) sums to at most 86 400 (ADR 0074)']
+  all_session_count int [not null, default: 0, note: 'the sessions that start on this day, every visibility; the user\'s own totals only (ADR 0074)']
+  all_last_ended_at timestamptz [null, note: 'the latest ended_at of those sessions']
 
   indexes {
     (user_game_id, day) [pk]
     (game_id, day)
     (user_id, day)
+    (day) [note: 'the weekly overall ranking']
   }
 }
 
@@ -511,11 +515,15 @@ It adds one foreign key to a table that already exists, `users.profile_picture_b
 | M5 (`0001`)  | `users`, `roles`, `permissions`, `user_roles`, `role_permissions`, `invites`, `auth_sessions`, `server_settings`, `audit_log` |
 | M6 (`0002`)  | `devices`, `oauth_authorization_codes`, `oauth_refresh_grace`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`, `sgdb_cache` (moved from M8, [ADR 0046]); the foreign key `auth_sessions.device_id` (`NO ACTION`) and a `CHECK` that a `device` session has a `device_id` ([ADR 0043]) |
 | M7 (`0003`, built in S1) | `blobs`, `save_snapshots` (with `kept`), `save_snapshot_entries`, `upload_sessions` (with `hash_state`), `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id`; the `CHECK` constraints and indexes of [ADR 0061] and [ADR 0062]; and an `UPDATE` that sets every `users.storage_quota_bytes` that is `NULL` to 10 GiB ([ADR 0061]) |
-| M8 (planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) |
+| M8 (S2, `0004_social.sql`, planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]); a `CHECK` on `users.default_visibility`; the `CHECK`s and indexes of [ADR 0074] |
 
-The tables of M7 are built (S1). The tables of M8 follow the plan of S2 and S3 in the server's `ROADMAP.md`
+The tables of M7 are built (S1). All M8 tables and the deletion columns of `users` come in one migration, S2's
+`0004_social.sql` (planned, [ADR 0074]). The plan of S2 and S3 is in the server's `ROADMAP.md`
 ([where the unfinished milestones went](../roadmap.md#where-the-unfinished-milestones-went)); a milestone may move one
 when it is built.
+
+The migration `0004` leaves `user_game_daily_totals` empty. A server that already holds sessions from M6 or S1 runs
+`cloud-server rebuild-totals` once after the upgrade, and that fills it ([ADR 0074]).
 
 - **Seed data.** The M5 migration seeds the roles `admin` and `user` and the permissions `users.manage`,
   `server.settings`, `audit.read`, `catalog.merge`, `stats.view_public`, `files.read_any` and `storage.view`.
@@ -641,3 +649,4 @@ a session ID could log its user out.
 [ADR 0061]: ../decisions/0061-uploads-the-blob-store-and-quotas.md
 [ADR 0062]: ../decisions/0062-snapshots-retention-trash-and-blob-gc.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
+[ADR 0074]: ../decisions/0074-migration-0004-and-the-rollup.md

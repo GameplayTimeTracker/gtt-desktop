@@ -24,13 +24,14 @@ access to saves behind a confirmation string, the enforcement of `can_upload` an
 complete. The desktop side (D1) is built too: the desktop uploads snapshots and restores them from the cloud
 ([ADR 0067] to [ADR 0069], [sync.md § Snapshots](sync.md#snapshots)).
 
-The other sections describe M8. They are design only, and no code reads them yet. The server's `ROADMAP.md` plans
+The other sections describe M8. They are design only, and no code reads them yet. S2 is planned in [ADR 0071] to
+[ADR 0078], which these sections follow. The server's `ROADMAP.md` plans
 them; this document still names the milestones M7 and M8, the names from before the split ([ADR 0058]):
 
 | Milestone | Server roadmap | Status | Sections                                                                        |
 |-----------|----------------|--------|---------------------------------------------------------------------------------|
 | M7        | S1             | Built  | Save storage: uploads, snapshots, versioning, the trash, retention, downloads, quotas, admin access to saves; enforcing the per-device permissions; the saves pages and the admin storage pages of the web UI |
-| M8        | S2             | Design only | Presence and public stats, privacy and the private session, rankings, the rollup, disabled and deleted users |
+| M8        | S2             | Planned ([ADR 0071] to [ADR 0078]) | Presence and public stats, privacy and the private session, rankings, the rollup, disabled and deleted users |
 | M8        | S3             | Design only | Profile pictures, the asset and image routes of the SGDB proxy, the catalog merge, the audit log view ([ADR 0070]) |
 
 ## HTTP surface
@@ -61,9 +62,11 @@ year (`immutable`); the other files of the web UI are sent with `Cache-Control: 
 | `setup_required`      | `true` while no user exists, so the web UI can send a visitor to the setup page        |
 | `api_version`         | the version of the sync API: `1` from M6. A client reads a missing field as `0` (an M5 server) |
 | `save_storage`        | `true` on a server with save storage (always, from M7). A client reads a missing field as `false` (an M5 or M6 server), keeps session sync and hides cloud backups ([ADR 0059]) |
+| `social`              | `true` on a server with presence and the privacy routes (from S2, planned). A client reads a missing field as `false`, hides the tray's private session and sends no presence ([ADR 0072]) |
 
 The desktop calls it first, before it pairs. It supports exactly `api_version == 1` ([ADR 0044]). `api_version` stays
-`1`: the save routes are an addition, and `save_storage` is how a desktop learns that they exist.
+`1`: the save routes are an addition, and `save_storage` is how a desktop learns that they exist. `social` does the
+same for presence and privacy.
 
 ### API routes (M5)
 
@@ -202,6 +205,38 @@ every route ([§ Security headers and request limits](#security-headers-and-requ
 
 Body limits are in [§ Security headers and request limits](#security-headers-and-request-limits).
 
+### API routes (M8, S2)
+
+Planned, not built ([ADR 0072]). The terms are those of [API routes (M6)](#api-routes-m6). "Public" means the
+permission `stats.view_public`, which the `user` and `admin` roles hold. Every body is up to 64 KiB.
+
+| Route                                           | Needs                | Group   | Answer |
+|-------------------------------------------------|----------------------|---------|--------|
+| `GET /api/v1/me/privacy`                        | either               | bearer  | `PrivacySettings` |
+| `PATCH /api/v1/me/privacy`                      | either               | bearer  | Body `PrivacyUpdate { default_visibility?, private_session? }`; the `PrivacySettings` after the change |
+| `PUT /api/v1/presence/{local_game_id}`          | a device             | bearer  | Body `{ started_at, visibility }`. The start and every heartbeat. `200 PresenceAck { visibility }`, the stored, effective value |
+| `DELETE /api/v1/presence/{local_game_id}`       | a device             | bearer  | `204`, also when nothing is live |
+| `GET /api/v1/presence`                          | a session, public    | session | `PresenceFeed { entries }`: the public live sessions, newest start first |
+| `GET /api/v1/presence/stream`                   | a session, public    | session | `text/event-stream` ([§ Presence and public stats](#presence-and-public-stats)) |
+| `GET /api/v1/users/{id}`                        | a session, public    | session | `PublicProfile` |
+| `GET /api/v1/games/{game_id}/stats`             | a session, public    | session | `GameStats`: anonymous totals of a verified catalog game |
+| `GET /api/v1/rankings?window=&game_id=&by=`     | a session, public    | session | `Ranking` |
+| `POST /api/v1/me/delete`                        | a session            | session | Body `{ current_password }`. `204`, and the cookie is cleared |
+| `DELETE /api/v1/admin/users/{id}`               | `users.manage`       | session | The `AdminUser`, with `deletion_requested_at` and `purge_after` |
+| `POST /api/v1/admin/users/{id}/cancel-deletion` | `users.manage`       | session | The `AdminUser`, enabled again |
+
+- The privacy routes are in the bearer group, because the desktop reads the settings on every sync and writes the
+  private session from the tray. A stolen device token can make the user more or less private. It can already send
+  sessions and presence, and it cannot read anything that the user hides.
+- The feed, the stream, profiles, shared stats and rankings take only the cookie. The desktop has no social view in D2,
+  and a stolen device token should not read other users' data.
+- The presence `PUT` resolves `local_game_id` through `device_game_mappings`, like `:map`. A `DELETE` needs no body.
+- `PrivateSession` in an answer is `{ "mode": "off" }`, `{ "mode": "on" }` or `{ "mode": "until", "until": t }`. A
+  request sets `{ "mode": "off" }`, `{ "mode": "on" }` or `{ "mode": "for", "hours": n }`, with `n` from 1 to 168.
+- The wire types are in `protocol` (`privacy`, `presence` and `public`), released as `gtt-common` `v0.3.0`. The account
+  deletion types are local to the server.
+- Limits and error codes are in [§ Presence and public stats](#presence-and-public-stats) and [§ Errors](#errors).
+
 ### Errors
 
 An error has the shape `{ code, message, details? }`. The UI branches on `code` and never on `message`. A cause that is
@@ -217,7 +252,7 @@ error".
 | `auth.password_change_required` | 403    | The user must change the password first                                       |
 | `auth.forbidden`                | 403    | Logged in, but without the permission                                         |
 | `auth.busy`                     | 429    | Every password hashing slot is in use; `Retry-After: 1`                       |
-| `rate_limited`                  | 429    | A rate limit, a user's third archive download or ninth blob download, or an admin's unlock attempts over 10 a minute; `Retry-After` in seconds |
+| `rate_limited`                  | 429    | A rate limit, a user's third archive download or ninth blob download, a user's fifth SSE stream on a replica (S2), or an admin's unlock attempts over 10 a minute; `Retry-After` in seconds |
 | `csrf.rejected`                 | 403    | The CSRF check failed                                                         |
 | `request.too_large`             | 413    | The body is over the limit                                                    |
 | `request.timeout`               | 408    | The body stalled for 10 s, or the request took over 30 s                      |
@@ -231,15 +266,18 @@ error".
 | `users.last_admin`              | 409    | The change would leave the server without an active admin                     |
 | `users.cannot_disable_self`     | 409    | An admin tried to disable, or delete from the admin pages, their own account  |
 | `users.deletion_pending`        | 409    | M8: an enable of a user whose deletion is pending; cancel the deletion instead |
+| `users.deletion_not_pending`    | 409    | M8: `cancel-deletion` of a user without a pending deletion                    |
 | `oauth.invalid_grant`           | 400, 401 | `/oauth/token`: a code that is unknown, used, expired or fails PKCE (400); a refresh token that does not work (401) |
 | `oauth.invalid_client`          | 401    | `/oauth/token`: a `client_id` other than `gtt-desktop`                        |
 | `oauth.unsupported_grant_type`  | 400    | `/oauth/token`: a `grant_type` other than `authorization_code` or `refresh_token` |
 | `devices.revoked`               | 409    | A change to a revoked device                                                  |
 | `devices.upload_not_allowed`    | 403    | A device without `can_upload` on an upload, `blobs:check` or commit route     |
 | `devices.download_not_allowed`  | 403    | A device without `can_download` on a snapshot list, manifest, archive or blob route |
-| `games.not_mapped`              | -      | Defined in `protocol::codes`, but the server never sends it. A session of an unmapped game is the batch item `not_mapped`. The desktop treats this code as "the mapping is gone" and resolves the game again |
+| `games.not_mapped`              | 409    | From S2: the presence `PUT` of a game that the device has no mapping for, or whose user game is deleted. A session of an unmapped game is still the batch item `not_mapped`. The desktop treats this code as "the mapping is gone" and resolves the game again |
 | `games.sgdb_unknown`            | 422    | `:map`: SGDB does not know the ID, or it is out of range. A batch item code in `games:resolve` |
 | `games.offset_out_of_range`     | 422    | `:map`: an imported offset outside 0 to 360 000 000 s. A batch item code in `games:resolve` |
+| `presence.too_many`             | 409    | S2: a new live session of a user who has 16 already                           |
+| `presence.busy`                 | 503    | S2: this replica holds 256 SSE streams; `Retry-After: 30`                     |
 | `sgdb.disabled`                 | 404    | The SGDB proxy is off (no `GTT_SGDB_API_KEY`)                                 |
 | `sgdb.busy`                     | 503    | The global upstream limit would make the request wait over 5 s; `Retry-After` |
 | `sgdb.upstream_failed`          | 502    | SGDB did not answer, or answered with an error                                |
@@ -272,7 +310,11 @@ of the expected shape), `validation.role_unknown`, `validation.out_of_range` (an
 64 lower-case hex digits; the field is `sha256`, `hashes` or `files`). Out-of-range sizes, limits and retention values
 use `validation.out_of_range` (`quota_bytes`, `limit`, `hashes`, `auto.keep_last`, …). A missing `Upload-Offset` header is
 `upload_offset: validation.required`, and one that is not a decimal number is `upload_offset: validation.invalid_body`;
-a `before` cursor or a query that does not parse is `validation.invalid_body` on `before` or `query`. The web UI gets
+a `before` cursor or a query that does not parse is `validation.invalid_body` on `before` or `query`.
+From S2, a `started_at` of a presence more than 5 minutes in the future or more than 7 days old is
+`started_at: validation.out_of_range`, and `hours` outside 1 to 168 is `private_session.hours: validation.out_of_range`.
+A `window` or `by` that is not one of its values, or a `game_id` that is not a UUID, is `validation.invalid_body` on
+`query`. The web UI gets
 all of them as generated types
 ([frontend.md](frontend.md#tokens-requests-and-types)).
 
@@ -540,21 +582,35 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
   stays disabled. It reads only the database URL, as the server does, and refuses to run unless the database has
   exactly this binary's migrations (pending, failed, changed or newer ones: "start the server once first" or "use the
   same version"); it never migrates. An unknown name exits with 1.
-- **Disabled users** (M8, [ADR 0056]). A user with `is_active = false` is left out of everything other users see: the
-  presence feed, public profiles (`404`), rankings and the anonymous per-game totals. Their data stays, and enabling
-  them brings it all back. Disabling also ends their live presence.
-- **Deleting a user** (M8, [ADR 0056]).
+- **Disabled users** (M8, [ADR 0056], [ADR 0077]). A user with `is_active = false` is left out of everything other
+  users see: the presence feed, public profiles (`404`), rankings and the anonymous per-game totals. Their data stays,
+  and enabling them brings it all back. Disabling also deletes their live sessions and sends the `end` events.
+- **Deleting a user** (M8, [ADR 0056], [ADR 0077]).
   - An admin deletes a user (`DELETE /api/v1/admin/users/{id}`), or a user deletes their own account
-    (`POST /api/v1/me/delete` with `current_password`; a wrong password gets the login's `401`, under the login
-    limits). The last active admin cannot be deleted (`409 users.last_admin`).
-  - The request disables the user, sets `deletion_requested_at` and revokes all sessions and devices. An admin can
-    cancel it within `GTT_TRASH_RETENTION_DAYS` (default 30) with `POST /api/v1/admin/users/{id}/cancel-deletion`, which
-    also enables the user. A `PATCH` that enables a user with a pending deletion gets `409 users.deletion_pending`.
-  - After that period a daily job purges the user: it deletes the blob files, then, in one transaction, every row that
-    belongs to the user (sessions, user games, devices, snapshots, blobs, rollup rows, and the rest). The `users` row
-    stays as an anonymous tombstone: `deleted_at` is set and the email, username, password hash, display name and
-    profile picture are cleared, so the audit log keeps its actors and its trigger. The email and the username are free
-    again. Shared catalog rows stay.
+    (`POST /api/v1/me/delete` with `current_password`). Both run one function, under the advisory lock and the row
+    lock of a disable. The last active admin cannot be deleted (`409 users.last_admin`), and an admin who deletes their
+    own account through the admin route gets `409 users.cannot_disable_self`.
+  - The self-delete counts as a login attempt of the user's email from the client IP, like a password change: the
+    limits run before the password is checked, and a wrong password is `401 auth.invalid_credentials` and counts as a
+    failure. On success the cookie is cleared and the answer is `204`.
+  - The request disables the user, sets `deletion_requested_at`, revokes all sessions and devices, and deletes the
+    live sessions. A repeated delete of a user whose deletion is pending answers `200` with the user and writes no
+    audit row.
+  - An admin can cancel it within `GTT_TRASH_RETENTION_DAYS` (default 30) with
+    `POST /api/v1/admin/users/{id}/cancel-deletion`, which also enables the user. A user without a pending deletion
+    gets `409 users.deletion_not_pending`. The sessions and devices stay revoked: the user logs in and pairs again. A
+    `PATCH` that enables a user with a pending deletion gets `409 users.deletion_pending`.
+  - A job purges the users whose deletion is older than that period. It runs every hour, the first run 10 minutes
+    after the start, on one replica at a time. For each user, it deletes the blob files and the temp files of open
+    uploads first. Then, in one transaction, it locks the user row, checks again that the deletion is still pending
+    and old enough, deletes every row that belongs to the user (sessions, user games, devices, snapshots, blobs, rollup
+    rows, and the rest), and sets `deleted_at`. The `users` row stays as an anonymous tombstone: the email, username,
+    password hash, display name and profile picture are cleared, so the audit log keeps its actors and its trigger.
+    The email and the username are free again. Shared catalog rows stay.
+  - A tombstone is in no list and answers `404` on every route, the admin routes included. `reset-password` treats it
+    as an unknown name. The admin users list shows a pending deletion with its `purge_after`.
+  - The audit log has `user.delete_request` (actor: the admin or the user; details `via` and `purge_after`),
+    `user.delete_cancel` (actor: the admin) and `user.purge` (no actor; the counts of what it deleted).
 
 ### Web sessions
 
@@ -746,7 +802,8 @@ Parameters of the `/oauth/authorize` request (step 4):
   `save.unlock` (target: the user game; `{ user_id, expires_at }`) and `save.download` (target: the user game;
   `{ user_id, snapshot_id }`), each with the admin as actor and the client IP ([ADR 0064]). A wrong confirmation string
   writes no row. M8 adds `user.delete_request` (actor: the admin or the user),
-  `user.delete_cancel` and `user.purge` (no actor), none of which holds the email or the username ([ADR 0056]).
+  `user.delete_cancel` (actor: the admin) and `user.purge` (no actor), none of which holds the email or the username
+  ([ADR 0056], [ADR 0077]).
   An audit row whose actor is a deleted user shows "deleted user" and the ID. Game mapping and session sync write no audit rows: they are the user's own data. A request that changes
   nothing (the same value again) writes no row. A `PATCH` that disables or enables a user and also changes the
   display name writes one row, `user.disable` or `user.enable`, with every changed field. The table is append-only: a trigger refuses every `UPDATE`, `DELETE` and `TRUNCATE`
@@ -1131,8 +1188,10 @@ The SteamGridDB game ID is the identity anchor ([ADR 0005]).
 - `user_games` is one user's view of a game, with that user's own display name. `user_games.game_id` is `NULL` while
   the game is not identified.
 - `device_game_mappings` maps `(device_id, local_game_id)` to `user_games.id`.
-- **Shared stats** ("others played this for X hours this week") count only `user_games` that have a `game_id`.
-  Unidentified games sync and back up normally, but they stay invisible to other users.
+- **Shared stats** ("others played this for X hours this week") count only `user_games` that have a `game_id` and
+  whose catalog row is verified. Unidentified games sync and back up normally, but they stay invisible to other users.
+  The feed and public profiles also show identified games that are not verified, under the player's own display name
+  ([ADR 0071]).
 - **Creating catalog entries.** When a desktop sends an SGDB ID that the catalog does not have yet, the server creates
   the `games` row from SGDB metadata (name, release year).
   - With an SGDB key, the server looks the ID up first, and creates nothing if SGDB does not know it. A client then
@@ -1158,39 +1217,80 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
 
 ## Presence and public stats
 
-- **Live session.** When a session starts, the desktop sends `POST /api/v1/presence` with
-  `{ device_game_ref, started_at, visibility }`. While the session runs, it sends a heartbeat every 60 s. When the
-  session ends, it sends `DELETE`.
-  - If no heartbeat arrives for 3 minutes, the server marks the presence stale.
+- **Live session.** When a game starts, the desktop sends `PUT /api/v1/presence/{local_game_id}` with
+  `{ started_at, visibility }` ([ADR 0072], [ADR 0075]). While the session runs, it sends the same call every 60 s: the
+  start and the heartbeat are one idempotent call. When the session ends, it sends
+  `DELETE /api/v1/presence/{local_game_id}`.
+  - The server resolves the game through the device's mapping. A game without a mapping, or whose user game is
+    deleted, is `409 games.not_mapped`. A device may have several games live. A user may have at most 16 live sessions;
+    a 17th is `409 presence.too_many`.
+  - A live session is a row in `live_sessions` with its own `id`. A heartbeat keeps the `id`. A `started_at` more than
+    5 minutes in the future or more than 7 days old is `422`.
+  - **Stale.** A job every 60 s, on one replica at a time, deletes the live sessions without a heartbeat for 180 s and
+    sends an `end` event for each public one. The next heartbeat starts the session again with a new `id`.
+  - Disabling or deleting a user, and revoking a device, delete the live sessions of that user or device and send the
+    `end` events.
 - **Visibility.**
   - Each user has a default visibility (`public` or `private`).
   - **Private session** mode, like Spotify's, overrides the default until the user turns it off. It can also expire
-    after N hours. The user can toggle it in the web UI or in the desktop tray menu, and both stay in sync through the
-    user's settings on the server.
+    after N hours (1 to 168). The user can toggle it in the web UI or in the desktop tray menu, and both stay in sync
+    through the user's settings on the server (`GET` and `PATCH /api/v1/me/privacy`).
   - **Private sessions are completely excluded** from everything other users see: live activity, profiles, public
     totals, shared stats and rankings. Only the user who played sees them, in their own stats.
-  - **The server decides the effective visibility.** The desktop may be offline, or up to 10 minutes behind on
-    privacy settings. A stale `public` from the desktop must not leak a session that the user just made private on
-    the web.
-    - For presence, the server stores the more restrictive of two values: the visibility the desktop sent, and the
-      user's current setting on the server (`default_visibility`, `private_mode_until`).
-    - For a synced `game_session`, the server stores `public` only if the desktop sent `public` and no private-mode
-      period overlaps the session. The server records each private-mode period in `private_mode_periods`, because
-      `private_mode_until` holds only the current state.
-    - The feed, profiles and rankings also check the user's current setting when they read. Turning private mode on
-      then hides a running session at once.
+  - **The server decides the effective visibility** ([ADR 0073]). The desktop may be offline, or up to 10 minutes
+    behind on privacy settings. A stale `public` from the desktop must not leak a session that the user just made
+    private on the web.
+    - The user is private at a time when `default_visibility` is `private`, or `private_mode_until` is later than
+      that time.
+    - **Private-mode periods.** `private_mode_periods` records every span in which the user is private, whatever the
+      reason: a private session, or a private default visibility. One function, under a lock on the user row, writes
+      the table on every change of the settings. A timed private session needs no job: its period already ends at
+      `private_mode_until`.
+    - For a synced `game_session`, the server stores `public` only if the desktop sent `public` and no period of the
+      user overlaps the session. This looks at the time of the play, not the time of the sync.
+    - When a new period starts, the server also stores as `private` every public session of the user that ends after
+      the period's start, and recomputes the rollup of their days. Ending a period changes no stored session.
+    - For presence, the stored visibility is `private` when the desktop sent `private`, when the user is private now,
+      or when the row is already `private`. Once private, a live session stays private until it ends or goes stale.
+      When the user becomes private, every live session of the user turns private in the same transaction, and the
+      feed gets an `end` event for each public one.
+    - The public reads join `users` and keep only eligible users: active, not deleted, with no pending deletion and
+      with `default_visibility = 'public'`. The feed also leaves out a user who is private now. A user with a private
+      default appears nowhere: no feed, no profile (`404` for others), no ranking, no shared stats. A user in a
+      private session with a public default keeps their profile and rankings, built from the play that was public.
+- **Naming games.** The feed and public profiles show every identified game (`user_games.game_id` set), by the rule
+  of [ADR 0071]: a verified game under the catalog name, an unverified one under the player's own display name for
+  that user game. An unidentified game is never shown to other users. Rankings and shared stats count only verified
+  games.
 - **Feed.** The web UI shows "now playing" for public live sessions, and a per-user public profile with their
   identified games and totals. It gets updates through Server-Sent Events (`GET /api/v1/presence/stream`). SSE works
-  through simple proxies and over plain HTTP, and needs no WebSocket upgrade.
-  - **Fan-out.** A presence write publishes an event to an in-process `tokio::sync::broadcast` channel. When several
-    replicas run, Postgres `LISTEN/NOTIFY` relays the event between them. An SSE connection never polls the database
-    and never holds a pool connection.
+  through simple proxies and over plain HTTP, and needs no WebSocket upgrade. `GET /api/v1/presence` answers the
+  same list once.
+  - **Events** ([ADR 0075]). The stream sends `retry: 5000`, then `event: snapshot` with the feed (one read of the
+    database), then `start` and `end` events. A `start` carries the whole public entry
+    (`LivePresence { id, user, game, started_at }`), and an `end` carries the `id` and the `user_id`. Only public
+    entries become `start` events. An `end` is sent when an entry that was public ends, goes stale, turns private or
+    its user stops being eligible. The device is never named.
+  - **Fan-out.** A presence write calls `pg_notify` on the channel `gtt_presence` inside its own transaction, so the
+    event goes out only if the write commits. Each replica has one listener on its own connection, outside the pool,
+    and publishes into its in-process `tokio::sync::broadcast` channel only what that listener receives, the replica
+    that wrote included. One path serves one replica and many. An SSE connection never polls the database and never
+    holds a pool connection.
   - Private sessions never enter the channel.
-  - A user can hold at most 4 SSE connections.
+  - **Resync.** A stream that lags behind the channel (capacity 1 024), or that gets a `resync` (sent when the
+    listener reconnects after an error), reads and sends a new `snapshot` instead of the missed events.
+  - **Lifetime.** A stream ends after 5 minutes, and the browser reconnects after the `retry` delay and gets a new
+    snapshot. The stream checks the session and the permission only when it starts, so a revoked session or a disabled
+    user keeps at most 5 minutes of the feed. Every stream ends when the server starts its graceful shutdown.
+  - **Limits, per replica** ([ADR 0053]): at most 4 streams per user (`429 rate_limited`, `Retry-After: 5`) and at
+    most 256 in all (`503 presence.busy`, `Retry-After: 30`). A slot is taken before the snapshot is read and freed
+    when the response body is dropped. The request timeout covers the work up to the response head, not the body.
   - The stream sends a comment line every 25 s, so proxies do not close an idle connection.
   - **Browser connection limit.** Over plain HTTP, browsers use HTTP/1.1, which allows only 6 connections per
     origin. With one stream per tab, a few open tabs would use them all up, and every other request from the UI would
-    hang. The web UI therefore opens one stream per browser: one tab holds it (Web Locks API) and passes events to
+    hang. The web UI therefore opens one stream per browser ([ADR 0078]). One tab is the leader. Where Web Locks exist
+    (a secure context: HTTPS or `localhost`), the leader holds the lock `gtt-presence-stream`. Otherwise it holds a
+    lease in `localStorage`, and another tab takes over when the lease is older than 15 s. The leader passes events to
     the other tabs through `BroadcastChannel`.
 - **Social scope: global.** Any logged-in user on a server can see every other user's public data. GTT Cloud is
   meant for home servers, where the users usually know each other. There are no friends or follows.
@@ -1199,8 +1299,15 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
 
 Rankings compare users on one server:
 
-- **Per game:** hours played this week and all time, for each identified game (`user_games.game_id` set).
+- **Per game:** hours played this week and all time, for each verified catalog game.
 - **Overall:** total hours this week and all time, over all games.
+
+"This week" is the last 7 UTC days: today and the 6 days before it ([ADR 0071]).
+
+The routes are `GET /api/v1/rankings?window=week|all_time&game_id=&by=total|tracked`,
+`GET /api/v1/games/{game_id}/stats` (the number of players and their summed seconds by source, for a verified game,
+with no names) and `GET /api/v1/users/{id}` (the public profile) ([ADR 0072], [ADR 0076]). A `game_id` that is not a
+verified catalog game is `404`.
 
 What counts ([ADR 0010]):
 
@@ -1249,11 +1356,20 @@ How rankings are computed:
 - **Drift.** A consistency test runs every write path on random sessions and compares each row with a fresh
   computation. `cloud-server rebuild-totals [<email-or-username>]` recomputes every row, or one user's, from the
   sessions; it is safe while the server runs.
-- A weekly ranking sums at most 8 days per user. An all-time ranking sums the rollup plus the offsets. Neither
-  ranking scans every `game_sessions` row, so the cost does not grow with years of history.
-- Weeks are UTC weeks.
-- The result is cached for 5 minutes. When the cache expires, one request recomputes it, and concurrent requests
-  wait for that result instead of each running the query.
+- A weekly ranking sums the last 7 UTC days, at most 7 rows per user game. An all-time ranking sums the rollup plus
+  the offsets. Neither ranking scans every `game_sessions` row, so the cost does not grow with years of history.
+- **The cache** ([ADR 0076]). One cache per replica, in memory, keyed by `(window, game)`, for 5 minutes. It holds the
+  sums per user with their sources, before eligibility. When an entry has expired, the first request computes it and
+  the others wait for that result (one computation per key at a time). A failed computation is not cached.
+  - Eligibility is read fresh on every request (one query of the user IDs that are not eligible) and applied after
+    the cache. The floor of 1 minute and the ranks are computed after that. A user who turns private, or is disabled,
+    disappears at once.
+  - A ranking answers the first 100 entries and, when the caller is eligible and ranked below them, the caller's own
+    entry as `me`. Ties share a rank (1, 1, 3), ordered by username within it.
+  - The shared stats of a game read the ranking cache of both windows, so they are as old as it. Profiles are not
+    cached.
+  - The public queries live in their own modules (rankings, shared stats, profiles, the feed). A unit test reads
+    their source text and fails when `all_` appears in it, so a query built at run time cannot step around it.
 
 ## Profile pictures
 
@@ -1327,8 +1443,8 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   - saves: browse snapshots, download as zip, delete, trash, retention (M7, built, [ADR 0065])
   - devices: rename, permissions, revoke (M6)
   - profile and avatar
-  - privacy: default visibility, private session
-  - public feed and user profiles
+  - privacy: default visibility, private session (S2, planned)
+  - public feed, user profiles and rankings (S2, planned)
 - **Account pages (M5):** setup, login, register (open mode and invite), the forced password change, and the profile
   (display name, password change, active web sessions with revoke) ([ADR 0041]).
 - **M6 pages** ([ADR 0048]): games (`/games`, `/games/:id`), sessions (`/sessions`), stats (`/stats`) and devices
@@ -1374,9 +1490,27 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
 - **Admin pages:** users (create, disable, roles, password reset), invites and registration mode come with M5. Storage
   usage per user, quotas and save access with the confirmation string come with M7. The audit log view, SGDB proxy
   status, catalog merge, and deleting a user with its cancel ([ADR 0056]) come later.
-- **Deleting an account** (M8): the profile page has **Delete account**, behind the current password. It says that
-  the account is disabled at once and removed after 30 days, and that an admin can stop it until then.
-- **Rankings** appear on game pages and on a server-wide leaderboard page.
+- **M8 pages, S2** ([ADR 0078]), planned:
+  - **Privacy** (`/privacy`, in the navigation): the default visibility, and the private session with its state
+    ("Off", "On until you turn it off", "On until 18:30") and the buttons **For 1 hour**, **For 4 hours**,
+    **Until I turn it off** and **Turn off**.
+  - **Now playing** (`/feed`, in the navigation): the public live sessions, newest start first, with the player (a
+    link to the profile), the game and the time played so far, updated live.
+  - **User profile** (`/users/:id`): the name, the time on the server, now playing, the totals of the week and of all
+    time with the breakdown, and the games. An unknown or hidden user shows the not-found page. The own profile, when
+    others cannot see it, says so and links to the privacy page.
+  - **Rankings** (`/rankings`, in the navigation): overall, with **This week** (the last 7 days) and **All time**, and
+    a **Tracked only** toggle. The breakdown by source is in the row's tooltip and in text for screen readers. The
+    caller's own entry is marked, and shown below the list when it is not in the first 100.
+  - **Game page** (`/games/:id`): for a verified game, the shared stats ("N players, X h this week") and the game's
+    ranking with the same toggles.
+  - **Delete account**: the profile page has it, behind the current password. It says that the account is disabled at
+    once and removed after 30 days, and that an admin can stop it until then. After it, the page goes to the login
+    page. The profile page also links to the user's public profile.
+  - **Admin users page**: **Delete** opens a dialog that asks for the username; the button stays disabled until the
+    name matches. A user whose deletion is pending shows "Deletion pending, purged on …" and **Cancel deletion**.
+    **Enable** is not offered for that user.
+  - **Avatars**: a circle with the initials of the display name (or the username), until S3 adds pictures.
 
 ## Deployment
 
@@ -1535,7 +1669,15 @@ volumes:
     | Retention for every game     | daily, the first about 10 minutes after the start | Moves the snapshots that the policies expire to the trash, for every game with live snapshots |
     | Orphan sweep                 | daily, the first about 20 minutes after the start | Deletes blob files without a row and temp files without an open upload, when older than 24 hours |
 
-  - Every day (M8): purge the users whose deletion is older than `GTT_TRASH_RETENTION_DAYS` ([§ Users](#users)).
+  - S2 jobs, planned, started on every replica and guarded by an advisory lock in the same way:
+
+    | Job             | When                                     | What it does |
+    |-----------------|------------------------------------------|--------------|
+    | Presence stale  | every 60 s                               | Deletes the live sessions without a heartbeat for 180 s and sends their `end` events ([ADR 0075]) |
+    | User purge      | every hour, the first 10 minutes after the start | Purges the users whose deletion is older than `GTT_TRASH_RETENTION_DAYS` ([§ Users](#users), [ADR 0077]) |
+
+  - `cloud-server rebuild-totals` fills the rollup. The migration `0004` leaves it empty, so run the command once on a
+    server that already has sessions from M6 or S1 ([ADR 0074]).
 - **Database connection.** The server connects to Postgres without TLS: the build has no TLS feature for `sqlx`. Keep
   the database on a private network, as the example does (`internal: true`).
 - **Operator backups.** Operators must back up two things together: Postgres (`pg_dump`) and the `/data` volume. The
@@ -1585,3 +1727,11 @@ volumes:
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
 [ADR 0070]: ../decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md
+[ADR 0071]: ../decisions/0071-s2-owner-decisions-deleted-user-game-saves-unverified-games-and-the-rolling-week.md
+[ADR 0072]: ../decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
+[ADR 0073]: ../decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
+[ADR 0074]: ../decisions/0074-migration-0004-and-the-rollup.md
+[ADR 0075]: ../decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
+[ADR 0076]: ../decisions/0076-public-profiles-shared-game-stats-and-rankings.md
+[ADR 0077]: ../decisions/0077-disabling-and-deleting-users-as-built.md
+[ADR 0078]: ../decisions/0078-the-s2-web-ui.md

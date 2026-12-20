@@ -184,8 +184,9 @@ The details are in [ADR 0047].
   stores nothing.
 - The server decides each session's effective visibility
   ([cloud.md § Presence](cloud.md#presence-and-public-stats)). In M6 a session is `public` only when the desktop sent
-  `public`, the user's `default_visibility` is `public`, and `private_mode_until` is `NULL` or past. M8 adds
-  `private_mode_periods` and the full rule.
+  `public`, the user's `default_visibility` is `public`, and `private_mode_until` is `NULL` or past. S2 replaces
+  this rule with that of [ADR 0073]: a session is `public` only if the desktop sent `public` and no private-mode period
+  of the user overlaps the session.
 - **Backfill.** On first connect, the desktop asks whether to upload history:
   - **All sessions:** every ended session of the games that are not deleted goes into the outbox, in chunks.
   - **From now on:** nothing now.
@@ -318,9 +319,13 @@ the other.
 
 - **Profile picture:** last write wins, by `profile_picture_updated_at` ([cloud.md § Profile pictures](cloud.md#profile-pictures)).
 - **Privacy** (default visibility, private session): the server is authoritative. The desktop reads it on every sync
-  and writes it through the API. If the server cannot be reached, the desktop's change waits in the outbox. The server
-  also enforces privacy when data arrives: a stale `public` from the desktop never overrides a private setting on the
-  server ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
+  with `GET /api/v1/me/privacy` and writes it with `PATCH /api/v1/me/privacy` (either cookie or bearer token). If the
+  server cannot be reached, the desktop's change waits in the outbox. The server also enforces privacy when data
+  arrives: a stale `public` from the desktop never overrides a private setting on the server
+  ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
+- **Presence** (S2, planned): for each running game, the desktop sends `PUT /api/v1/presence/{local_game_id}` at the
+  start and every 60 s, and `DELETE` at the end ([ADR 0072], [ADR 0075]). It sends nothing when `server-info.social` is
+  `false`.
 - Themes and desktop settings do not sync in v1.
 
 ## Failure matrix
@@ -366,3 +371,6 @@ matrix, as built, and [ADR 0069] give the details.
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
+[ADR 0072]: ../decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
+[ADR 0073]: ../decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
+[ADR 0075]: ../decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
