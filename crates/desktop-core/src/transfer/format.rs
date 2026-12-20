@@ -178,6 +178,7 @@ record!(
         manual_keep_last: Option<i64>,
         manual_keep_days: Option<i64>,
         manual_keep_rule: KeepRule,
+        cloud_sync: bool,
         created_at: Timestamp,
         updated_at: Option<Timestamp>,
     }

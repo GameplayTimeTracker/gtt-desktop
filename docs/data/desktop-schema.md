@@ -34,7 +34,7 @@ Table cloud_accounts {
   plain_http_acknowledged boolean [not null, default: false]
   session_sync varchar [not null, default: 'on', note: 'on | off (CHECK); off = no session goes into the outbox']
   backfill_choice varchar [null, note: 'all | from_now | none (CHECK); NULL = the backfill question is not answered yet']
-  save_storage boolean [not null, default: false, note: 'the last ServerInfo.save_storage the worker read (ADR 0067)']
+  save_storage boolean [not null, default: false, note: 'the last ServerInfo.save_storage that a sync run or a pairing read (ADR 0067)']
   cloud_backups varchar [not null, default: 'off', note: 'on | off (CHECK); the global Cloud backups switch (ADR 0067)']
   cloud_backups_since timestamp [null, note: 'when the switch first turned on; NULL = never. Snapshots before it are "existing"']
   existing_snapshots_choice varchar [null, note: 'upload | skip (CHECK); NULL = the cloud backups modal is not answered']
@@ -364,7 +364,9 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   keeps the answer. A pairing for another remote user makes a new account row, which asks again.
 - **Cloud backups (migration 0010).** Migration 0010 adds the cloud columns of the backup tables and of `cloud_accounts`
   ([ADR 0067]). It rebuilds `backup_snapshot` to add `cloud_restore` to its `trigger` CHECK, because SQLite cannot
-  change a CHECK in place; no data is converted. `game_backup_config.cloud_sync` defaults to `1`: a snapshot uploads
+  change a CHECK in place; no data is converted. The rebuild runs outside the transaction of `sqlx`
+  (`-- no-transaction`) with its own transaction and foreign keys off, because `DROP TABLE` with foreign keys on would
+  cascade to `backup_snapshot_file`. `game_backup_config.cloud_sync` defaults to `1`: a snapshot uploads
   only when the account's `cloud_backups` is also `on`. A `snapshot.upload` outbox row holds the upload progress of its
   blobs in `payload` ([ADR 0068]).
 - M3 added no migration.

@@ -15,6 +15,10 @@ export const cloudStatus = (
   backfill_choice: 'all',
   paused_reason: null,
   last_error: null,
+  save_storage: false,
+  cloud_backups: 'off',
+  uploads_paused: null,
+  cloud_backups_prompt: false,
   ...overrides,
 })
 

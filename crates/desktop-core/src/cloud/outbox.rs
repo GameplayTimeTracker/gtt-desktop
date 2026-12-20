@@ -13,10 +13,20 @@
 //! | the `sgdb_id` of a game changes               | `game.resolve`   | `active` or `needs_reauth`                   |
 //! | the first pairing with a server               | `game.resolve`   | that account: every game that is not deleted |
 //! | a new pairing with the same server            | `game.resolve`   | that account: every game not deleted and not mapped |
+//! | a local snapshot is created (not `cloud_restore`) | `snapshot.upload` | `active` or `needs_reauth`, `save_storage`, `cloud_backups = 'on'`, and the game's `cloud_sync` |
+//! | a game's `cloud_sync` turns on                | `snapshot.upload` | as above: the game's newest snapshot ([`newest_snapshots`]) |
+//! | the global switch turns on                    | `snapshot.upload` | that account: the newest snapshot of each game ([`newest_snapshots`]) |
+//! | the cloud backups modal is answered **Upload** | `snapshot.upload` | that account: the existing snapshots ([ADR 0067]) |
 //!
 //! Running sessions never go in. A session of a soft-deleted game does: it waits until the game is
 //! mapped. The payload of the M6 kinds is `NULL`: the worker reads the row at send time, so the
-//! outbox holds no copy that can go stale.
+//! outbox holds no copy that can go stale. A `snapshot.upload` row starts with a `NULL` payload too;
+//! the upload worker stores its progress there ([ADR 0068]).
+//!
+//! **Rows that wait.** A `snapshot.upload` row waits, due and untouched, while the account has no
+//! save storage, its switch is off, its uploads are paused, or the game's `cloud_sync` is off
+//! (`snapshot_upload_waits!`). Such a row does not count in [`count_pending`]. The rows stay, so
+//! that turning a switch on again sends them ([ADR 0067]).
 //!
 //! **Coalescing.** One row per account, kind and entity (a unique index). Enqueuing work that is
 //! already queued keeps the one row, with its attempts, and makes it due now if it was waiting.
@@ -27,17 +37,19 @@
 //! jitter applies after the cap, so a row waits at most 72 minutes.
 //!
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+//! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+//! [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use crate::error::CoreResult;
-use crate::ids::{CloudAccountId, GameId, OutboxEntryId, SessionId};
+use crate::ids::{CloudAccountId, GameId, OutboxEntryId, SessionId, SnapshotId};
 use crate::model::Timestamp;
 
-/// What an outbox row asks the worker to do. Later milestones add `snapshot.upload`,
-/// `profile.update` and `privacy.update`; the table already allows them.
+/// What an outbox row asks the worker to do. Later milestones add `profile.update` and
+/// `privacy.update`; the table already allows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "TEXT")]
 pub enum OutboxKind {
@@ -53,6 +65,13 @@ pub enum OutboxKind {
     #[serde(rename = "game.resolve")]
     #[sqlx(rename = "game.resolve")]
     GameResolve,
+    /// Upload the local snapshot (`entity_id`) and commit it ([ADR 0068]). The payload holds the
+    /// upload progress; `NULL` until the upload starts.
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+    #[serde(rename = "snapshot.upload")]
+    #[sqlx(rename = "snapshot.upload")]
+    SnapshotUpload,
 }
 
 impl OutboxKind {
@@ -63,6 +82,7 @@ impl OutboxKind {
             Self::SessionUpsert => "session.upsert",
             Self::SessionDelete => "session.delete",
             Self::GameResolve => "game.resolve",
+            Self::SnapshotUpload => "snapshot.upload",
         }
     }
 }
@@ -225,11 +245,44 @@ pub async fn delete(conn: &mut SqliteConnection, ids: &[OutboxEntryId]) -> CoreR
     Ok(deleted)
 }
 
-/// The rows that wait for the account, due or not ("N changes waiting").
+/// Whether the row `o` of the account `a` waits behind a switch, a pause or a server without save
+/// storage ([ADR 0068] § Rows that wait): a `snapshot.upload` row while the account has no save
+/// storage, its global switch is off, its uploads are paused, or the game of the snapshot has
+/// `cloud_sync` off. A snapshot whose game has no config (it was cleared) does not wait for a
+/// toggle: the row was written while the toggle was on. SQL, with the aliases `o`
+/// (`sync_outbox`) and `a` (`cloud_accounts`).
+///
+/// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+macro_rules! snapshot_upload_waits {
+    () => {
+        "(o.kind = 'snapshot.upload'
+          AND (a.save_storage = 0 OR a.cloud_backups = 'off' OR a.uploads_paused IS NOT NULL
+               OR EXISTS (SELECT 1 FROM backup_snapshot AS ws
+                          JOIN game_backup_config AS wc ON wc.game_id = ws.game_id
+                          WHERE ws.id = o.entity_id AND wc.cloud_sync = 0)))"
+    };
+}
+
+/// The rows that wait for the account, due or not ("N changes waiting"), without the rows that
+/// wait behind a switch or a pause (`snapshot_upload_waits!`).
 pub async fn count_pending(
     conn: &mut SqliteConnection,
     account: CloudAccountId,
 ) -> CoreResult<i64> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM sync_outbox AS o
+         JOIN cloud_accounts AS a ON a.id = o.cloud_account_id
+         WHERE o.cloud_account_id = ?1 AND NOT ",
+        snapshot_upload_waits!()
+    ))
+    .bind(account)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Every row of the account, also those that wait behind a switch: what **Forget server** and a
+/// replacing pairing drop, for their native dialogs.
+pub async fn count_all(conn: &mut SqliteConnection, account: CloudAccountId) -> CoreResult<i64> {
     Ok(
         sqlx::query_scalar("SELECT count(*) FROM sync_outbox WHERE cloud_account_id = ?1")
             .bind(account)
@@ -384,4 +437,145 @@ pub(crate) async fn game_purged(conn: &mut SqliteConnection, game: GameId) -> Co
         .execute(conn)
         .await?;
     Ok(())
+}
+
+// Snapshot uploads ([ADR 0067]).
+
+/// Queues work for the account unless the same work is queued: an existing row keeps its
+/// attempts, its payload (the upload progress) and its `next_attempt_at`. Returns whether a row
+/// was written.
+async fn enqueue_if_absent(
+    conn: &mut SqliteConnection,
+    account: CloudAccountId,
+    kind: OutboxKind,
+    entity: Uuid,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    let inserted = sqlx::query(
+        "INSERT INTO sync_outbox (id, cloud_account_id, kind, entity_id, payload, attempts,
+                                  next_attempt_at, last_error, created_at)
+         VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5, NULL, ?5)
+         ON CONFLICT (cloud_account_id, kind, entity_id) DO NOTHING",
+    )
+    .bind(OutboxEntryId::generate())
+    .bind(account)
+    .bind(kind)
+    .bind(entity)
+    .bind(now)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(inserted > 0)
+}
+
+/// Queues `snapshot.upload` for each snapshot, oldest first, unless it is queued already.
+/// Returns how many rows were written.
+pub(crate) async fn enqueue_snapshots(
+    conn: &mut SqliteConnection,
+    account: CloudAccountId,
+    snapshots: &[SnapshotId],
+    now: Timestamp,
+) -> CoreResult<u32> {
+    let mut queued: u32 = 0;
+    for snapshot in snapshots {
+        if enqueue_if_absent(
+            conn,
+            account,
+            OutboxKind::SnapshotUpload,
+            snapshot.as_uuid(),
+            now,
+        )
+        .await?
+        {
+            queued = queued.saturating_add(1);
+        }
+    }
+    Ok(queued)
+}
+
+/// The accounts that take snapshots: `active` or `needs_reauth`, with save storage and the
+/// global switch on ([ADR 0067]).
+async fn snapshot_accounts(conn: &mut SqliteConnection) -> CoreResult<Vec<CloudAccountId>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM cloud_accounts
+         WHERE status IN ('active', 'needs_reauth') AND save_storage = 1 AND cloud_backups = 'on'
+         ORDER BY created_at, id",
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+/// A local snapshot was inserted (in the caller's transaction): `snapshot.upload` for every
+/// account that takes snapshots, when the game's config has `cloud_sync` on. A `cloud_restore`
+/// snapshot never uploads; the caller does not call this for one. Returns whether a row was
+/// written.
+pub(crate) async fn snapshot_created(
+    conn: &mut SqliteConnection,
+    snapshot: SnapshotId,
+    game: GameId,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    let toggle_on: Option<bool> =
+        sqlx::query_scalar("SELECT cloud_sync FROM game_backup_config WHERE game_id = ?1")
+            .bind(game)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if toggle_on != Some(true) {
+        return Ok(false);
+    }
+    let mut queued = false;
+    for account in snapshot_accounts(conn).await? {
+        queued |= enqueue_if_absent(
+            conn,
+            account,
+            OutboxKind::SnapshotUpload,
+            snapshot.as_uuid(),
+            now,
+        )
+        .await?;
+    }
+    Ok(queued)
+}
+
+/// The newest snapshot of each game that is not deleted and has `cloud_sync` on (only `game`,
+/// when given), when that snapshot is not synced, is not a `cloud_restore` snapshot, and has no
+/// `snapshot.upload` row of the account: what a switch that turns on again uploads ([ADR 0067]).
+/// Oldest first.
+pub(crate) async fn newest_snapshots(
+    conn: &mut SqliteConnection,
+    account: CloudAccountId,
+    game: Option<GameId>,
+) -> CoreResult<Vec<SnapshotId>> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.id FROM backup_snapshot AS s
+         JOIN game AS g ON g.id = s.game_id AND g.is_deleted = 0
+         JOIN game_backup_config AS c ON c.game_id = s.game_id AND c.cloud_sync = 1
+         WHERE (?2 IS NULL OR s.game_id = ?2)
+           AND s.id = (SELECT n.id FROM backup_snapshot AS n WHERE n.game_id = s.game_id
+                       ORDER BY n.created_at DESC, n.id DESC LIMIT 1)
+           AND s.trigger != 'cloud_restore' AND s.cloud_synced_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM sync_outbox AS o
+                           WHERE o.cloud_account_id = ?1 AND o.kind = 'snapshot.upload'
+                             AND o.entity_id = s.id)
+         ORDER BY s.created_at, s.id",
+    )
+    .bind(account)
+    .bind(game)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// A game's `cloud_sync` turned on (in the caller's transaction): its newest snapshot for every
+/// account that takes snapshots ([`newest_snapshots`]). Returns how many rows were written.
+pub(crate) async fn game_cloud_sync_on(
+    conn: &mut SqliteConnection,
+    game: GameId,
+    now: Timestamp,
+) -> CoreResult<u32> {
+    let mut queued: u32 = 0;
+    for account in snapshot_accounts(conn).await? {
+        let snapshots = newest_snapshots(conn, account, Some(game)).await?;
+        queued = queued.saturating_add(enqueue_snapshots(conn, account, &snapshots, now).await?);
+    }
+    Ok(queued)
 }

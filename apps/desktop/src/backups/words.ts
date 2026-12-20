@@ -6,6 +6,7 @@ const TRIGGERS: Record<SnapshotTrigger, string> = {
   auto: 'Automatic',
   manual: 'Manual',
   pre_restore: 'Before restore',
+  cloud_restore: 'From the cloud',
 }
 
 /** The word for what made a snapshot. A trigger that this build does not know shows as it is. */

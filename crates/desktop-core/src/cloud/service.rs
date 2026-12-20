@@ -41,7 +41,8 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::accounts::{
-    self, AccountStatus, BackfillChoice, CloudAccount, NewCloudAccount, SessionSync,
+    self, AccountStatus, BackfillChoice, CloudAccount, CloudBackups, NewCloudAccount, SessionSync,
+    UploadsPaused,
 };
 use super::http::{ClientLimits, CloudClient, DESKTOP_VERSION, HttpError, check_server_info};
 use super::loopback::{Callback, Loopback, LoopbackError, LoopbackLimits};
@@ -177,7 +178,10 @@ pub struct CloudStatus {
     pub plain_http: bool,
     /// Where the refresh token is: `keyring`, `file` (the UI warns), or `None` when there is none.
     pub token_storage: Option<Storage>,
-    /// The outbox rows that wait.
+    /// The outbox rows that wait, without the snapshot uploads that wait behind a switch or a
+    /// pause ([ADR 0068]).
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
     pub pending_changes: u32,
     pub last_connected_at: Option<Timestamp>,
     pub last_synced_at: Option<Timestamp>,
@@ -189,6 +193,19 @@ pub struct CloudStatus {
     pub paused_reason: Option<String>,
     /// The error of the last sync run, as a code; `None` after a run without one.
     pub last_error: Option<String>,
+    /// The server stores saves (the last `server-info` read). The UI hides every cloud backup
+    /// control while it is `false`, also offline ([ADR 0067]).
+    ///
+    /// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+    pub save_storage: bool,
+    /// The global Cloud backups switch.
+    pub cloud_backups: CloudBackups,
+    /// Why snapshot uploads wait, if they do ([ADR 0068]).
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+    pub uploads_paused: Option<UploadsPaused>,
+    /// The cloud backups modal waits: `Cloud::existing_snapshots` has what it shows.
+    pub cloud_backups_prompt: bool,
 }
 
 /// The access token in memory.
@@ -213,6 +230,7 @@ struct PendingPairing {
     server: ServerUrl,
     account: NewCloudAccount,
     tokens: TokenResponse,
+    save_storage: bool,
     created: Instant,
 }
 
@@ -261,6 +279,8 @@ struct Prepared {
     /// The account of this install, if any; it has the same address.
     existing: Option<CloudAccount>,
     skip_dialog: bool,
+    /// `ServerInfo.save_storage` of the check before the dialog.
+    save_storage: bool,
 }
 
 impl Cloud {
@@ -398,6 +418,10 @@ impl Cloud {
         };
         let (paused_reason, last_error) = self.inner.sync.reasons();
         Ok(Some(CloudStatus {
+            cloud_backups_prompt: account.cloud_backups_prompt(),
+            save_storage: account.save_storage,
+            cloud_backups: account.cloud_backups,
+            uploads_paused: account.uploads_paused,
             backfill_choice: account.backfill_choice,
             paused_reason,
             last_error,
@@ -426,6 +450,10 @@ impl Cloud {
                     last_synced_at: None,
                     paused_reason: None,
                     last_error: None,
+                    save_storage: false,
+                    cloud_backups: CloudBackups::Off,
+                    uploads_paused: None,
+                    cloud_backups_prompt: false,
                 });
             };
             let pending = outbox::count_pending(&mut conn, account.id).await?;
@@ -436,6 +464,10 @@ impl Cloud {
                 last_synced_at: account.last_synced_at,
                 paused_reason,
                 last_error,
+                save_storage: account.save_storage,
+                cloud_backups: account.cloud_backups,
+                uploads_paused: account.uploads_paused,
+                cloud_backups_prompt: account.cloud_backups_prompt(),
             })
         };
         match read.await {
@@ -561,18 +593,21 @@ impl Cloud {
                 return Err(CoreError::CloudAccountExists);
             }
         }
-        self.check_server(&server).await?;
+        let save_storage = self.check_server(&server).await?;
         Ok(Prepared {
             server,
             device_name,
             existing,
             skip_dialog,
+            save_storage,
         })
     }
 
-    async fn check_server(&self, server: &ServerUrl) -> CoreResult<()> {
+    /// `server-info` and its checks. Returns `save_storage`.
+    async fn check_server(&self, server: &ServerUrl) -> CoreResult<bool> {
         let info = self.inner.client.server_info(server).await?;
-        check_server_info(&info, DESKTOP_VERSION)
+        check_server_info(&info, DESKTOP_VERSION)?;
+        Ok(info.save_storage)
     }
 
     /// The token exchange and what follows it.
@@ -628,7 +663,7 @@ impl Cloud {
             Some(existing) if existing.remote_user_id != tokens.user.id => {
                 let pending = {
                     let mut conn = self.inner.pool.acquire().await?;
-                    outbox::count_pending(&mut conn, existing.id).await?
+                    outbox::count_all(&mut conn, existing.id).await?
                 };
                 let outcome = ConnectOutcome::OtherUser {
                     pending_changes: u32::try_from(pending).unwrap_or(u32::MAX),
@@ -642,15 +677,25 @@ impl Cloud {
                     server: prepared.server,
                     account,
                     tokens,
+                    save_storage: prepared.save_storage,
                     created: Instant::now(),
                 });
                 Ok(outcome)
             }
             Some(existing) => {
-                self.store_pairing(None, Some(existing.id), &account, tokens)
+                self.store_pairing(
+                    None,
+                    Some(existing.id),
+                    &account,
+                    tokens,
+                    prepared.save_storage,
+                )
+                .await
+            }
+            None => {
+                self.store_pairing(None, None, &account, tokens, prepared.save_storage)
                     .await
             }
-            None => self.store_pairing(None, None, &account, tokens).await,
         }
     }
 
@@ -690,19 +735,22 @@ impl Cloud {
             None,
             &pending.account,
             pending.tokens,
+            pending.save_storage,
         )
         .await
     }
 
     /// Writes a pairing: in one transaction, deletes `replace` (another user's account) and
-    /// inserts the account, or updates `update` (the same user again), and queues the games to
-    /// resolve. Then stores the refresh token, and keeps the access token in memory.
+    /// inserts the account, or updates `update` (the same user again), records `save_storage`
+    /// (which turns cloud backups on the first time, [`accounts::record_save_storage`]), and queues
+    /// the games to resolve. Then stores the refresh token, and keeps the access token in memory.
     async fn store_pairing(
         &self,
         replace: Option<CloudAccountId>,
         update: Option<CloudAccountId>,
         account: &NewCloudAccount,
         tokens: TokenResponse,
+        save_storage: bool,
     ) -> CoreResult<ConnectOutcome> {
         let refresh = SecretKey::cloud_token(tokens.refresh_token.expose())?;
         // No refresh of the old pairing runs meanwhile: one that the server refuses (the device
@@ -728,6 +776,9 @@ impl Cloud {
                         .id
                 }
             };
+            if accounts::record_save_storage(conn, id, save_storage, now).await? {
+                tracing::info!("the server stores saves; cloud backups are on");
+            }
             // The first pairing resolves every game; a new pairing with the same server keeps
             // its mappings and resolves the games it does not know yet.
             let queued = outbox::games_on_pairing(conn, id, update.is_some(), now).await?;
@@ -804,10 +855,11 @@ impl Cloud {
         }
     }
 
-    /// The account's waiting changes, for a dialog.
+    /// The account's waiting changes, for a dialog: every row, also those that wait behind a
+    /// switch, since all of them would be dropped.
     async fn pending_count(&self, account: CloudAccountId) -> CoreResult<u32> {
         let mut conn = self.inner.pool.acquire().await?;
-        let pending = outbox::count_pending(&mut conn, account).await?;
+        let pending = outbox::count_all(&mut conn, account).await?;
         Ok(u32::try_from(pending).unwrap_or(u32::MAX))
     }
 
@@ -948,12 +1000,13 @@ impl Cloud {
             if account.server_url == server.as_str() {
                 return Ok(None);
             }
-            self.check_server(&server).await?;
+            let save_storage = self.check_server(&server).await?;
             Ok::<_, CoreError>(Some(Prepared {
                 server,
                 device_name: checked_device_name("")?,
                 existing: Some(account),
                 skip_dialog: false,
+                save_storage,
             }))
         };
         let prepared = match prepared.await {
@@ -1318,6 +1371,7 @@ mod tests {
             device_name: "PC".to_owned(),
             existing: None,
             skip_dialog: false,
+            save_storage: false,
         };
         let https = connect_confirm_request(&prepared("GTT.example"));
         assert!(https.message.contains("Server: https://gtt.example\n"));

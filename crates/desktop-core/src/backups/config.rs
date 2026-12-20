@@ -89,6 +89,12 @@ pub struct BackupConfig {
     /// `None` or 1 to 3650.
     pub manual_keep_days: Option<i64>,
     pub manual_keep_rule: KeepRule,
+    /// The game's cloud backups toggle ([ADR 0067]): a snapshot uploads only when it and the
+    /// account's global switch are on. On by default. Changed by its own setter
+    /// (`Backups::set_cloud_sync`), not by the patch.
+    ///
+    /// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+    pub cloud_sync: bool,
     pub created_at: Timestamp,
     pub updated_at: Option<Timestamp>,
 }
@@ -186,6 +192,7 @@ impl BackupConfig {
             manual_keep_last: None,
             manual_keep_days: None,
             manual_keep_rule: KeepRule::Or,
+            cloud_sync: true,
             created_at: now,
             updated_at: None,
         }

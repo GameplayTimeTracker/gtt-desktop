@@ -851,7 +851,7 @@ async fn migration_7_snapshot_rows_are_checked() {
     let id = uuid::Uuid::now_v7;
     assert_rejected(
         pool,
-        snapshot(id(), game, None, "cloud_restore", None),
+        snapshot(id(), game, None, "restored", None),
         "trigger",
     )
     .await;
@@ -1245,4 +1245,255 @@ async fn migration_8_foreign_key_actions() {
         assert_eq!(n, 0, "{table}");
     }
     assert!(core.games().get(other).await.is_ok());
+}
+
+#[tokio::test]
+async fn migration_10_rebuilds_backup_snapshot_and_keeps_its_rows_and_foreign_keys() {
+    // ADR 0067: `cloud_restore` joins the trigger CHECK by a rebuild of backup_snapshot, whose
+    // files refer to it with ON DELETE CASCADE.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = open(&dir.path().join("gtt.db")).await.expect("open");
+    MIGRATOR.run_to(9, &pool).await.expect("migrate to 9");
+
+    let user = LocalUserId::generate();
+    sqlx::query("INSERT INTO local_users (id, created_at) VALUES (?1, 0)")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("user");
+    let game = GameId::generate();
+    sqlx::query("INSERT INTO game (id, name, added_by_id, created_at) VALUES (?1, 'Game', ?2, 0)")
+        .bind(game)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("game");
+    backup_config(game).execute(&pool).await.expect("config");
+    let session = SessionId::generate();
+    sqlx::query(
+        "INSERT INTO game_session (id, game_id, local_user_id, started_at, ended_at, created_at)
+         VALUES (?1, ?2, ?3, 0, 10, 0)",
+    )
+    .bind(session)
+    .bind(game)
+    .bind(user)
+    .execute(&pool)
+    .await
+    .expect("session");
+    blob(SHA_A).execute(&pool).await.expect("blob a");
+    blob(SHA_B).execute(&pool).await.expect("blob b");
+    let auto = uuid::Uuid::now_v7();
+    let manual = uuid::Uuid::now_v7();
+    snapshot(auto, game, Some(session), "auto", None)
+        .execute(&pool)
+        .await
+        .expect("auto");
+    snapshot(manual, game, None, "manual", Some("before the boss"))
+        .execute(&pool)
+        .await
+        .expect("manual");
+    snapshot_file(auto, "a.sav", SHA_A)
+        .execute(&pool)
+        .await
+        .expect("file");
+    snapshot_file(manual, "a.sav", SHA_A)
+        .execute(&pool)
+        .await
+        .expect("file");
+    snapshot_file(manual, "b.sav", SHA_B)
+        .execute(&pool)
+        .await
+        .expect("file");
+    let account = uuid::Uuid::now_v7();
+    cloud_account(account, user, "https://a.example", uuid::Uuid::now_v7())
+        .execute(&pool)
+        .await
+        .expect("account");
+    assert_rejected(
+        &pool,
+        snapshot(uuid::Uuid::now_v7(), game, None, "cloud_restore", None),
+        "cloud_restore before migration 10",
+    )
+    .await;
+
+    #[allow(clippy::type_complexity)]
+    let read_snapshots =
+        async || -> Vec<(uuid::Uuid, Option<SessionId>, String, Option<String>, i64)> {
+            sqlx::query_as(
+                "SELECT id, session_id, trigger, note, created_at FROM backup_snapshot ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("snapshots")
+        };
+    let read_files = async || -> Vec<(uuid::Uuid, String, String)> {
+        sqlx::query_as(
+            "SELECT snapshot_id, relative_path, sha256 FROM backup_snapshot_file
+             ORDER BY snapshot_id, relative_path",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("files")
+    };
+    let snapshots_before = read_snapshots().await;
+    let files_before = read_files().await;
+    assert_eq!(files_before.len(), 3);
+
+    migrate(&pool).await.expect("migrate");
+    assert_eq!(
+        read_snapshots().await,
+        snapshots_before,
+        "every snapshot is kept"
+    );
+    assert_eq!(read_files().await, files_before, "the cascade did not run");
+    let synced: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM backup_snapshot WHERE cloud_synced_at IS NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("synced");
+    assert_eq!(synced, 2);
+    let fk: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .expect("foreign key check");
+    assert!(fk.is_empty(), "{fk:?}");
+    let on: i64 = sqlx::query_scalar("SELECT foreign_keys FROM pragma_foreign_keys")
+        .fetch_one(&pool)
+        .await
+        .expect("pragma");
+    assert_eq!(on, 1, "foreign keys are on again");
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'backup_snapshot'
+           AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("indexes");
+    assert_eq!(
+        indexes,
+        vec!["backup_snapshot_game_created", "backup_snapshot_session"]
+    );
+    let leftover: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = 'backup_snapshot_new'")
+            .fetch_one(&pool)
+            .await
+            .expect("leftover");
+    assert_eq!(leftover, 0);
+
+    // The new trigger, its rules, and the old CHECKs.
+    snapshot(uuid::Uuid::now_v7(), game, None, "cloud_restore", None)
+        .execute(&pool)
+        .await
+        .expect("cloud_restore");
+    assert_rejected(
+        &pool,
+        snapshot(
+            uuid::Uuid::now_v7(),
+            game,
+            None,
+            "cloud_restore",
+            Some("note"),
+        ),
+        "a note on a cloud_restore snapshot",
+    )
+    .await;
+    assert_rejected(
+        &pool,
+        snapshot(uuid::Uuid::now_v7(), game, None, "sync", None),
+        "an unknown trigger",
+    )
+    .await;
+    assert_rejected(
+        &pool,
+        snapshot(
+            uuid::Uuid::now_v7(),
+            GameId::generate(),
+            None,
+            "manual",
+            None,
+        ),
+        "a snapshot of an unknown game",
+    )
+    .await;
+
+    // The foreign keys of the rebuilt table still act: the session's SET NULL, the files' CASCADE.
+    sqlx::query("DELETE FROM game_session WHERE id = ?1")
+        .bind(session)
+        .execute(&pool)
+        .await
+        .expect("delete session");
+    let session_of_auto: Option<SessionId> =
+        sqlx::query_scalar("SELECT session_id FROM backup_snapshot WHERE id = ?1")
+            .bind(auto)
+            .fetch_one(&pool)
+            .await
+            .expect("auto");
+    assert_eq!(session_of_auto, None);
+    assert_rejected(
+        &pool,
+        snapshot_file(uuid::Uuid::now_v7(), "x.sav", SHA_A),
+        "a file of an unknown snapshot",
+    )
+    .await;
+    sqlx::query("DELETE FROM backup_snapshot WHERE id = ?1")
+        .bind(manual)
+        .execute(&pool)
+        .await
+        .expect("delete snapshot");
+    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM backup_snapshot_file")
+        .fetch_one(&pool)
+        .await
+        .expect("files");
+    assert_eq!(files, 1, "the manual snapshot's files went with it");
+
+    // The new columns and their defaults and CHECKs.
+    let config: i64 = sqlx::query_scalar("SELECT cloud_sync FROM game_backup_config")
+        .fetch_one(&pool)
+        .await
+        .expect("cloud_sync");
+    assert_eq!(config, 1);
+    let defaults: (
+        i64,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT save_storage, cloud_backups, cloud_backups_since, existing_snapshots_choice,
+                    uploads_paused, uploads_paused_at
+             FROM cloud_accounts",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("account");
+    assert_eq!(defaults, (0, "off".to_owned(), None, None, None, None));
+    for (column, value) in [
+        ("save_storage", "2"),
+        ("cloud_backups", "'yes'"),
+        ("existing_snapshots_choice", "'later'"),
+        ("uploads_paused", "'banned'"),
+    ] {
+        assert_rejected(
+            &pool,
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE cloud_accounts SET {column} = {value}"
+            ))),
+            column,
+        )
+        .await;
+    }
+    assert_rejected(
+        &pool,
+        sqlx::query("UPDATE game_backup_config SET cloud_sync = 2"),
+        "cloud_sync",
+    )
+    .await;
+    sqlx::query(
+        "UPDATE cloud_accounts SET save_storage = 1, cloud_backups = 'on',
+             existing_snapshots_choice = 'skip', uploads_paused = 'quota_exceeded'",
+    )
+    .execute(&pool)
+    .await
+    .expect("valid values");
 }

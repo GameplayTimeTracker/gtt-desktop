@@ -612,6 +612,14 @@ export type BackupConfig_Deserialize = {
 	/**  `None` or 1 to 3650. */
 	manual_keep_days?: number | null,
 	manual_keep_rule: KeepRule,
+	/**
+	 *  The game's cloud backups toggle ([ADR 0067]): a snapshot uploads only when it and the
+	 *  account's global switch are on. On by default. Changed by its own setter
+	 *  (`Backups::set_cloud_sync`), not by the patch.
+	 * 
+	 *  [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	cloud_sync: boolean,
 	created_at: number,
 	updated_at?: number | null,
 };
@@ -638,6 +646,14 @@ export type BackupConfig_Serialize = {
 	/**  `None` or 1 to 3650. */
 	manual_keep_days: number | null,
 	manual_keep_rule: KeepRule,
+	/**
+	 *  The game's cloud backups toggle ([ADR 0067]): a snapshot uploads only when it and the
+	 *  account's global switch are on. On by default. Changed by its own setter
+	 *  (`Backups::set_cloud_sync`), not by the patch.
+	 * 
+	 *  [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	cloud_sync: boolean,
 	created_at: number,
 	updated_at: number | null,
 };
@@ -732,6 +748,13 @@ export type BackupsRootInfo = {
 	available: boolean,
 };
 
+/**
+ *  The global **Cloud backups** switch ([ADR 0067]).
+ * 
+ *  [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+ */
+export type CloudBackups = "on" | "off";
+
 /**  A row of `sync_rejection` as the sync details show it (`cloud_rejections`). */
 export type CloudRejection = CloudRejection_Serialize | CloudRejection_Deserialize;
 
@@ -777,7 +800,12 @@ export type CloudStatus_Deserialize = {
 	plain_http: boolean,
 	/**  Where the refresh token is: `keyring`, `file` (the UI warns), or `None` when there is none. */
 	token_storage?: Storage | null,
-	/**  The outbox rows that wait. */
+	/**
+	 *  The outbox rows that wait, without the snapshot uploads that wait behind a switch or a
+	 *  pause ([ADR 0068]).
+	 * 
+	 *  [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+	 */
 	pending_changes: number,
 	last_connected_at?: number | null,
 	last_synced_at?: number | null,
@@ -793,6 +821,23 @@ export type CloudStatus_Deserialize = {
 	paused_reason?: string | null,
 	/**  The error of the last sync run, as a code; `None` after a run without one. */
 	last_error?: string | null,
+	/**
+	 *  The server stores saves (the last `server-info` read). The UI hides every cloud backup
+	 *  control while it is `false`, also offline ([ADR 0067]).
+	 * 
+	 *  [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	save_storage: boolean,
+	/**  The global Cloud backups switch. */
+	cloud_backups: CloudBackups,
+	/**
+	 *  Why snapshot uploads wait, if they do ([ADR 0068]).
+	 * 
+	 *  [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+	 */
+	uploads_paused?: UploadsPaused | null,
+	/**  The cloud backups modal waits: `Cloud::existing_snapshots` has what it shows. */
+	cloud_backups_prompt: boolean,
 };
 
 /**  The account as Settings → Cloud shows it. Never a token. */
@@ -810,7 +855,12 @@ export type CloudStatus_Serialize = {
 	plain_http: boolean,
 	/**  Where the refresh token is: `keyring`, `file` (the UI warns), or `None` when there is none. */
 	token_storage: Storage | null,
-	/**  The outbox rows that wait. */
+	/**
+	 *  The outbox rows that wait, without the snapshot uploads that wait behind a switch or a
+	 *  pause ([ADR 0068]).
+	 * 
+	 *  [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+	 */
 	pending_changes: number,
 	last_connected_at: number | null,
 	last_synced_at: number | null,
@@ -826,6 +876,23 @@ export type CloudStatus_Serialize = {
 	paused_reason: string | null,
 	/**  The error of the last sync run, as a code; `None` after a run without one. */
 	last_error: string | null,
+	/**
+	 *  The server stores saves (the last `server-info` read). The UI hides every cloud backup
+	 *  control while it is `false`, also offline ([ADR 0067]).
+	 * 
+	 *  [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	save_storage: boolean,
+	/**  The global Cloud backups switch. */
+	cloud_backups: CloudBackups,
+	/**
+	 *  Why snapshot uploads wait, if they do ([ADR 0068]).
+	 * 
+	 *  [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+	 */
+	uploads_paused: UploadsPaused | null,
+	/**  The cloud backups modal waits: `Cloud::existing_snapshots` has what it shows. */
+	cloud_backups_prompt: boolean,
 };
 
 /**
@@ -864,13 +931,33 @@ export type CloudSyncChangedEvent_Serialize = CloudSyncChanged_Serialize;
  */
 export type CloudSyncChanged_Deserialize = {
 	status?: AccountStatus | null,
-	/**  The outbox rows that wait. */
+	/**
+	 *  The outbox rows that wait, without the snapshot uploads that wait behind a switch or a
+	 *  pause ([ADR 0068]).
+	 * 
+	 *  [ADR 0068]: ../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+	 */
 	pending: number,
 	last_synced_at?: number | null,
 	/**  Why the sync worker paused (a version mismatch, for example). Set by the worker. */
 	paused_reason?: string | null,
 	/**  The last error of a sync run, as a code. Set by the worker. */
 	last_error?: string | null,
+	/**
+	 *  The server stores saves (the last `server-info` read). The UI hides cloud backups while
+	 *  it is `false`. `false` without an account.
+	 */
+	save_storage: boolean,
+	/**  The global Cloud backups switch; `off` without an account. */
+	cloud_backups: CloudBackups,
+	/**  Why snapshot uploads wait, if they do. */
+	uploads_paused?: UploadsPaused | null,
+	/**
+	 *  The cloud backups modal waits ([ADR 0067]).
+	 * 
+	 *  [ADR 0067]: ../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	cloud_backups_prompt: boolean,
 };
 
 /**
@@ -882,13 +969,33 @@ export type CloudSyncChanged_Deserialize = {
  */
 export type CloudSyncChanged_Serialize = {
 	status: AccountStatus | null,
-	/**  The outbox rows that wait. */
+	/**
+	 *  The outbox rows that wait, without the snapshot uploads that wait behind a switch or a
+	 *  pause ([ADR 0068]).
+	 * 
+	 *  [ADR 0068]: ../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+	 */
 	pending: number,
 	last_synced_at: number | null,
 	/**  Why the sync worker paused (a version mismatch, for example). Set by the worker. */
 	paused_reason: string | null,
 	/**  The last error of a sync run, as a code. Set by the worker. */
 	last_error: string | null,
+	/**
+	 *  The server stores saves (the last `server-info` read). The UI hides cloud backups while
+	 *  it is `false`. `false` without an account.
+	 */
+	save_storage: boolean,
+	/**  The global Cloud backups switch; `off` without an account. */
+	cloud_backups: CloudBackups,
+	/**  Why snapshot uploads wait, if they do. */
+	uploads_paused: UploadsPaused | null,
+	/**
+	 *  The cloud backups modal waits ([ADR 0067]).
+	 * 
+	 *  [ADR 0067]: ../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	cloud_backups_prompt: boolean,
 };
 
 /**
@@ -2457,7 +2564,14 @@ export type SnapshotTrigger =
 /**  `backups_snapshot_create`. */
 "manual" | 
 /**  Before a restore writes: the undo of the restore. */
-"pre_restore";
+"pre_restore" | 
+/**
+ *  The local copy of a server snapshot that a cloud restore downloaded ([ADR 0067]). It is
+ *  synced from the start and never uploads; the manual retention policy covers it.
+ * 
+ *  [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+ */
+"cloud_restore";
 
 /**  A row of `backup_snapshot`. */
 export type Snapshot_Deserialize = {
@@ -2699,6 +2813,18 @@ export type UpdateStatus_Serialize = {
 	/**  The size of the package, or `null` when the server did not say. */
 	total_bytes: number | null,
 };
+
+/**
+ *  Why snapshot uploads wait ([ADR 0068] § The failure matrix): the server answered `403` with
+ *  this code. The other sync steps go on.
+ * 
+ *  [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+ */
+export type UploadsPaused = 
+/**  `devices.upload_not_allowed`: the device lost `can_upload`. */
+"upload_not_allowed" | 
+/**  `storage.quota_exceeded`. */
+"quota_exceeded";
 
 /**
  *  One of the user's games on the server: `GET /api/v1/user-games` (a list), and inside the resolve and map

@@ -184,6 +184,7 @@ fn same_backup_config(a: &BackupConfig, b: &BackupConfig) -> bool {
         && a.manual_keep_last == b.manual_keep_last
         && a.manual_keep_days == b.manual_keep_days
         && a.manual_keep_rule == b.manual_keep_rule
+        && a.cloud_sync == b.cloud_sync
 }
 
 /// Why a session is out of bounds, if it is: the cloud's bounds, and no end after `now`. The

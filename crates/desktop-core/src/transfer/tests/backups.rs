@@ -29,6 +29,7 @@ fn backup(game: u128, save_path: &str) -> Value {
         "manual_keep_last": null,
         "manual_keep_days": 90,
         "manual_keep_rule": "or",
+        "cloud_sync": false,
         "created_at": 2_000,
         "updated_at": 3_000,
     })
@@ -110,6 +111,7 @@ async fn a_version_2_file_round_trips_its_backup_configs() {
     config.auto_keep_last = Some(4);
     config.auto_keep_rule = crate::backups::KeepRule::And;
     config.manual_keep_days = Some(12);
+    config.cloud_sync = false;
     config.updated_at = Some(9);
     {
         let mut conn = source.pool().acquire().await.expect("conn");
@@ -122,6 +124,7 @@ async fn a_version_2_file_round_trips_its_backup_configs() {
     assert_eq!(file["version"], 2);
     assert_eq!(file["backup_configs"].as_array().map(Vec::len), Some(1));
     assert_eq!(file["backup_configs"][0]["save_path"], "/games/hades/saves");
+    assert_eq!(file["backup_configs"][0]["cloud_sync"], false);
     // Nothing of the snapshots or the root.
     assert!(!export.text.contains("snapshot"));
     assert!(!export.text.contains("root_dir"));
@@ -349,7 +352,14 @@ fn a_config_value_out_of_range_refuses_the_file() {
     // An unknown field, and two configs for one game.
     let mut file = base_v2();
     let mut entry = backup(1, "/games/saves");
-    entry["cloud_sync"] = json!(true);
+    entry["cloud_upload"] = json!(true);
+    push(&mut file, "backup_configs", entry);
+    assert_eq!(field_of(&refused(&file)).as_deref(), Some("cloud_upload"));
+    // `cloud_sync` must be a boolean.
+    let mut file = base_v2();
+    push(&mut file, "games", game(1, "Hades"));
+    let mut entry = backup(1, "/games/saves");
+    entry["cloud_sync"] = json!(1);
     push(&mut file, "backup_configs", entry);
     assert_eq!(field_of(&refused(&file)).as_deref(), Some("cloud_sync"));
     let mut file = base_v2();

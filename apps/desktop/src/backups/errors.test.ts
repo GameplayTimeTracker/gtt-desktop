@@ -181,7 +181,8 @@ describe('the words', () => {
     expect(triggerWord('auto')).toBe('Automatic')
     expect(triggerWord('manual')).toBe('Manual')
     expect(triggerWord('pre_restore')).toBe('Before restore')
-    expect(triggerWord('cloud_restore')).toBe('cloud_restore')
+    expect(triggerWord('cloud_restore')).toBe('From the cloud')
+    expect(triggerWord('future_trigger')).toBe('future_trigger')
   })
 
   it('gives a phrase for every skip reason', () => {

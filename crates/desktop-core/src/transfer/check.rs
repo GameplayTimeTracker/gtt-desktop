@@ -551,6 +551,7 @@ fn check_backup_configs(
         optional_timestamp(at.field("updated_at"), entry.updated_at)?;
         let mut config = BackupConfig::new(game_id, entry.save_path, entry.created_at);
         config.updated_at = entry.updated_at;
+        config.cloud_sync = entry.cloud_sync;
         let fields: [(&str, BackupConfigPatch); 10] = [
             (
                 "include_globs",

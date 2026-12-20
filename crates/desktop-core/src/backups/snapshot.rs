@@ -33,6 +33,7 @@ use super::root::BackupsRoot;
 use super::save_path::{self, SavePathContext, SavePathError};
 use super::walk::{self, Skipped, SnapshotSkipReason, SnapshotSkippedFile, Walk, WalkedFile};
 use super::{BackupConfig, BackupFailure, Backups, blocking, load_config, rejected};
+use crate::cloud::outbox;
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{BackupOperation, SessionEnded};
@@ -57,6 +58,11 @@ pub enum SnapshotTrigger {
     Manual,
     /// Before a restore writes: the undo of the restore.
     PreRestore,
+    /// The local copy of a server snapshot that a cloud restore downloaded ([ADR 0067]). It is
+    /// synced from the start and never uploads; the manual retention policy covers it.
+    ///
+    /// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+    CloudRestore,
 }
 
 impl SnapshotTrigger {
@@ -65,6 +71,7 @@ impl SnapshotTrigger {
             Self::Auto => "auto",
             Self::Manual => "manual",
             Self::PreRestore => "pre_restore",
+            Self::CloudRestore => "cloud_restore",
         }
     }
 
@@ -72,20 +79,22 @@ impl SnapshotTrigger {
         match text {
             "auto" => Self::Auto,
             "pre_restore" => Self::PreRestore,
-            // The CHECK constraint allows only these three.
+            "cloud_restore" => Self::CloudRestore,
+            // The CHECK constraint allows only these four.
             _ => Self::Manual,
         }
     }
 }
 
 impl From<SnapshotTrigger> for protocol::saves::SnapshotTrigger {
-    /// The shared trigger, for retention ([`protocol::saves::snapshots_to_expire`]). The local
-    /// database has no `cloud_restore` snapshot yet.
+    /// The shared trigger, for retention ([`protocol::saves::snapshots_to_expire`]) and the
+    /// commit of an upload.
     fn from(trigger: SnapshotTrigger) -> Self {
         match trigger {
             SnapshotTrigger::Auto => Self::Auto,
             SnapshotTrigger::Manual => Self::Manual,
             SnapshotTrigger::PreRestore => Self::PreRestore,
+            SnapshotTrigger::CloudRestore => Self::CloudRestore,
         }
     }
 }
@@ -510,12 +519,18 @@ fn capture_file(
     })
 }
 
-/// Inserts the blobs, the snapshot and its files in one transaction.
+/// Inserts the blobs, the snapshot and its files in one transaction, with its cloud state
+/// ([ADR 0067]): a `cloud_restore` snapshot gets `cloud_synced_at` = its `created_at` and never
+/// uploads; any other trigger goes into the outbox (`snapshot.upload`) for every account that
+/// takes snapshots ([`outbox::snapshot_created`]). Returns the snapshot, and whether an outbox row
+/// was written.
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 async fn insert_snapshot(
     pool: &SqlitePool,
     request: &Request,
     captured: &Captured,
-) -> CoreResult<Snapshot> {
+) -> CoreResult<(Snapshot, bool)> {
     let now = db::now();
     let snapshot = Snapshot {
         id: SnapshotId::generate(),
@@ -550,11 +565,13 @@ async fn insert_snapshot(
             .execute(&mut *conn)
             .await?;
         }
+        let cloud_synced_at = (snapshot.trigger == SnapshotTrigger::CloudRestore).then_some(now);
         // The session may have been deleted since it ended.
         sqlx::query(
             "INSERT INTO backup_snapshot (id, game_id, session_id, trigger, note, file_count,
-                 total_size, skipped_count, created_at)
-             VALUES (?1, ?2, (SELECT id FROM game_session WHERE id = ?3), ?4, ?5, ?6, ?7, ?8, ?9)",
+                 total_size, skipped_count, created_at, cloud_synced_at)
+             VALUES (?1, ?2, (SELECT id FROM game_session WHERE id = ?3), ?4, ?5, ?6, ?7, ?8, ?9,
+                     ?10)",
         )
         .bind(snapshot.id)
         .bind(snapshot.game_id)
@@ -565,6 +582,7 @@ async fn insert_snapshot(
         .bind(snapshot.total_size)
         .bind(snapshot.skipped_count)
         .bind(snapshot.created_at)
+        .bind(cloud_synced_at)
         .execute(&mut *conn)
         .await?;
         for row in &captured.rows {
@@ -585,10 +603,18 @@ async fn insert_snapshot(
                 .bind(snapshot.id)
                 .fetch_one(&mut *conn)
                 .await?;
-        Ok(Snapshot {
-            session_id,
-            ..snapshot.clone()
-        })
+        let queued = if cloud_synced_at.is_none() {
+            outbox::snapshot_created(conn, snapshot.id, snapshot.game_id, now).await?
+        } else {
+            false
+        };
+        Ok((
+            Snapshot {
+                session_id,
+                ..snapshot.clone()
+            },
+            queued,
+        ))
     })
     .await
 }
@@ -651,6 +677,30 @@ impl Backups {
         let created = self.create_locked(&guard, request).await?;
         created.ok_or_else(|| CoreError::Internal {
             detail: "a manual snapshot was not created".to_owned(),
+        })
+    }
+
+    /// A snapshot with any trigger, as a manual one is made, for tests: a `cloud_restore`
+    /// snapshot goes through the same insert as the cloud restore's.
+    #[cfg(test)]
+    pub(crate) async fn snapshot_create_as(
+        &self,
+        game_id: GameId,
+        trigger: SnapshotTrigger,
+    ) -> CoreResult<SnapshotCreated> {
+        let key = OperationKey::game(game_id, OperationKind::Snapshot);
+        let Acquired::Run(guard) = self.lock.acquire(key, Admission::Refuse).await? else {
+            return Err(BackupFailure::Busy.into());
+        };
+        let request = Request {
+            game_id,
+            trigger,
+            note: None,
+            session_id: None,
+        };
+        let created = self.create_locked(&guard, request).await?;
+        created.ok_or_else(|| CoreError::Internal {
+            detail: "the snapshot was not created".to_owned(),
         })
     }
 
@@ -790,7 +840,10 @@ impl Backups {
         }
         #[cfg(test)]
         self.pause_before_insert().await;
-        let snapshot = insert_snapshot(&self.pool, request, &captured).await?;
+        let (snapshot, queued) = insert_snapshot(&self.pool, request, &captured).await?;
+        if queued {
+            self.events.outbox_written();
+        }
         tracing::info!(
             game_id = %request.game_id,
             trigger = request.trigger.as_str(),

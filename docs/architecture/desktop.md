@@ -1540,7 +1540,8 @@ written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", wi
     running sessions, `startup.launch_on_login`, internal state (the backups root too), snapshots and blobs. Only
     registry settings are exported.
   - `backup_configs` holds one entry for each game with a save backup config: the columns of `game_backup_config`
-    ([ADR 0031]). The writer always writes version 2.
+    ([ADR 0031]), with the game's cloud backups toggle `cloud_sync` since D1. That field came without a version
+    bump: no build that writes version 2 was released ([ADR 0067]). The writer always writes version 2.
   - Absolute paths are exported as they are.
   - The file is written to a temporary file in the chosen folder and then renamed. On Unix the temporary file is
     created with mode `0600`, whatever the umask, so the export (the whole library) is readable by the user only, like

@@ -9,6 +9,7 @@
 //!   listener.
 //! - [`sync`]: the sync worker, its runs, the backfill and the session sync setting.
 //! - [`identify`]: the Identify game flow (candidates, user games, `:map`).
+//! - [`backups`]: the cloud backups switches and the existing snapshots ([ADR 0067]).
 //! - [`proxy`]: the server's SGDB proxy as an `SgdbSource`.
 //!
 //! The repositories have no network. Every function takes the caller's connection, so that a
@@ -23,8 +24,10 @@
 //! [ADR 0044]: ../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 //! [ADR 0045]: ../../../docs/decisions/0045-game-identity-and-mapping.md
 //! [ADR 0047]: ../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+//! [ADR 0067]: ../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
 pub mod accounts;
+pub mod backups;
 pub(crate) mod http;
 pub mod identify;
 pub(crate) mod loopback;
@@ -38,6 +41,8 @@ pub mod sync;
 pub mod url;
 
 #[cfg(test)]
+mod backups_tests;
+#[cfg(test)]
 mod fake_server;
 #[cfg(test)]
 mod service_tests;
@@ -47,8 +52,10 @@ mod sync_tests;
 mod tests;
 
 pub use self::accounts::{
-    AccountStatus, BackfillChoice, CloudAccount, NewCloudAccount, SessionSync,
+    AccountStatus, BackfillChoice, CloudAccount, CloudBackups, ExistingSnapshotsChoice,
+    NewCloudAccount, SessionSync, UploadsPaused,
 };
+pub use self::backups::ExistingSnapshots;
 pub use self::identify::{GameCandidates, MapChoice, UnidentifiedGame};
 pub use self::mapping::GameMapping;
 pub use self::outbox::{Jitter, OutboxEntry, OutboxKind, SystemJitter};

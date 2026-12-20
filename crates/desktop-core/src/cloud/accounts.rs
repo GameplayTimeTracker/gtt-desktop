@@ -72,12 +72,65 @@ pub enum BackfillChoice {
     None,
 }
 
+/// The global **Cloud backups** switch ([ADR 0067]).
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, sqlx::Type,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum CloudBackups {
+    On,
+    Off,
+}
+
+impl CloudBackups {
+    #[must_use]
+    pub const fn from_bool(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+}
+
+/// The answer of the cloud backups modal about the snapshots that existed when the switch first
+/// turned on ([ADR 0067] § Existing snapshots).
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, sqlx::Type,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum ExistingSnapshotsChoice {
+    /// The newest existing snapshot of each game goes into the outbox.
+    Upload,
+    /// Nothing old uploads; only new snapshots do.
+    Skip,
+}
+
+/// Why snapshot uploads wait ([ADR 0068] § The failure matrix): the server answered `403` with
+/// this code. The other sync steps go on.
+///
+/// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, sqlx::Type,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum UploadsPaused {
+    /// `devices.upload_not_allowed`: the device lost `can_upload`.
+    UploadNotAllowed,
+    /// `storage.quota_exceeded`.
+    QuotaExceeded,
+}
+
 /// The columns of [`CloudAccount`], in its field order.
 macro_rules! account_columns {
     () => {
         "id, local_user_id, server_url, remote_user_id, remote_device_id, display_name, status,
-         plain_http_acknowledged, session_sync, backfill_choice, last_connected_at,
-         last_synced_at, created_at, updated_at"
+         plain_http_acknowledged, session_sync, backfill_choice, save_storage, cloud_backups,
+         cloud_backups_since, existing_snapshots_choice, uploads_paused, uploads_paused_at,
+         last_connected_at, last_synced_at, created_at, updated_at"
     };
 }
 
@@ -98,10 +151,38 @@ pub struct CloudAccount {
     pub session_sync: SessionSync,
     /// `None` until the user answers the backfill question (migration 0009).
     pub backfill_choice: Option<BackfillChoice>,
+    /// The last `ServerInfo.save_storage` that the desktop read; `false` until then (migration
+    /// 0010).
+    pub save_storage: bool,
+    /// The global Cloud backups switch.
+    pub cloud_backups: CloudBackups,
+    /// When the switch first turned on; `None` = never. Snapshots made before it are "existing".
+    pub cloud_backups_since: Option<Timestamp>,
+    /// The answer of the cloud backups modal; `None` = not answered.
+    pub existing_snapshots_choice: Option<ExistingSnapshotsChoice>,
+    /// Why snapshot uploads wait; `None` = not paused.
+    pub uploads_paused: Option<UploadsPaused>,
+    pub uploads_paused_at: Option<Timestamp>,
     pub last_connected_at: Option<Timestamp>,
     pub last_synced_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Option<Timestamp>,
+}
+
+impl CloudAccount {
+    /// Whether the cloud backups modal waits ([ADR 0067]): the server has save storage, the
+    /// switch turned on once, the modal is not answered, and the backfill question is (it comes
+    /// first). Only for an account that takes changes: a disconnected account asks nothing.
+    ///
+    /// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+    #[must_use]
+    pub fn cloud_backups_prompt(&self) -> bool {
+        self.status.queues_changes()
+            && self.save_storage
+            && self.cloud_backups_since.is_some()
+            && self.existing_snapshots_choice.is_none()
+            && self.backfill_choice.is_some()
+    }
 }
 
 /// What a pairing tells the desktop about its account ([ADR 0044] § After the callback).
@@ -292,6 +373,119 @@ pub async fn set_backfill_choice(
     )
     .bind(id)
     .bind(choice)
+    .bind(now)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(updated > 0)
+}
+
+/// Records `ServerInfo.save_storage` as the desktop read it (a sync run, a pairing). The first
+/// time it is `true` while the switch never was on, the global Cloud backups switch turns on and
+/// `cloud_backups_since` is set to `now`, in the caller's transaction; never again after that,
+/// so a user who turned it off keeps it off ([ADR 0067]). `false` keeps every other column.
+/// Returns whether the switch turned on now. `updated_at` stays: this is what the server said,
+/// not an edit.
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+pub async fn record_save_storage(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    save_storage: bool,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    sqlx::query("UPDATE cloud_accounts SET save_storage = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(save_storage)
+        .execute(&mut *conn)
+        .await?;
+    if !save_storage {
+        return Ok(false);
+    }
+    let turned_on = sqlx::query(
+        "UPDATE cloud_accounts SET cloud_backups = 'on', cloud_backups_since = ?2
+         WHERE id = ?1 AND cloud_backups_since IS NULL",
+    )
+    .bind(id)
+    .bind(now)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(turned_on > 0)
+}
+
+/// Turns the global Cloud backups switch on or off. Returns the value it had before, or `None`
+/// if there is no such account. Turning it on also sets `cloud_backups_since` if it was never
+/// set. Turning it off keeps the waiting `snapshot.upload` rows ([ADR 0067]).
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+pub async fn set_cloud_backups(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    cloud_backups: CloudBackups,
+    now: Timestamp,
+) -> CoreResult<Option<CloudBackups>> {
+    let before: Option<CloudBackups> =
+        sqlx::query_scalar("SELECT cloud_backups FROM cloud_accounts WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if before.is_none() {
+        return Ok(None);
+    }
+    sqlx::query(
+        "UPDATE cloud_accounts
+         SET cloud_backups = ?2,
+             cloud_backups_since = CASE WHEN ?2 = 'on' THEN coalesce(cloud_backups_since, ?3)
+                                        ELSE cloud_backups_since END,
+             updated_at = ?3
+         WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(cloud_backups)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(before)
+}
+
+/// Records the answer of the cloud backups modal. Returns `false` if there is no such account.
+pub async fn set_existing_snapshots_choice(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    choice: ExistingSnapshotsChoice,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    let updated = sqlx::query(
+        "UPDATE cloud_accounts SET existing_snapshots_choice = ?2, updated_at = ?3 WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(choice)
+    .bind(now)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(updated > 0)
+}
+
+/// Pauses snapshot uploads with `reason` at `now`, or with `None` ends the pause ([ADR 0068]).
+/// `uploads_paused_at` is `now` (the worker tries again an hour after it), or `NULL`. Returns `false` if there is no such account. `updated_at` stays: this is what the server said,
+/// not an edit.
+///
+/// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+pub async fn set_uploads_paused(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    reason: Option<UploadsPaused>,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    let updated = sqlx::query(
+        "UPDATE cloud_accounts
+         SET uploads_paused = ?2, uploads_paused_at = CASE WHEN ?2 IS NULL THEN NULL ELSE ?3 END
+         WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(reason)
     .bind(now)
     .execute(conn)
     .await?

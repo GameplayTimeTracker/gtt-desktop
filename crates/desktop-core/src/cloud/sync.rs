@@ -39,6 +39,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use protocol::saves::GameRetention;
 use protocol::{
     ImportedOffset, ResolveItem, ResolveRequest, ResolveResponse, ResolveResult, SessionResult,
     SessionUpsert, SessionsBatchRequest, SessionsBatchResponse, TombstonesRequest,
@@ -290,17 +291,30 @@ pub(super) struct CloudGame {
     pub(super) imported_seconds: i64,
     pub(super) legacy_key: Option<Uuid>,
     pub(super) is_deleted: bool,
+    /// The two policies of the game's backup config; `None` without a config ([ADR 0067]).
+    ///
+    /// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+    #[sqlx(skip)]
+    pub(super) retention: Option<GameRetention>,
 }
 
 impl CloudGame {
     pub(super) async fn load(conn: &mut SqliteConnection, id: GameId) -> CoreResult<Option<Self>> {
-        Ok(sqlx::query_as(
+        let game: Option<Self> = sqlx::query_as(
             "SELECT id, name, sgdb_id, imported_seconds, legacy_key, is_deleted
              FROM game WHERE id = ?1",
         )
         .bind(id)
-        .fetch_optional(conn)
-        .await?)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(mut game) = game else {
+            return Ok(None);
+        };
+        game.retention = crate::backups::load_config(conn, id)
+            .await?
+            .as_ref()
+            .map(crate::backups::retention_of);
+        Ok(Some(game))
     }
 
     /// The legacy playtime to send: only with a `legacy_key` and more than 0 seconds. The server
@@ -325,8 +339,7 @@ impl CloudGame {
             name: self.name.trim().to_owned(),
             sgdb_id: self.sgdb(),
             imported: self.imported(),
-            // A later D1 step sends the game's backup config (ADR 0067).
-            retention: None,
+            retention: self.retention,
         }
     }
 }
@@ -846,7 +859,8 @@ impl Cloud {
         }
     }
 
-    /// `server-info`: the versions, and whether the SGDB proxy is on.
+    /// `server-info`: the versions, whether the SGDB proxy is on, and whether the server stores
+    /// saves.
     async fn check_versions(&self, account: &CloudAccount) -> Result<(), RunError> {
         let server = ServerUrl::from_stored(&account.server_url)?;
         let info = match self.client().server_info(&server).await {
@@ -867,6 +881,27 @@ impl Cloud {
             return Err(RunError::Pause(error.code()));
         }
         self.sync_shared().lock().proxy = Some((info.sgdb_proxy, Instant::now()));
+        self.record_save_storage(account, info.save_storage).await?;
+        Ok(())
+    }
+
+    /// Stores `ServerInfo.save_storage` on the account when it changed, or when it turns the
+    /// global switch on for the first time ([`accounts::record_save_storage`]).
+    async fn record_save_storage(
+        &self,
+        account: &CloudAccount,
+        save_storage: bool,
+    ) -> CoreResult<()> {
+        let first_on = save_storage && account.cloud_backups_since.is_none();
+        if account.save_storage == save_storage && !first_on {
+            return Ok(());
+        }
+        let now = db::now();
+        let turned_on = crate::games::write_tx(self.pool(), async |conn| {
+            accounts::record_save_storage(conn, account.id, save_storage, now).await
+        })
+        .await?;
+        tracing::info!(save_storage, turned_on, "the server's save storage changed");
         Ok(())
     }
 

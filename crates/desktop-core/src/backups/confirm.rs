@@ -90,6 +90,7 @@ pub(crate) const fn trigger_label(trigger: SnapshotTrigger) -> &'static str {
         SnapshotTrigger::Auto => "Automatic, after a session",
         SnapshotTrigger::Manual => "Manual",
         SnapshotTrigger::PreRestore => "Before a restore",
+        SnapshotTrigger::CloudRestore => "From the cloud",
     }
 }
 

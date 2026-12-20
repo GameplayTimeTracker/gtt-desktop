@@ -232,7 +232,9 @@ flowchart TD
   failed call, leaves it as it was.
 - **Games that need identifying** are the games that are not deleted, have no mapping and have no `game.resolve` row.
   The worker drops the row of a `needs_decision` answer, so nothing else is stored.
-- The worker emits `cloud-sync-changed` with `{ status, pending, last_synced_at, paused_reason?, last_error? }`. The UI
+- The worker emits `cloud-sync-changed` with `{ status, pending, last_synced_at, paused_reason?, last_error?,
+  save_storage, cloud_backups, uploads_paused?, cloud_backups_prompt }`; `pending` leaves out the snapshot uploads that
+  wait behind a switch or a pause ([ADR 0068]). The UI
   shows "N changes waiting" in Settings → Cloud, and a small indicator in the app header while N is above 0.
 
 ## Snapshots

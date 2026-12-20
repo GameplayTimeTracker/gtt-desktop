@@ -256,8 +256,7 @@ impl Cloud {
             target,
             name: local.name.trim().to_owned(),
             imported: local.imported(),
-            // A later D1 step sends the game's backup config (ADR 0067).
-            retention: None,
+            retention: local.retention,
         };
         let answer: MapResponse = self
             .api(&request, Some(&body))

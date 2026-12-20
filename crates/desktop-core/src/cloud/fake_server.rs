@@ -325,6 +325,11 @@ impl FakeServer {
         f(&mut self.state.lock().expect("lock"))
     }
 
+    /// Sets `save_storage` of the `server-info` answer.
+    pub(crate) fn set_save_storage(&self, on: bool) {
+        self.with(|s| s.info.save_storage = on);
+    }
+
     /// What the consent page's approval does: a code for this challenge.
     fn issue_code(&self, challenge: &str, device_name: &str) -> String {
         self.with(|s| {

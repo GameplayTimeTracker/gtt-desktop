@@ -728,6 +728,7 @@ async fn export_in(
                 manual_keep_last: c.manual_keep_last,
                 manual_keep_days: c.manual_keep_days,
                 manual_keep_rule: c.manual_keep_rule,
+                cloud_sync: c.cloud_sync,
                 created_at: c.created_at,
                 updated_at: c.updated_at,
             });

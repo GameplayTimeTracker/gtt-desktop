@@ -81,6 +81,7 @@ pub use self::restore::{
     MAX_PREVIEW_DELETES, RESTORE_TMP_SUFFIX, RestoreOutcome, RestorePreview, RestoreSummary,
     RestoringGames,
 };
+pub(crate) use self::retention::retention_of;
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
 pub use self::root_move::{RootChangeOutcome, RootRejectReason};
 use self::save_path::{KnownFolders, SavePathContext, SavePathError, SavePathReason};
@@ -241,7 +242,7 @@ macro_rules! config_columns {
     () => {
         "game_id, save_path, include_globs, exclude_globs, auto_enabled, min_session_minutes,
          auto_keep_last, auto_keep_days, auto_keep_rule, manual_keep_last, manual_keep_days,
-         manual_keep_rule, created_at, updated_at"
+         manual_keep_rule, cloud_sync, created_at, updated_at"
     };
 }
 
@@ -259,6 +260,7 @@ struct ConfigRow {
     manual_keep_last: Option<i64>,
     manual_keep_days: Option<i64>,
     manual_keep_rule: String,
+    cloud_sync: bool,
     created_at: i64,
     updated_at: Option<i64>,
 }
@@ -279,6 +281,7 @@ impl From<ConfigRow> for BackupConfig {
             manual_keep_last: row.manual_keep_last,
             manual_keep_days: row.manual_keep_days,
             manual_keep_rule: KeepRule::parse(&row.manual_keep_rule).unwrap_or_default(),
+            cloud_sync: row.cloud_sync,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
@@ -309,8 +312,9 @@ pub(crate) async fn store_config(
     sqlx::query(
         "INSERT INTO game_backup_config (game_id, save_path, include_globs, exclude_globs,
              auto_enabled, min_session_minutes, auto_keep_last, auto_keep_days, auto_keep_rule,
-             manual_keep_last, manual_keep_days, manual_keep_rule, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             manual_keep_last, manual_keep_days, manual_keep_rule, cloud_sync, created_at,
+             updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (game_id) DO UPDATE SET
              save_path = excluded.save_path,
              include_globs = excluded.include_globs,
@@ -323,6 +327,7 @@ pub(crate) async fn store_config(
              manual_keep_last = excluded.manual_keep_last,
              manual_keep_days = excluded.manual_keep_days,
              manual_keep_rule = excluded.manual_keep_rule,
+             cloud_sync = excluded.cloud_sync,
              updated_at = excluded.updated_at",
     )
     .bind(config.game_id)
@@ -337,6 +342,7 @@ pub(crate) async fn store_config(
     .bind(config.manual_keep_last)
     .bind(config.manual_keep_days)
     .bind(config.manual_keep_rule.as_str())
+    .bind(config.cloud_sync)
     .bind(config.created_at)
     .bind(config.updated_at)
     .execute(conn)
@@ -578,6 +584,49 @@ impl Backups {
         })
         .await?;
         self.emit_changed(game_id);
+        Ok(config)
+    }
+
+    /// `backups_config_set_cloud_sync`: turns the game's cloud backups toggle on or off
+    /// ([ADR 0067]). Turning it on queues the game's newest snapshot (`snapshot.upload`) for every
+    /// account that takes snapshots, when that snapshot is not synced, not a `cloud_restore`
+    /// snapshot and not queued already. Turning it off keeps the waiting rows: they wait until it
+    /// is on again. Setting the value it has changes nothing. Emits `backups-changed`, and
+    /// `cloud-sync-changed` through the sync worker (the waiting changes may change).
+    ///
+    /// # Errors
+    ///
+    /// `game.not_found` for an unknown or soft-deleted game; `backups.no_config` when the game has
+    /// no config.
+    ///
+    /// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+    pub async fn set_cloud_sync(&self, game_id: GameId, on: bool) -> CoreResult<BackupConfig> {
+        let (config, changed, queued) =
+            crate::games::write_tx(&self.pool, async |conn: &mut SqliteConnection| {
+                require_game(conn, game_id).await?;
+                let mut config = load_config(conn, game_id)
+                    .await?
+                    .ok_or_else(|| CoreError::from(BackupFailure::NoConfig))?;
+                if config.cloud_sync == on {
+                    return Ok((config, false, 0));
+                }
+                let now = db::now();
+                config.cloud_sync = on;
+                config.updated_at = Some(now);
+                store_config(conn, &config).await?;
+                let queued = if on {
+                    crate::cloud::outbox::game_cloud_sync_on(conn, game_id, now).await?
+                } else {
+                    0
+                };
+                Ok((config, true, queued))
+            })
+            .await?;
+        if changed {
+            tracing::info!(%game_id, on, queued, "the game's cloud backups changed");
+            self.emit_changed(game_id);
+            self.events.outbox_written();
+        }
         Ok(config)
     }
 

@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::cloud::AccountStatus;
+use crate::cloud::{AccountStatus, CloudBackups, UploadsPaused};
 use crate::ids::{GameId, SessionId, ThemeProfileId};
 use crate::model::Timestamp;
 use crate::themes::{ColorScheme, ThemeMode};
@@ -107,13 +107,27 @@ pub struct BackupProgress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct CloudSyncChanged {
     pub status: Option<AccountStatus>,
-    /// The outbox rows that wait.
+    /// The outbox rows that wait, without the snapshot uploads that wait behind a switch or a
+    /// pause ([ADR 0068]).
+    ///
+    /// [ADR 0068]: ../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
     pub pending: u32,
     pub last_synced_at: Option<Timestamp>,
     /// Why the sync worker paused (a version mismatch, for example). Set by the worker.
     pub paused_reason: Option<String>,
     /// The last error of a sync run, as a code. Set by the worker.
     pub last_error: Option<String>,
+    /// The server stores saves (the last `server-info` read). The UI hides cloud backups while
+    /// it is `false`. `false` without an account.
+    pub save_storage: bool,
+    /// The global Cloud backups switch; `off` without an account.
+    pub cloud_backups: CloudBackups,
+    /// Why snapshot uploads wait, if they do.
+    pub uploads_paused: Option<UploadsPaused>,
+    /// The cloud backups modal waits ([ADR 0067]).
+    ///
+    /// [ADR 0067]: ../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+    pub cloud_backups_prompt: bool,
 }
 
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
@@ -373,6 +387,10 @@ mod tests {
             last_synced_at: None,
             paused_reason: None,
             last_error: None,
+            save_storage: true,
+            cloud_backups: CloudBackups::On,
+            uploads_paused: Some(UploadsPaused::QuotaExceeded),
+            cloud_backups_prompt: true,
         });
         let json = serde_json::to_value(&event).unwrap_or_default();
         assert_eq!(
@@ -385,6 +403,10 @@ mod tests {
                     "last_synced_at": null,
                     "paused_reason": null,
                     "last_error": null,
+                    "save_storage": true,
+                    "cloud_backups": "on",
+                    "uploads_paused": "quota_exceeded",
+                    "cloud_backups_prompt": true,
                 },
             })
         );

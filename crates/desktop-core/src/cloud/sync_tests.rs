@@ -33,7 +33,7 @@ impl Jitter for Fixed {
     }
 }
 
-fn timing() -> Timing {
+pub(super) fn timing() -> Timing {
     Timing {
         client: ClientLimits {
             timeout: Duration::from_secs(5),
@@ -56,7 +56,7 @@ fn timing() -> Timing {
     }
 }
 
-async fn setup() -> (Core, Cloud, FakeServer) {
+pub(super) async fn setup() -> (Core, Cloud, FakeServer) {
     let core = Core::open_temporary().await.expect("core");
     let cloud = Cloud::with_jitter(
         core.pool().clone(),
@@ -69,7 +69,7 @@ async fn setup() -> (Core, Cloud, FakeServer) {
     (core, cloud, FakeServer::start().await)
 }
 
-async fn connect(cloud: &Cloud, server: &FakeServer) {
+pub(super) async fn connect(cloud: &Cloud, server: &FakeServer) {
     let ui = FakeUi::new(server, true, Browser::Approve);
     cloud
         .connect_begin(&server.url, "PC", &ui)
@@ -77,7 +77,7 @@ async fn connect(cloud: &Cloud, server: &FakeServer) {
         .expect("connect");
 }
 
-async fn account(core: &Core) -> CloudAccount {
+pub(super) async fn account(core: &Core) -> CloudAccount {
     let mut conn = core.pool().acquire().await.expect("acquire");
     accounts::current(&mut conn)
         .await
@@ -144,7 +144,7 @@ async fn row_state(core: &Core, kind: OutboxKind, entity: Uuid) -> Option<(i64, 
     .expect("row")
 }
 
-async fn run(cloud: &Cloud) -> RunReport {
+pub(super) async fn run(cloud: &Cloud) -> RunReport {
     cloud.run(Trigger::Tick).await
 }
 

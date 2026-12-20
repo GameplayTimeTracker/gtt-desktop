@@ -314,8 +314,8 @@ pub(crate) async fn apply(
             "INSERT INTO game_backup_config (game_id, save_path, include_globs, exclude_globs,
                  auto_enabled, min_session_minutes, auto_keep_last, auto_keep_days,
                  auto_keep_rule, manual_keep_last, manual_keep_days, manual_keep_rule,
-                 created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 cloud_sync, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT (game_id) DO UPDATE SET
                  save_path = excluded.save_path,
                  include_globs = excluded.include_globs,
@@ -328,6 +328,7 @@ pub(crate) async fn apply(
                  manual_keep_last = excluded.manual_keep_last,
                  manual_keep_days = excluded.manual_keep_days,
                  manual_keep_rule = excluded.manual_keep_rule,
+                 cloud_sync = excluded.cloud_sync,
                  created_at = excluded.created_at,
                  updated_at = excluded.updated_at",
         )
@@ -343,6 +344,7 @@ pub(crate) async fn apply(
         .bind(config.manual_keep_last)
         .bind(config.manual_keep_days)
         .bind(config.manual_keep_rule.as_str())
+        .bind(config.cloud_sync)
         .bind(config.created_at)
         .bind(config.updated_at)
         .execute(&mut *conn)

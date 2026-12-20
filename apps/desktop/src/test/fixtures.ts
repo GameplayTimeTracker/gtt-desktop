@@ -85,6 +85,7 @@ export const backupConfig = (overrides: Partial<BackupConfig> = {}): BackupConfi
   manual_keep_last: null,
   manual_keep_days: null,
   manual_keep_rule: 'or',
+  cloud_sync: true,
   created_at: 1_700_000_000_000,
   updated_at: null,
   ...overrides,
