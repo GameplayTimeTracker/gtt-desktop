@@ -47,10 +47,10 @@ jobs:
           shared-key: test-${{ runner.os }}
           save-if: false
 
-      # tauri::generate_context! and rust-embed need these folders to exist. Empty is enough here.
-      - name: Create empty frontend folders
+      # tauri::generate_context! needs this folder to exist. Empty is enough here.
+      - name: Create the empty frontend folder
         shell: bash
-        run: mkdir -p apps/desktop/dist apps/cloud-web/dist
+        run: mkdir -p apps/desktop/dist
 
       # The inputs reach the shell as environment variables, never as script text.
       - name: cargo test
