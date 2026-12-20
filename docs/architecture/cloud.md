@@ -978,11 +978,12 @@ The desktop commits a snapshot only after all its blobs exist:
   - is relative (does not start with `/`) and uses only `/` as the separator
   - contains no control character (Unicode `Cc`: `U+0000` to `U+001F` and `U+007F` to `U+009F`), no `\` and no `:` (on
     Windows, `:` opens an alternate data stream)
+  - contains none of `< > " | ? *`, which Windows cannot store in a name (from `gtt-common` `v0.2.2`, [ADR 0067])
   - has no empty segment (`a//b`, `a/`)
   - has no `.` or `..` segment
   - has no segment that ends in a dot or a space
-  - has no segment that is a Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1` to `COM9`
-    and `LPT1` to `LPT9`, also with the superscript digits `¹`, `²` and `³` in place of 1 to 3. A segment is a device
+  - has no segment that is a Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9`
+    and `LPT0` to `LPT9` (`COM0` and `LPT0` from `v0.2.2`), also with the superscript digits `¹`, `²` and `³` in place of 1 to 3. A segment is a device
     name when the part before its first dot, without trailing spaces, is one, in any ASCII case: `con`, `Aux.txt`,
     `COM1 .log`, `lpt¹.x`
   - has no segment that holds a look-alike traversal. Some Windows extractors convert names to the ANSI code page with
@@ -993,8 +994,8 @@ The desktop commits a snapshot only after all its blobs exist:
     `a／..／b` and `ａ：b` are refused; names that merely use a full-width slash, as Japanese names often do
     (`セーブ／1.sav`), pass ([ADR 0066])
 
-  The desktop's own walk and restore add two rules that the server does not have: no `< > " | ? *`, and no `COM0` or
-  `LPT0`. A path that the desktop accepts therefore always passes here ([desktop.md § Restore](desktop.md#restore)).
+  The desktop's walk and restore call the same functions and no rules of their own, so the desktop and the server
+  refuse exactly the same paths ([ADR 0067], [desktop.md § Restore](desktop.md#restore)).
 - **Path conflicts.** Within one snapshot, two paths conflict when they are equal after folding, or when one, folded, is
   a folder of the other (`save` and `Save/slot1`): no filesystem holds a file and a folder of one name, and Windows
   ignores case while macOS ignores Unicode normalization. Folding is canonical decomposition (NFD), then Unicode
@@ -1579,3 +1580,4 @@ volumes:
 [ADR 0064]: ../decisions/0064-admin-storage-quotas-and-save-access.md
 [ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
+[ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md

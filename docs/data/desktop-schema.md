@@ -34,6 +34,12 @@ Table cloud_accounts {
   plain_http_acknowledged boolean [not null, default: false]
   session_sync varchar [not null, default: 'on', note: 'on | off (CHECK); off = no session goes into the outbox']
   backfill_choice varchar [null, note: 'all | from_now | none (CHECK); NULL = the backfill question is not answered yet']
+  save_storage boolean [not null, default: false, note: 'the last ServerInfo.save_storage the worker read (ADR 0067)']
+  cloud_backups varchar [not null, default: 'off', note: 'on | off (CHECK); the global Cloud backups switch (ADR 0067)']
+  cloud_backups_since timestamp [null, note: 'when the switch first turned on; NULL = never. Snapshots before it are "existing"']
+  existing_snapshots_choice varchar [null, note: 'upload | skip (CHECK); NULL = the cloud backups modal is not answered']
+  uploads_paused varchar [null, note: 'upload_not_allowed | quota_exceeded (CHECK); NULL = not paused (ADR 0068)']
+  uploads_paused_at timestamp [null]
   last_connected_at timestamp
   last_synced_at timestamp
   created_at timestamp [not null]
@@ -154,7 +160,7 @@ Table game_backup_config {
   manual_keep_last int [null, note: 'newest N, 1 to 1000; NULL = no count limit']
   manual_keep_days int [null, note: 'newer than X days, 1 to 3650; NULL = no age limit']
   manual_keep_rule varchar [not null, default: 'or', note: 'and | or; manual policy also covers pre_restore and cloud_restore']
-  cloud_sync boolean [not null, default: false, note: 'M7 (save sync) adds it; migration 0007 leaves it out']
+  cloud_sync boolean [not null, default: true, note: 'the game\'s cloud backups toggle; a snapshot uploads only when it and cloud_accounts.cloud_backups are on (migration 0010, ADR 0067)']
   created_at timestamp [not null]
   updated_at timestamp
 }
@@ -169,13 +175,13 @@ Table backup_snapshot {
   id uuid [primary key]
   game_id uuid [not null]
   session_id uuid [null, note: 'the session that triggered an auto backup']
-  trigger varchar [not null, note: 'auto | manual | pre_restore; cloud_restore from M7']
+  trigger varchar [not null, note: 'auto | manual | pre_restore | cloud_restore (migration 0010)']
   note varchar [null, note: '0 to 200 characters, manual snapshots only']
   file_count int [not null]
   total_size int [not null]
   skipped_count int [not null, default: 0, note: 'files the walk skipped: links, special files, invalid paths, case clashes, unreadable files']
   created_at timestamp [not null]
-  cloud_synced_at timestamp [null, note: 'M7 (save sync) adds it; migration 0007 leaves it out']
+  cloud_synced_at timestamp [null, note: 'when the server stored it; set at creation for cloud_restore (migration 0010, ADR 0067)']
 
   indexes {
     (game_id, created_at)
@@ -185,7 +191,7 @@ Table backup_snapshot {
 
 Table backup_snapshot_file {
   snapshot_id uuid [not null]
-  relative_path varchar [not null, note: '/-separated; passes the cloud path rules (cloud.md § Snapshots)']
+  relative_path varchar [not null, note: '/-separated; passes the shared path rules of protocol::saves (cloud.md § Snapshots)']
   sha256 char(64) [not null]
   size int [not null]
   mtime timestamp [not null]
@@ -282,7 +288,8 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 | `game_backup_config.created_at`                  | added     | Like every other table; the export carries it ([ADR 0031])                              |
 | `backup_blob`, `backup_snapshot`, `backup_snapshot_file` | new | Content-addressed local backups ([ADR 0006], [ADR 0028])                           |
 | `backup_snapshot.skipped_count`                  | added     | The snapshot list shows that a snapshot left files out ([ADR 0028])                     |
-| `game_backup_config.cloud_sync`, `backup_snapshot.cloud_synced_at` | deferred | Cloud columns; migration 0007 leaves them out, and M7 (save sync) adds them     |
+| `game_backup_config.cloud_sync`, `backup_snapshot.cloud_synced_at` | added (0010) | Cloud columns: migration 0007 left them out, migration 0010 (D1) adds them. `cloud_sync` defaults to on, under a global switch ([ADR 0067]) |
+| `cloud_accounts.save_storage`, `cloud_backups`, `cloud_backups_since`, `existing_snapshots_choice`, `uploads_paused`, `uploads_paused_at` | added (0010) | The global Cloud backups switch, its one-time modal and the upload pauses belong to the server connection ([ADR 0067], [ADR 0068]) |
 | `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
 | `sync_outbox`                                    | new       | Offline-first sync ([sync.md](../architecture/sync.md))                                 |
 | `cloud_accounts.session_sync`                    | added     | The backfill choice **None**, and the session sync toggle in Settings → Cloud ([ADR 0047]) |
@@ -324,7 +331,7 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   - `backup_snapshot_file.sha256`: `ON DELETE RESTRICT`. Garbage collection can never delete the row of a blob that a
     snapshot references ([ADR 0029]).
   - The `CHECK` constraints repeat the ranges of [ADR 0028] and [ADR 0029], and `trigger` in `auto`, `manual`,
-    `pre_restore`.
+    `pre_restore` (migration 0010 adds `cloud_restore`).
 - **Totals.** The view `game_totals` (migration 0001) is the one place that computes a total: the seconds of every
   ended session plus `game.imported_seconds`. A running session does not count; the UI adds its clock. Stats by day
   never use the view, because `imported_seconds` has no date ([ADR 0022]).
@@ -355,7 +362,12 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   `none` or `NULL`). `From now on` changes no data, so the answer cannot be read from the outbox or from
   `session_sync`; without the column the desktop would ask again at every start. A new pairing with the same server
   keeps the answer. A pairing for another remote user makes a new account row, which asks again.
-- **Tables that no migration creates yet.** The cloud columns of the backup tables come with M7. M3 added no migration.
+- **Cloud backups (migration 0010).** Migration 0010 adds the cloud columns of the backup tables and of `cloud_accounts`
+  ([ADR 0067]). It rebuilds `backup_snapshot` to add `cloud_restore` to its `trigger` CHECK, because SQLite cannot
+  change a CHECK in place; no data is converted. `game_backup_config.cloud_sync` defaults to `1`: a snapshot uploads
+  only when the account's `cloud_backups` is also `on`. A `snapshot.upload` outbox row holds the upload progress of its
+  blobs in `payload` ([ADR 0068]).
+- M3 added no migration.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0006]: ../decisions/0006-content-addressed-backups.md
@@ -375,3 +387,5 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 [ADR 0044]: ../decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
+[ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+[ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md

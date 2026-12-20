@@ -72,5 +72,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0064 | [Admin storage: quotas and usage in S1, and save access behind the confirmation string with an unlock per admin and an audit entry for each unlock and download](0064-admin-storage-quotas-and-save-access.md) | Accepted |
 | 0065 | [The S1 web UI: saves per game with zip downloads, the trash, the retention editor, and the admin storage and save access pages](0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md) | Accepted, amended |
 | 0066 | [The S1 security review: a linear manifest check with commit slots, snapshot entries counted against the quota, no file deleted after an ambiguous commit, uncancellable chunk writes, and look-alike traversal refused](0066-s1-security-review-decisions.md) | Accepted |
+| 0067 | [D1 cloud backups: a global switch and a per-game toggle, the newest existing snapshot after one confirmation, only the shared path and retention rules, and cloud restore in the game page](0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md) | Accepted |
+| 0068 | [The upload worker and cloud restore: one blob at a time with the offset in the outbox row, pauses on the account for permission and quota, and downloads hashed under the root lock](0068-the-upload-worker-and-cloud-restore.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

@@ -1244,10 +1244,11 @@ deletes a blob that a snapshot in progress has just decided to reuse.
    Windows cannot hold both. A file whose name ends in `.gtt-restore.tmp` (the leftover of a restore that crashed) is
    skipped silently: not stored, not counted, not listed.
 
-   The path rules of the desktop are a little stricter than [cloud.md § Snapshots](cloud.md#snapshots): they also
-   refuse the characters `< > " | ? *` and the device names `COM0` and `LPT0`, which Microsoft lists as reserved.
-   Windows cannot store such a name, so a snapshot made on Linux would otherwise fail half way when it is restored
-   on Windows. The walk skips such files as `invalid_path`.
+   The path rules are the shared ones of `protocol::saves` ([cloud.md § Snapshots](cloud.md#snapshots)), the same
+   functions that the server calls ([ADR 0067]). They also refuse the characters `< > " | ? *` and the device names
+   `COM0` and `LPT0`: Windows cannot store such a name, so a snapshot made on Linux would otherwise fail half way when
+   it is restored on Windows. The walk skips such files as `invalid_path`. Two names that are equal after Unicode
+   normalization and lower-casing (the folded key of `protocol`) are a case clash.
 3. For each file, reuse the hash of the game's newest snapshot if `(relative_path, size, mtime)` is unchanged.
    Otherwise, stream the file through SHA-256.
 4. Copy each unknown blob to a `.tmp` file in `blobs/<aa>/`, hash it as it is copied, `fsync` it, then rename it to its
@@ -1269,10 +1270,11 @@ that the user starts next. Progress goes out as `backup-progress`, and every cha
 | `auto`        | On `session-ended`, if `game_backup_config.auto_enabled` is set and the session is at least `min_session_minutes` long. |
 | `manual`      | When the user asks, at any time (`backups_snapshot_create`).                                                              |
 | `pre_restore` | Always, before a restore writes, when the save folder has files, so a restore can be undone.                              |
+| `cloud_restore` | A cloud restore: the snapshot downloaded from the server, before the normal restore runs ([ADR 0068]). It never uploads. |
 
 The auto trigger listens from the start of the core to its shutdown. The shutdown stops it first: the sessions that
 the quit ends get no auto snapshot (the game may still run), and a snapshot that runs stops before its next file
-without writing a row. `cloud_restore` comes with cloud save sync. Deleting a snapshot by hand asks in a native dialog, because a script in
+without writing a row. Deleting a snapshot by hand asks in a native dialog, because a script in
 the page could otherwise delete every backup.
 
 ### Restore
@@ -1303,9 +1305,10 @@ flowchart TD
    too.
 3. Check that the save folder that the plan holds open still resolves to the checked path, then make the
    `pre_restore` snapshot.
-4. Validate every `relative_path` before any write: no `..`, no absolute paths, no drive prefixes, and the character
-   rules of the server ([cloud.md § Snapshots](cloud.md#snapshots)): no `:`, no Windows device names, and no segment
-   that ends in a dot or a space; and the desktop's stricter rules: no `< > " | ? *`, no `COM0` or `LPT0`.
+4. Validate every `relative_path` before any write with the shared rules of the server
+   ([cloud.md § Snapshots](cloud.md#snapshots), [ADR 0067]): `validate_snapshot_path` for each path and
+   `check_manifest` for the whole list, so no `..`, no absolute paths, no drive prefixes, no `:`, no `< > " | ? *`, no
+   Windows device names, no segment that ends in a dot or a space, no look-alike traversal and no conflicting names.
 5. Create and open directories one component at a time, from the handle of the parent, without following symlinks,
    junctions or other reparse points. If any existing component is one, stop the restore (`backups.unsafe_path`).
    Checking the resolved path string alone is not enough, because a symlink inside the save folder can point outside
@@ -1353,7 +1356,7 @@ Details of the implementation:
 Each game has two retention policies ([ADR 0029]):
 
 - one for **auto** snapshots
-- one for **manual** snapshots, which also covers `pre_restore` (and later `cloud_restore`) snapshots
+- one for **manual** snapshots, which also covers `pre_restore` and `cloud_restore` snapshots
 
 A policy has two optional limits (newest N: 1 to 1000; newer than X days: 1 to 3650) and a rule that joins them. The
 UI shows it as one sentence:
@@ -1370,7 +1373,8 @@ UI shows it as one sentence:
   deletes them.
 - The newest snapshot of a game is never deleted by retention, whatever the policy says.
 - The policies run after each new snapshot (for that game) and in a daily job (about 10 minutes after start, then
-  every 24 hours). The decision is a pure function. The daily job covers soft-deleted games too. A game without a
+  every 24 hours). The decision is the pure function `snapshots_to_expire` of `protocol::saves`, which the server
+  calls too ([ADR 0067]). The daily job covers soft-deleted games too. A game without a
   config (after `backups_config_clear`) has no policies, so retention deletes none of its snapshots. A `pre_restore`
   snapshot runs no retention at once: the restore may still read the blobs of the snapshot it restores, so it
   leaves retention to its own end or to the daily job.
@@ -1671,3 +1675,5 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
 [ADR 0052]: ../decisions/0052-a-private-blob-store-on-windows.md
+[ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+[ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md

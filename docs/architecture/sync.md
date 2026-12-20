@@ -41,7 +41,7 @@ server needs **Forget server** first (`cloud.account_exists`).
    `cloud_refresh.<cloud_account_id>` (the Linux fallback file rules of the SGDB key apply). The access token stays in
    memory. No token crosses IPC.
 6. The first sync starts: game mapping for every game that is not deleted, then the history backfill
-   ([§ Sessions](#sessions)). Snapshots follow in M7.
+   ([§ Sessions](#sessions)). With save storage, snapshots follow ([§ Snapshots](#snapshots)).
 
 - **Change address** needs an `https` address (`cloud.https_required`). The same address as the stored one does
   nothing: the outcome is `declined`, with no dialog. The server-info check runs first, without a token. A pairing for another remote
@@ -241,8 +241,12 @@ The server side of this section is built (S1, [ADR 0059] to [ADR 0066]; routes i
 [cloud.md § API routes (M7)](cloud.md#api-routes-m7)). The desktop side, the worker below, is **D1 and not built yet**:
 it describes what the desktop will do against these routes.
 
-1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the game's
-   backup config has `cloud_sync = true`.
+1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the account's global
+   **Cloud backups** switch (`cloud_backups`) and the game's toggle (`game_backup_config.cloud_sync`) are both on, the
+   account is `active` or `needs_reauth`, and the server has save storage. The switch turns on when the desktop first
+   sees save storage, and a modal says so and asks once whether to upload the newest existing snapshot of each game;
+   nothing older uploads ([ADR 0067]). A `cloud_restore` snapshot never uploads. The worker's details are in
+   [ADR 0068].
 2. The worker sends `POST /api/v1/blobs:check` with `{ hashes }`, at most 1 000 per call. The server answers
    `{ missing }`: each hash that the user has no blob for, once. For each blob that exists, the server also restarts its
    24-hour grace period, so garbage collection cannot delete it before the commit
@@ -338,3 +342,5 @@ downloads) is D1 and not built yet: those rows are its design.
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 [ADR 0059]: ../decisions/0059-save-sync-wire-types-their-release-and-the-save-storage-flag.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
+[ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+[ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
