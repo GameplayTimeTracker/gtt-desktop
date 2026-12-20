@@ -2,25 +2,33 @@
 //!
 //! - **The private DACL:** a protected DACL (no inheritance from the parent) with three entries,
 //!   each with full control (`FILE_ALL_ACCESS`) and inherited by every folder and file below
-//!   (`OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`): the current user, `SYSTEM` and
-//!   `BUILTIN\Administrators`. The owner is the current user. It is written as SDDL
-//!   ([`private_sddl`]) and turned into a security descriptor by
-//!   `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+//!   (`OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`): the current user (the token's user, also in
+//!   an elevated process), `SYSTEM` and `BUILTIN\Administrators`. A new `blobs/` is owned by the
+//!   current user. It is written as SDDL ([`private_sddl`]) and turned into a security
+//!   descriptor by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+//! - **The owner:** a folder counts as owned by the current user when its owner is the token's
+//!   user or the token's default owner ([`owner_is_mine`]). In an elevated process the default
+//!   owner is `Administrators`, which owns every folder that the process makes without naming an
+//!   owner. `Administrators` already has full control in the private DACL, so accepting it gives
+//!   no one more access. Any other owner, also another administrator's account, is refused.
 //! - **Creating `blobs/`:** the descriptor goes into `CreateDirectoryW` itself
 //!   ([`create_private_dir`]), so the folder is never open. The `<aa>/` folders inherit it.
 //! - **Opening `blobs/` to write** (a snapshot, GC, a root move): [`ensure_private`] reads the
 //!   owner and the DACL through the folder's handle (`GetSecurityInfo`) and decides
 //!   ([`decide`]): the private DACL stays; another DACL of a folder that the current user owns is
-//!   set again (`SetSecurityInfo` with `PROTECTED_DACL_SECURITY_INFORMATION`, on a handle that
-//!   `ReOpenFile` opens on the same folder with `WRITE_DAC`); a folder that another account owns
-//!   is refused ([`PrivateError::ForeignOwner`], `backups.unsafe_path`).
+//!   set again (`SetSecurityInfo` with `PROTECTED_DACL_SECURITY_INFORMATION`; the owner is not
+//!   changed); a folder that another account owns is refused ([`PrivateError::ForeignOwner`],
+//!   `backups.unsafe_path`). The folder's handle has no `WRITE_DAC`, and `ReOpenFile` cannot add
+//!   it, so the DACL is set through a second handle that is opened by the folder's path with
+//!   `FILE_FLAG_OPEN_REPARSE_POINT` and used only when its volume and file ID are those of the
+//!   checked handle.
 //! - **Volumes without permissions:** without `FILE_PERSISTENT_ACLS` in the volume's flags
 //!   (`GetVolumeInformationByHandleW`, FAT32, exFAT) the DACL and the owner are not checked or
 //!   set. One `info` line is logged the first time such a store is opened.
 //! - **Unix:** nothing changes: the store's modes are `0700` and `0600` ([ADR 0028]).
 //!
-//! The rules (which DACL is private, the decision, the SDDL) are plain functions over SIDs as
-//! bytes, tested on every platform.
+//! The rules (which DACL is private, which owner is the current user, the decision, the SDDL)
+//! are plain functions over SIDs as bytes, tested on every platform.
 //!
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 //! [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
@@ -100,6 +108,27 @@ pub(crate) fn dacl_is_private(security: &Security, me: &[u8]) -> bool {
     found == wanted
 }
 
+/// The accounts that the current process acts as, read from its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Identity {
+    /// The user of the token (`TokenUser`): the account named in the private DACL.
+    pub(crate) user: Vec<u8>,
+    /// The token's default owner (`TokenOwner`): the owner of every object that the process
+    /// creates without naming one. The user, or `BUILTIN\Administrators` in an elevated process.
+    pub(crate) default_owner: Vec<u8>,
+}
+
+/// Whether `owner` counts as the current user ([ADR 0052]): the token's user, or its default
+/// owner, which in an elevated process is `Administrators`. These are exactly the owners that the
+/// objects this process creates get; `Administrators` already has full control in the private
+/// DACL, so accepting it as owner gives no one more access. Every other owner (another account,
+/// also another administrator's account) and no owner at all is not the current user.
+///
+/// [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
+pub(crate) fn owner_is_mine(owner: Option<&[u8]>, identity: &Identity) -> bool {
+    owner.is_some_and(|owner| owner == identity.user || owner == identity.default_owner)
+}
+
 /// What the core does with `blobs/` when it opens it to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -113,7 +142,8 @@ pub(crate) enum Verdict {
     ForeignOwner,
 }
 
-/// The decision of [ADR 0052] § The private DACL and § Volumes without permissions.
+/// The decision of [ADR 0052] § The private DACL and § Volumes without permissions. `owner_is_me`
+/// is [`owner_is_mine`].
 ///
 /// [ADR 0052]: ../../../../docs/decisions/0052-a-private-blob-store-on-windows.md
 pub(crate) const fn decide(
@@ -195,11 +225,11 @@ pub(crate) fn ensure_private(blobs: &Folder) -> Result<(), PrivateError> {
     let handle = blobs.handle();
     let persistent = sys::persistent_acls(handle)?;
     let (me, owner_is_me, private) = if persistent {
-        let me = sys::current_user_sid()?;
+        let identity = sys::current_identity()?;
         let security = sys::read_security(handle)?;
-        let owner_is_me = security.owner.as_deref() == Some(me.as_slice());
-        let private = dacl_is_private(&security, &me);
-        (me, owner_is_me, private)
+        let owner_is_me = owner_is_mine(security.owner.as_deref(), &identity);
+        let private = dacl_is_private(&security, &identity.user);
+        (identity.user, owner_is_me, private)
     } else {
         (Vec::new(), false, false)
     };
@@ -210,7 +240,7 @@ pub(crate) fn ensure_private(blobs: &Folder) -> Result<(), PrivateError> {
         }
         Verdict::Private => Ok(()),
         Verdict::Repair => {
-            sys::set_private_dacl(handle, &me)?;
+            sys::set_private_dacl(blobs, &me)?;
             tracing::info!("the permissions of the blob store were made private again");
             Ok(())
         }
@@ -227,8 +257,8 @@ pub(crate) const fn ensure_private(_blobs: &Folder) -> Result<(), PrivateError> 
     Ok(())
 }
 
-/// Whether the current user owns the existing folder `folder`, for the root move's check of an
-/// empty `<picked>/blobs/`. `true` on a volume without permissions. Blocking.
+/// Whether the current user owns the existing folder `folder` ([`owner_is_mine`]), for the root
+/// move's check of an empty `<picked>/blobs/`. `true` on a volume without permissions. Blocking.
 ///
 /// # Errors
 ///
@@ -239,8 +269,11 @@ pub(crate) fn owner_is_current_user(folder: &Folder) -> io::Result<bool> {
     if !sys::persistent_acls(handle)? {
         return Ok(true);
     }
-    let me = sys::current_user_sid()?;
-    Ok(sys::read_security(handle)?.owner.as_deref() == Some(me.as_slice()))
+    let identity = sys::current_identity()?;
+    Ok(owner_is_mine(
+        sys::read_security(handle)?.owner.as_deref(),
+        &identity,
+    ))
 }
 
 /// Unix: the owner is not checked ([ADR 0052] § Volumes without permissions).
@@ -268,8 +301,7 @@ pub(crate) fn create_private_dir(
     if !sys::persistent_acls(handle)? {
         return std::fs::create_dir(parent.join(name));
     }
-    let me = sys::current_user_sid()?;
-    let descriptor = sys::Descriptor::private(&me)?;
+    let descriptor = sys::Descriptor::private(&sys::current_identity()?.user)?;
     sys::create_dir(&parent.join(name), &descriptor)
 }
 
@@ -302,11 +334,12 @@ mod sys {
     use std::fs::File;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::ptr::{null, null_mut};
 
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
         SE_FILE_OBJECT, SetSecurityInfo,
@@ -316,16 +349,17 @@ mod sys {
         GetAce, GetAclInformation, GetLengthSid, GetSecurityDescriptorControl,
         GetSecurityDescriptorDacl, GetTokenInformation, IsValidSid, OBJECT_SECURITY_INFORMATION,
         OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_OWNER,
+        TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, ReOpenFile,
-        WRITE_DAC,
+        CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+        GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    use super::{ACCESS_ALLOWED, Ace, Security};
+    use super::{ACCESS_ALLOWED, Ace, Folder, Identity, Security};
 
     /// `FILE_PERSISTENT_ACLS`: the volume keeps permissions (NTFS, ReFS; not FAT32 or exFAT).
     const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
@@ -376,8 +410,8 @@ mod sys {
         }
     }
 
-    /// The SID of the user of the process token, as bytes.
-    pub(super) fn current_user_sid() -> io::Result<Vec<u8>> {
+    /// The user (`TokenUser`) and the default owner (`TokenOwner`) of the process token.
+    pub(super) fn current_identity() -> io::Result<Identity> {
         let mut raw: HANDLE = null_mut();
         // SAFETY: `GetCurrentProcess` returns a pseudo handle that needs no closing; `raw`
         // receives a new token handle on success.
@@ -386,22 +420,34 @@ mod sys {
         }
         // SAFETY: `raw` is a new handle that nothing else owns; `OwnedHandle` closes it.
         let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let user = token_information(&token, TokenUser)?;
+        let owner = token_information(&token, TokenOwner)?;
+        // SAFETY: `user` starts with a `TOKEN_USER` and `owner` with a `TOKEN_OWNER`, each
+        // aligned to 8, whose SID points into the same buffer, which lives until the end of this
+        // function.
+        unsafe {
+            Ok(Identity {
+                user: sid_bytes(user.as_ptr().cast::<TOKEN_USER>().read().User.Sid)?,
+                default_owner: sid_bytes(owner.as_ptr().cast::<TOKEN_OWNER>().read().Owner)?,
+            })
+        }
+    }
+
+    /// One class of information of `token`, in a buffer of `u64`s: the structures hold pointers
+    /// and need their alignment.
+    fn token_information(
+        token: &OwnedHandle,
+        class: TOKEN_INFORMATION_CLASS,
+    ) -> io::Result<Vec<u64>> {
         let mut needed = 0_u32;
         // SAFETY: a null buffer of size 0 asks for the size; the call fails with
         // `ERROR_INSUFFICIENT_BUFFER` and sets `needed`.
         unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                null_mut(),
-                0,
-                &raw mut needed,
-            );
+            GetTokenInformation(token.as_raw_handle(), class, null_mut(), 0, &raw mut needed);
         }
         if needed == 0 {
             return Err(io::Error::last_os_error());
         }
-        // `u64`s: a `TOKEN_USER` holds a pointer and needs its alignment.
         let words = usize::try_from(needed).unwrap_or(usize::MAX).div_ceil(8);
         let mut buffer = vec![0_u64; words];
         let size = u32::try_from(words * 8).unwrap_or(u32::MAX);
@@ -409,7 +455,7 @@ mod sys {
         let ok = unsafe {
             GetTokenInformation(
                 token.as_raw_handle(),
-                TokenUser,
+                class,
                 buffer.as_mut_ptr().cast(),
                 size,
                 &raw mut needed,
@@ -418,12 +464,7 @@ mod sys {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: on success `buffer` starts with a `TOKEN_USER`, aligned to 8, whose SID
-        // points into `buffer`, which lives until the end of this function.
-        unsafe {
-            let user = buffer.as_ptr().cast::<TOKEN_USER>().read();
-            sid_bytes(user.User.Sid)
-        }
+        Ok(buffer)
     }
 
     /// Whether the volume of the open `file` keeps permissions (`FILE_PERSISTENT_ACLS`).
@@ -635,45 +676,47 @@ mod sys {
         Ok(())
     }
 
-    /// Sets the private DACL of the user `me` on the folder open as `file`, protected from
+    /// Sets the private DACL of the user `me` on the open folder `folder`, protected from
     /// inheritance (`SetSecurityInfo` with `PROTECTED_DACL_SECURITY_INFORMATION`). The owner is
     /// not changed. `SetSecurityInfo` also passes the inherited entries down to the folders and
     /// files below.
-    pub(super) fn set_private_dacl(file: &File, me: &[u8]) -> io::Result<()> {
+    pub(super) fn set_private_dacl(folder: &Folder, me: &[u8]) -> io::Result<()> {
         set_dacl(
-            file,
+            folder,
             &Descriptor::private(me)?,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
         )
     }
 
-    /// Sets the DACL of `descriptor` on the folder open as `file`. The handle with `WRITE_DAC`
-    /// comes from `ReOpenFile` on `file`, so it is the same folder, never one that a path names.
+    /// Sets the DACL of `descriptor` on the open folder `folder`.
+    ///
+    /// The folder's handle has no `WRITE_DAC`, and `ReOpenFile` cannot add it (it fails with
+    /// `ERROR_ACCESS_DENIED`). So a second handle with `READ_CONTROL | WRITE_DAC` (and
+    /// `FILE_READ_ATTRIBUTES` for its file ID) is opened by the folder's path, never through a
+    /// link (`FILE_FLAG_OPEN_REPARSE_POINT`), and used only when its volume serial number and
+    /// file ID (`FileIdInfo`) are those of `folder`'s handle: the DACL is set on the folder that
+    /// was checked, or on nothing.
     pub(super) fn set_dacl(
-        file: &File,
+        folder: &Folder,
         descriptor: &Descriptor,
         information: OBJECT_SECURITY_INFORMATION,
     ) -> io::Result<()> {
         let dacl = descriptor.dacl()?;
-        // SAFETY: `file` is open for the call. The new handle, on success, is ours alone.
-        let raw = unsafe {
-            ReOpenFile(
-                file.as_raw_handle(),
-                READ_CONTROL | WRITE_DAC,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-        };
-        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
+        let writable = std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(folder.path())?;
+        if file_id(&writable)? != file_id(folder.handle())? {
+            return Err(io::Error::other(
+                "the folder's path names another folder than its handle",
+            ));
         }
-        // SAFETY: `raw` is a new, valid handle that nothing else owns; `OwnedHandle` closes it.
-        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
         // SAFETY: the handle has `WRITE_DAC`; `dacl` points into `descriptor`, which lives past
         // the call. The owner, group and SACL are null: they are not changed.
         let status = unsafe {
             SetSecurityInfo(
-                handle.as_raw_handle(),
+                writable.as_raw_handle(),
                 SE_FILE_OBJECT,
                 information,
                 null_mut(),
@@ -686,6 +729,26 @@ mod sys {
             return Err(win32_error(status));
         }
         Ok(())
+    }
+
+    /// The volume serial number and the 128-bit file ID of the open `file`
+    /// (`GetFileInformationByHandleEx(FileIdInfo)`): together they name one file or folder.
+    fn file_id(file: &File) -> io::Result<(u64, [u8; 16])> {
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: the handle is open for the call; `info` is a `FILE_ID_INFO` of the size
+        // passed, which the call fills.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                u32_size::<FILE_ID_INFO>(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((info.VolumeSerialNumber, info.FileId.Identifier))
     }
 }
 
@@ -700,15 +763,16 @@ pub(crate) mod test_support {
         super::sys::read_security(file)
     }
 
+    /// The user of the process token: the account that the private DACL names.
     pub(crate) fn current_user_sid() -> io::Result<Vec<u8>> {
-        super::sys::current_user_sid()
+        super::sys::current_identity().map(|identity| identity.user)
     }
 
     /// Sets a DACL that is not protected: the folder inherits from its parent again.
-    pub(crate) fn set_dacl_sddl(file: &File, sddl: &str) -> io::Result<()> {
+    pub(crate) fn set_dacl_sddl(folder: &super::Folder, sddl: &str) -> io::Result<()> {
         let descriptor = super::sys::Descriptor::from_sddl(sddl)?;
         super::sys::set_dacl(
-            file,
+            folder,
             &descriptor,
             windows_sys::Win32::Security::DACL_SECURITY_INFORMATION,
         )

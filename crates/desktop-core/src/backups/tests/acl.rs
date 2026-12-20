@@ -1,12 +1,13 @@
 //! The private blob store on Windows (ADR 0052): the rules on every platform (which DACL is
 //! private, the decision, the SID text and the SDDL), and on Windows the DACL of a new store, its
-//! repair (the move into an empty `blobs/` is in [`super::root_move`]). A folder that another account owns cannot be made
-//! without administrator rights, so the refusal is tested through [`decide`] only.
+//! repair (the move into an empty `blobs/` is in [`super::root_move`]). A folder that another
+//! account owns cannot be made without administrator rights, so the refusal is tested through
+//! [`owner_is_mine`] and [`decide`] only.
 
 use crate::backups::RootRejectReason;
 use crate::backups::acl::{
-    ADMINISTRATORS_SID, Ace, FILE_ALL_ACCESS, INHERIT_TO_ALL, SYSTEM_SID, Security, Verdict,
-    dacl_is_private, decide, private_sddl, sid_string,
+    ADMINISTRATORS_SID, Ace, FILE_ALL_ACCESS, INHERIT_TO_ALL, Identity, SYSTEM_SID, Security,
+    Verdict, dacl_is_private, decide, owner_is_mine, private_sddl, sid_string,
 };
 
 /// `S-1-5-21-1-2-3-1001`: a local user.
@@ -93,6 +94,32 @@ fn the_decision_skips_volumes_without_permissions_and_refuses_another_owner() {
     assert_eq!(decide(true, false, true), Verdict::ForeignOwner);
     assert_eq!(decide(true, true, false), Verdict::Repair);
     assert_eq!(decide(true, true, true), Verdict::Private);
+}
+
+#[test]
+fn the_owner_is_the_current_user_when_it_is_the_token_user_or_its_default_owner() {
+    // A process that is not elevated: the default owner is the user.
+    let plain = Identity {
+        user: USER.to_vec(),
+        default_owner: USER.to_vec(),
+    };
+    assert!(owner_is_mine(Some(&USER), &plain));
+    assert!(!owner_is_mine(Some(&ADMINISTRATORS_SID), &plain));
+    assert!(!owner_is_mine(Some(&OTHER), &plain));
+    assert!(!owner_is_mine(None, &plain));
+
+    // An elevated process: what it creates is owned by Administrators.
+    let elevated = Identity {
+        user: USER.to_vec(),
+        default_owner: ADMINISTRATORS_SID.to_vec(),
+    };
+    assert!(owner_is_mine(Some(&USER), &elevated));
+    assert!(owner_is_mine(Some(&ADMINISTRATORS_SID), &elevated));
+    // Another account, also another administrator's own account, and SYSTEM are not.
+    assert!(!owner_is_mine(Some(&OTHER), &elevated));
+    assert!(!owner_is_mine(Some(&SYSTEM_SID), &elevated));
+    assert!(!owner_is_mine(Some(&EVERYONE), &elevated));
+    assert!(!owner_is_mine(None, &elevated));
 }
 
 #[test]
@@ -221,7 +248,7 @@ mod windows {
         let me = current_user_sid().expect("sid");
         let store = prepare(dir.path());
         // As another tool could: inherit from the parent, and add Everyone.
-        set_dacl_sddl(blobs_of(&store).handle(), "D:(A;OICI;FA;;;WD)").expect("set");
+        set_dacl_sddl(blobs_of(&store), "D:(A;OICI;FA;;;WD)").expect("set");
         let security = read_security(blobs_of(&store).handle()).expect("security");
         assert!(!dacl_is_private(&security, &me), "{security:?}");
         drop(store);
