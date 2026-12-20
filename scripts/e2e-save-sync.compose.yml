@@ -1,0 +1,45 @@
+# FOR THE LOCAL END-TO-END TEST ONLY (scripts/e2e-save-sync.sh, ADR 0067). Never use this file, its
+# passwords or its settings for a real server.
+#
+# The server (built from the gtt-server checkout) with its Postgres and a data volume. The server
+# listens on 127.0.0.1 only; the database publishes no port. The script sets GTT_SERVER_DIR and
+# E2E_PORT, and tears everything down with `docker compose down -v`, which also deletes the volume.
+name: gtt-e2e
+
+services:
+  db:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_USER: gtt_e2e
+      POSTGRES_PASSWORD: gtt_e2e_test_only # test-only
+      POSTGRES_DB: gtt_e2e
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U gtt_e2e -d gtt_e2e']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  gtt:
+    build:
+      context: ${GTT_SERVER_DIR:?set GTT_SERVER_DIR}
+      dockerfile: docker/Dockerfile
+    image: gtt-server:e2e
+    environment:
+      GTT_DATABASE_URL: postgres://gtt_e2e:gtt_e2e_test_only@db:5432/gtt_e2e # test-only
+      # The origin that the test uses. The server refuses browser writes from any other host name.
+      GTT_PUBLIC_URL: http://127.0.0.1:${E2E_PORT:?set E2E_PORT}
+      GTT_BOOTSTRAP_ADMIN_EMAIL: ${E2E_EMAIL:-e2e@example.test}
+      GTT_BOOTSTRAP_ADMIN_PASSWORD: ${E2E_PASSWORD:-e2e-test-only-password}
+    volumes:
+      - gtt-data:/data
+    ports:
+      - '127.0.0.1:${E2E_PORT}:8080'
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  gtt-data:
