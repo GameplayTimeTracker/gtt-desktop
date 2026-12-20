@@ -26,12 +26,13 @@ export function useBackups(gameId: () => string) {
   let disposed = false
   let stopListening: (() => void) | undefined
 
-  /** Whether a snapshot or a restore of this game runs, started here or by the core (an auto snapshot). */
+  /** Whether a snapshot, a restore or a cloud download of this game runs, started here or by the core (an auto snapshot). */
   const busy = computed(
     () =>
       state.active > 0 ||
       progress.running.snapshot !== undefined ||
-      progress.running.restore !== undefined,
+      progress.running.restore !== undefined ||
+      progress.running.cloud_download !== undefined,
   )
 
   /** Runs a command of this page and counts it, so `busy` is `true` from before the first `await` to its end. */

@@ -11,7 +11,8 @@ import { listenAll } from '../stores/events'
 import BackfillPrompt from './BackfillPrompt.vue'
 import CloudAccount from './CloudAccount.vue'
 import ConnectForm from './ConnectForm.vue'
-import { describeCloudError } from './errors'
+import CloudBackupsSwitch from './CloudBackupsSwitch.vue'
+import { describeCloudError, describeKind } from './errors'
 import IdentifyDialog from './IdentifyDialog.vue'
 import { useCloudStatus } from './useCloudStatus'
 
@@ -97,6 +98,11 @@ const when = (ms: number): string => new Date(ms).toLocaleString()
         @answered="changed"
       />
       <CloudAccount :status="cloud.state.status" @changed="changed" />
+      <CloudBackupsSwitch
+        v-if="cloud.state.status.save_storage && cloud.state.status.status === 'active'"
+        :status="cloud.state.status"
+        @changed="changed"
+      />
 
       <p v-if="listError" class="alert" role="alert">{{ listError }}</p>
 
@@ -125,7 +131,7 @@ const when = (ms: number): string => new Date(ms).toLocaleString()
         <ul v-else class="rows">
           <li v-for="(r, index) in rejections" :key="index" class="row">
             <div class="row__main">
-              <strong>{{ r.kind }}</strong> <code>{{ r.entity_id }}</code>
+              <strong>{{ describeKind(r.kind) }}</strong> <code>{{ r.entity_id }}</code>
               <p><code>{{ r.code }}</code><template v-if="r.message"> {{ r.message }}</template></p>
             </div>
             <span class="muted">{{ when(r.rejected_at) }}</span>

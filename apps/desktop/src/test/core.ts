@@ -113,6 +113,7 @@ const COMMAND_NAMES = [
   'backupsSnapshotDelete',
   'backupsRestorePreview',
   'backupsRestore',
+  'backupsConfigSetCloudSync',
   'gamesListDeleted',
   'gamesRestore',
   'gamesPurgeViaDialog',
@@ -133,6 +134,12 @@ const COMMAND_NAMES = [
   'cloudGameMap',
   'cloudGameMapping',
   'cloudRejections',
+  'cloudSetCloudBackups',
+  'cloudExistingSnapshots',
+  'cloudAnswerExistingSnapshots',
+  'cloudSnapshots',
+  'cloudRestore',
+  'cloudRestorableUserGames',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -191,6 +198,7 @@ export function resetCore(): void {
   commands.cloudGamesUnidentified.mockResolvedValue(ok([]))
   commands.cloudRejections.mockResolvedValue(ok([]))
   commands.cloudGameMapping.mockResolvedValue(ok(null))
+  commands.cloudRestorableUserGames.mockResolvedValue(ok([]))
   commands.cloudConnectCancel.mockResolvedValue(undefined)
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))

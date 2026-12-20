@@ -227,7 +227,10 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     `session_sync`, `plain_http`, where the refresh token is stored (`token_storage`: `keyring`, `file` or `null`),
     `pending_changes`, `last_connected_at`, `last_synced_at`, the reason for a pause (`paused_reason`), the error of
     the last run (`last_error`) and the answer to the backfill question (`backfill_choice`, `null` until the user
-    answers).
+    answers). It also holds the cloud backup state ([ADR 0067], [ADR 0068]): `save_storage` (the server stores saves; the UI
+    hides every cloud backup control while it is `false`), `cloud_backups` (`on` or `off`, the global switch),
+    `uploads_paused` (`null`, `upload_not_allowed` or `quota_exceeded`) and `cloud_backups_prompt` (the first-connect
+    modal waits; never while the backfill question waits).
   - `cloud_connect_begin(url, device_name)` takes the text the user typed and the device name. Rust normalizes the
     address, calls `server-info`, asks in a native dialog, opens the authorize page from Rust, waits for the loopback
     callback and exchanges the code. It returns `connected`, `declined` (the dialog), `cancelled` (Deny in the
@@ -260,6 +263,16 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     store the user game's name, so the game page gets it from `cloud_user_games`. SGDB search in the
     dialog is `assets_sgdb_search`, which uses the cloud proxy first ([ADR 0046]).
   - `cloud_rejections()` returns the rows of `sync_rejection`, newest first, for the sync details.
+  - Cloud backups ([ADR 0067], [ADR 0068]). `cloud_set_cloud_backups(on)` turns the global switch on or off and returns
+    how many snapshot uploads it queued. `cloud_existing_snapshots()` returns `{ waits, games, total_size }` for the
+    first-connect modal, and `cloud_answer_existing_snapshots(choice)` (`upload` or `skip`) answers it and returns how
+    many uploads it queued. `backups_config_set_cloud_sync(game_id, on)` is the game's toggle and returns the config.
+    `cloud_snapshots(game_id, before)` returns one page `{ snapshots, next_before }` of the game's server snapshots,
+    newest first. `cloud_restore(game_id, remote_id, exact)` downloads a server snapshot into a local `cloud_restore`
+    snapshot and runs the local restore with its native confirmation; it returns `{ snapshot_id, restore }` with
+    `restore` as `backups_restore` returns it (`declined` keeps the local snapshot), and sends `backup-progress` with
+    the operation `cloud_download`. `cloud_restorable_user_games()` lists the user's games that have server snapshots
+    (empty unless the account is `active`, the server has save storage and cloud backups are on), for the add-game step.
   - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,
     `cloud_account_change_url`, `cloud_connect_replace` and `cloud_forget` open native dialogs in the shared slot, and
     a busy slot gives `declined`.
@@ -275,10 +288,10 @@ may listen to them and may not emit any.
 | `assets-changed`   | `{ game_id }`                                   | An icon or hero image was written or removed              |
 | `settings-changed` | `{ keys }`                                      | A setting changed (including from another window, and by an import) |
 | `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, a new OS setting in System mode, or an import that changed the active theme. The UI then calls `themes_active` |
-| `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc` or `move`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
+| `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc`, `move` or `cloud_download`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
-| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error }` (`status` is `null` without an account; the last three are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
+| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error, save_storage, cloud_backups, uploads_paused, cloud_backups_prompt }` (`status` is `null` without an account; `last_synced_at`, `paused_reason`, `last_error` and `uploads_paused` are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows

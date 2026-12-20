@@ -54,8 +54,9 @@ use desktop_core::backups::{
     SnapshotFile,
 };
 use desktop_core::cloud::{
-    BackfillChoice, CloudRejection, CloudStatus, ConnectOutcome, ForgetOutcome, GameCandidates,
-    GameCloudMapping, MapChoice, UnidentifiedGame, UserGame,
+    BackfillChoice, CloudRejection, CloudRestored, CloudSnapshotPage, CloudStatus, ConnectOutcome,
+    ExistingSnapshots, ExistingSnapshotsChoice, ForgetOutcome, GameCandidates, GameCloudMapping,
+    MapChoice, UnidentifiedGame, UserGame,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -150,6 +151,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         backups_snapshot_delete,
         backups_restore_preview,
         backups_restore,
+        backups_config_set_cloud_sync,
         links_open,
         updates_check,
         cloud_status,
@@ -169,6 +171,12 @@ pub(crate) fn collect() -> Commands<Wry> {
         cloud_game_map,
         cloud_game_mapping,
         cloud_rejections,
+        cloud_set_cloud_backups,
+        cloud_existing_snapshots,
+        cloud_answer_existing_snapshots,
+        cloud_snapshots,
+        cloud_restore,
+        cloud_restorable_user_games,
     ]
 }
 
@@ -960,6 +968,20 @@ pub(crate) async fn backups_restore(
     ipc(core.backups().restore(snapshot_id, exact, &confirmer).await)
 }
 
+/// Turns the game's cloud backups toggle on or off ([ADR 0067]). Turning it on queues the game's
+/// newest snapshot when it is not synced; turning it off keeps the waiting uploads. Returns the
+/// game's config. `game.not_found`, `backups.no_config`.
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+#[tauri::command]
+pub(crate) async fn backups_config_set_cloud_sync(
+    core: State<'_, Core>,
+    game_id: GameId,
+    on: bool,
+) -> IpcResult<BackupConfig> {
+    ipc(core.backups().set_cloud_sync(game_id, on).await)
+}
+
 /// Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an
 /// ID, never an address. Returns `false` when the rate limit (one a second, 10 in 10 minutes)
 /// drops the call and nothing opens; `true` when the page opened. `links.open_failed` when the OS
@@ -1184,6 +1206,77 @@ pub(crate) async fn cloud_game_mapping(
 #[tauri::command]
 pub(crate) async fn cloud_rejections(core: State<'_, Core>) -> IpcResult<Vec<CloudRejection>> {
     ipc(core.cloud().rejections().await)
+}
+
+/// Turns the global Cloud backups switch on or off ([ADR 0067]). Returns how many snapshot
+/// uploads it queued (turning on only). `cloud.no_account`.
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+#[tauri::command]
+pub(crate) async fn cloud_set_cloud_backups(core: State<'_, Core>, on: bool) -> IpcResult<u32> {
+    ipc(core.cloud().set_cloud_backups(on).await)
+}
+
+/// What the cloud backups modal shows: whether it waits, and the number of games and the total
+/// size (bytes) of the newest existing snapshots that **Upload** would queue. `cloud.no_account`.
+#[tauri::command]
+pub(crate) async fn cloud_existing_snapshots(
+    core: State<'_, Core>,
+) -> IpcResult<ExistingSnapshots> {
+    ipc(core.cloud().existing_snapshots().await)
+}
+
+/// Answers the cloud backups modal: `upload` queues the newest existing snapshot of each game,
+/// `skip` nothing. The answer is kept. Returns how many uploads it queued. `cloud.no_account`,
+/// `cloud.not_connected`.
+#[tauri::command]
+pub(crate) async fn cloud_answer_existing_snapshots(
+    core: State<'_, Core>,
+    choice: ExistingSnapshotsChoice,
+) -> IpcResult<u32> {
+    ipc(core.cloud().answer_existing_snapshots(choice).await)
+}
+
+/// One page (50) of the game's server snapshots, newest first; `before` is the `next_before` of
+/// the page before. `cloud.not_mapped`, `cloud.no_save_storage`, `cloud.download_not_allowed`,
+/// and the cloud codes of a call.
+#[tauri::command]
+pub(crate) async fn cloud_snapshots(
+    core: State<'_, Core>,
+    game_id: GameId,
+    before: Option<String>,
+) -> IpcResult<CloudSnapshotPage> {
+    ipc(core.cloud().cloud_snapshots(game_id, before).await)
+}
+
+/// Restores a server snapshot into the game's save folder ([ADR 0068]): downloads it into a local
+/// `cloud_restore` snapshot, then runs the local restore with its native confirmation. Returns
+/// the local snapshot and `{ outcome: "restored", summary }` or `{ outcome: "declined" }` (the
+/// local snapshot stays). Progress goes out as `backup-progress` (`cloud_download`, then
+/// `restore`). `cloud.not_mapped`, `cloud.download_not_allowed`, `cloud.bad_response`, and the
+/// codes of `backups_restore`.
+///
+/// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+#[tauri::command]
+pub(crate) async fn cloud_restore(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+    game_id: GameId,
+    remote_id: uuid::Uuid,
+    exact: bool,
+) -> IpcResult<CloudRestored> {
+    let confirmer = crate::confirm::NativeBackupConfirmer::new(window);
+    ipc(core
+        .cloud()
+        .cloud_restore(core.backups(), game_id, remote_id, exact, &confirmer)
+        .await)
+}
+
+/// The add-game step's list: the user's games on the server that have snapshots, newest first.
+/// Empty unless the account is `active`, the server has save storage and cloud backups are on.
+#[tauri::command]
+pub(crate) async fn cloud_restorable_user_games(core: State<'_, Core>) -> IpcResult<Vec<UserGame>> {
+    ipc(core.cloud().restorable_user_games().await)
 }
 
 #[cfg(test)]

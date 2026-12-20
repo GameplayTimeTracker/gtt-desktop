@@ -74,6 +74,7 @@ pub const COMMANDS: &[&str] = &[
     "backups_snapshot_delete",
     "backups_restore_preview",
     "backups_restore",
+    "backups_config_set_cloud_sync",
     "links_open",
     "updates_check",
     "cloud_status",
@@ -93,4 +94,10 @@ pub const COMMANDS: &[&str] = &[
     "cloud_game_map",
     "cloud_game_mapping",
     "cloud_rejections",
+    "cloud_set_cloud_backups",
+    "cloud_existing_snapshots",
+    "cloud_answer_existing_snapshots",
+    "cloud_snapshots",
+    "cloud_restore",
+    "cloud_restorable_user_games",
 ];

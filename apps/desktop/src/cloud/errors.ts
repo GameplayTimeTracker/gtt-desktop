@@ -46,3 +46,13 @@ export function describeCloudError(error: IpcError, failure: string): string {
 export function describeSyncCode(code: string): string {
   return MESSAGES[code] ?? `The server refused or failed with “${code}”.`
 }
+
+const KINDS: Record<string, string> = {
+  'session.upsert': 'Session',
+  'session.delete': 'Session delete',
+  'game.resolve': 'Game identification',
+  'snapshot.upload': 'Snapshot upload',
+}
+
+/** What the server refused, as words (`kind` of a rejection). A kind that this build does not know shows as it is. */
+export const describeKind = (kind: string): string => KINDS[kind] ?? kind

@@ -278,6 +278,14 @@ export const commands = {
 	 */
 	backupsRestore: (snapshotId: SnapshotId, exact: boolean, options?: InvokeOptions) => typedError<RestoreOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_restore", { snapshotId, exact }, options)),
 	/**
+	 * Turns the game's cloud backups toggle on or off ([ADR 0067]). Turning it on queues the game's
+	 * newest snapshot when it is not synced; turning it off keeps the waiting uploads. Returns the
+	 * game's config. `game.not_found`, `backups.no_config`.
+	 * 
+	 * [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	backupsConfigSetCloudSync: (gameId: GameId, on: boolean, options?: InvokeOptions) => typedError<BackupConfig_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_set_cloud_sync", { gameId, on }, options)),
+	/**
 	 * Opens one of the app's fixed web pages in the system browser ([ADR 0033]). The page sends an
 	 * ID, never an address. Returns `false` when the rate limit (one a second, 10 in 10 minutes)
 	 * drops the call and nothing opens; `true` when the page opened. `links.open_failed` when the OS
@@ -418,6 +426,46 @@ export const commands = {
 	cloudGameMapping: (gameId: GameId, options?: InvokeOptions) => typedError<GameCloudMapping | null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_game_mapping", { gameId }, options)),
 	/** What the server refused (the newest 200), newest first, for the sync details. */
 	cloudRejections: (options?: InvokeOptions) => typedError<CloudRejection_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_rejections", undefined, options)),
+	/**
+	 * Turns the global Cloud backups switch on or off ([ADR 0067]). Returns how many snapshot
+	 * uploads it queued (turning on only). `cloud.no_account`.
+	 * 
+	 * [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+	 */
+	cloudSetCloudBackups: (on: boolean, options?: InvokeOptions) => typedError<number, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_set_cloud_backups", { on }, options)),
+	/**
+	 * What the cloud backups modal shows: whether it waits, and the number of games and the total
+	 * size (bytes) of the newest existing snapshots that **Upload** would queue. `cloud.no_account`.
+	 */
+	cloudExistingSnapshots: (options?: InvokeOptions) => typedError<ExistingSnapshots, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_existing_snapshots", undefined, options)),
+	/**
+	 * Answers the cloud backups modal: `upload` queues the newest existing snapshot of each game,
+	 * `skip` nothing. The answer is kept. Returns how many uploads it queued. `cloud.no_account`,
+	 * `cloud.not_connected`.
+	 */
+	cloudAnswerExistingSnapshots: (choice: ExistingSnapshotsChoice, options?: InvokeOptions) => typedError<number, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_answer_existing_snapshots", { choice }, options)),
+	/**
+	 * One page (50) of the game's server snapshots, newest first; `before` is the `next_before` of
+	 * the page before. `cloud.not_mapped`, `cloud.no_save_storage`, `cloud.download_not_allowed`,
+	 * and the cloud codes of a call.
+	 */
+	cloudSnapshots: (gameId: GameId, before: string | null, options?: InvokeOptions) => typedError<CloudSnapshotPage_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_snapshots", { gameId, before }, options)),
+	/**
+	 * Restores a server snapshot into the game's save folder ([ADR 0068]): downloads it into a local
+	 * `cloud_restore` snapshot, then runs the local restore with its native confirmation. Returns
+	 * the local snapshot and `{ outcome: "restored", summary }` or `{ outcome: "declined" }` (the
+	 * local snapshot stays). Progress goes out as `backup-progress` (`cloud_download`, then
+	 * `restore`). `cloud.not_mapped`, `cloud.download_not_allowed`, `cloud.bad_response`, and the
+	 * codes of `backups_restore`.
+	 * 
+	 * [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+	 */
+	cloudRestore: (gameId: GameId, remoteId: string, exact: boolean, options?: InvokeOptions) => typedError<CloudRestored_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_restore", { gameId, remoteId, exact }, options)),
+	/**
+	 * The add-game step's list: the user's games on the server that have snapshots, newest first.
+	 * Empty unless the account is `active`, the server has save storage and cloud backups are on.
+	 */
+	cloudRestorableUserGames: (options?: InvokeOptions) => typedError<UserGame_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_restorable_user_games", undefined, options)),
 };
 
 /** Events */
@@ -785,6 +833,84 @@ export type CloudRejection_Serialize = {
 	code: string,
 	message: string | null,
 	rejected_at: number,
+};
+
+/**
+ *  What `cloud_restore` did: the local `cloud_restore` snapshot, which stays also when the
+ *  user declines, and the outcome of the local restore.
+ */
+export type CloudRestored = CloudRestored_Serialize | CloudRestored_Deserialize;
+
+/**
+ *  What `cloud_restore` did: the local `cloud_restore` snapshot, which stays also when the
+ *  user declines, and the outcome of the local restore.
+ */
+export type CloudRestored_Deserialize = {
+	snapshot_id: SnapshotId,
+	restore: RestoreOutcome_Deserialize,
+};
+
+/**
+ *  What `cloud_restore` did: the local `cloud_restore` snapshot, which stays also when the
+ *  user declines, and the outcome of the local restore.
+ */
+export type CloudRestored_Serialize = {
+	snapshot_id: SnapshotId,
+	restore: RestoreOutcome_Serialize,
+};
+
+/**  One server snapshot of a game (`cloud_snapshots`). */
+export type CloudSnapshot = CloudSnapshot_Serialize | CloudSnapshot_Deserialize;
+
+/**  One page of `cloud_snapshots`: newest first. */
+export type CloudSnapshotPage = CloudSnapshotPage_Serialize | CloudSnapshotPage_Deserialize;
+
+/**  One page of `cloud_snapshots`: newest first. */
+export type CloudSnapshotPage_Deserialize = {
+	snapshots: CloudSnapshot_Deserialize[],
+	/**  The `before` of the next (older) page; `None` on the last page. */
+	next_before?: string | null,
+};
+
+/**  One page of `cloud_snapshots`: newest first. */
+export type CloudSnapshotPage_Serialize = {
+	snapshots: CloudSnapshot_Serialize[],
+	/**  The `before` of the next (older) page; `None` on the last page. */
+	next_before: string | null,
+};
+
+/**  One server snapshot of a game (`cloud_snapshots`). */
+export type CloudSnapshot_Deserialize = {
+	/**  The server's ID, for [`Cloud::cloud_restore`]. */
+	id: string,
+	/**  The time of the snapshot on the device that made it, epoch milliseconds. */
+	created_at: number,
+	trigger: SnapshotTrigger,
+	file_count: number,
+	/**  The sum of the file sizes, in bytes. */
+	total_size: number | null,
+	/**
+	 *  The name of the device that uploaded it; `None` once the device is gone. Control
+	 *  characters are removed, and it is cut at 100 characters.
+	 */
+	device_name?: string | null,
+};
+
+/**  One server snapshot of a game (`cloud_snapshots`). */
+export type CloudSnapshot_Serialize = {
+	/**  The server's ID, for [`Cloud::cloud_restore`]. */
+	id: string,
+	/**  The time of the snapshot on the device that made it, epoch milliseconds. */
+	created_at: number,
+	trigger: SnapshotTrigger,
+	file_count: number,
+	/**  The sum of the file sizes, in bytes. */
+	total_size: number | null,
+	/**
+	 *  The name of the device that uploaded it; `None` once the device is gone. Control
+	 *  characters are removed, and it is cut at 100 characters.
+	 */
+	device_name: string | null,
 };
 
 /**  The account as Settings → Cloud shows it. Never a token. */
@@ -1235,6 +1361,31 @@ export type ErrorPayload_Serialize = {
 	/**  Structured context, for example `{ "id": … }` or `{ "key": … }`. */
 	details?: Value,
 };
+
+/**  What the cloud backups modal shows (`Cloud::existing_snapshots`). */
+export type ExistingSnapshots = {
+	/**  The modal waits: the same value as `cloud_backups_prompt` of `cloud_status`. */
+	waits: boolean,
+	/**  The games whose newest existing snapshot would upload. 0: the modal shows the notice alone. */
+	games: number,
+	/**
+	 *  The sum of the distinct blob sizes of those snapshots, in bytes: a blob that two of them
+	 *  share counts once. An upper bound of what the upload sends; the server may have some.
+	 */
+	total_size: number | null,
+};
+
+/**
+ *  The answer of the cloud backups modal about the snapshots that existed when the switch first
+ *  turned on ([ADR 0067] § Existing snapshots).
+ * 
+ *  [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+ */
+export type ExistingSnapshotsChoice = 
+/**  The newest existing snapshot of each game goes into the outbox. */
+"upload" | 
+/**  Nothing old uploads; only new snapshots do. */
+"skip";
 
 /**  What `cloud_forget` did. */
 export type ForgetOutcome = 

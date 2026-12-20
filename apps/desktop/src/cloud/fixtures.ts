@@ -1,4 +1,8 @@
-import type { CloudStatus_Serialize, UserGame_Serialize } from '../bindings'
+import type {
+  CloudSnapshot_Serialize,
+  CloudStatus_Serialize,
+  UserGame_Serialize,
+} from '../bindings'
 
 export const cloudStatus = (
   overrides: Partial<CloudStatus_Serialize> = {},
@@ -31,5 +35,23 @@ export const userGame = (overrides: Partial<UserGame_Serialize> = {}): UserGame_
   created_at: '2026-01-01T00:00:00Z',
   snapshot_count: 0,
   latest_snapshot_at: null,
+  ...overrides,
+})
+
+/** A status of a server with save storage and the switch on. */
+export const savesStatus = (
+  overrides: Partial<CloudStatus_Serialize> = {},
+): CloudStatus_Serialize => cloudStatus({ save_storage: true, cloud_backups: 'on', ...overrides })
+
+/** A server snapshot of 12 files and 3 MB on 2026-12-14, 20:00 UTC, from the device "Desk". */
+export const cloudSnapshot = (
+  overrides: Partial<CloudSnapshot_Serialize> = {},
+): CloudSnapshot_Serialize => ({
+  id: 'r1',
+  created_at: Date.UTC(2026, 11, 14, 20, 0),
+  trigger: 'manual',
+  file_count: 12,
+  total_size: 3 * 1024 * 1024,
+  device_name: 'Desk',
   ...overrides,
 })

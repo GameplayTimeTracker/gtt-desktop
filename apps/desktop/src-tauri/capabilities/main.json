@@ -68,6 +68,7 @@
     "allow-backups-snapshot-delete",
     "allow-backups-restore-preview",
     "allow-backups-restore",
+    "allow-backups-config-set-cloud-sync",
     "allow-links-open",
     "allow-updates-check",
     "allow-cloud-status",
@@ -87,6 +88,12 @@
     "allow-cloud-game-map",
     "allow-cloud-game-mapping",
     "allow-cloud-rejections",
+    "allow-cloud-set-cloud-backups",
+    "allow-cloud-existing-snapshots",
+    "allow-cloud-answer-existing-snapshots",
+    "allow-cloud-snapshots",
+    "allow-cloud-restore",
+    "allow-cloud-restorable-user-games",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

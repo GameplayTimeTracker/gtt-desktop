@@ -3,6 +3,7 @@ import PlusIcon from '@gtt/ui/icons/plus.svg?component'
 import { computed, ref } from 'vue'
 import { useGames } from '../stores'
 import { useCoarseNow } from '../stores/now'
+import AddGameRestore from '../cloud/AddGameRestore.vue'
 import CloudIndicator from '../cloud/CloudIndicator.vue'
 import { CARDS } from './cards'
 import LegacyBanner from './LegacyBanner.vue'
@@ -42,6 +43,14 @@ const heading = ref<HTMLElement | null>(null)
       <RouterLink to="game" :params="{ id: add.state.added.id }">Open it</RouterLink>
       to check how GTT recognises its process.
     </p>
+
+    <AddGameRestore
+      v-if="add.state.offer"
+      :game-id="add.state.offer.gameId"
+      :game-name="add.state.offer.gameName"
+      :games="add.state.offer.games"
+      @close="add.closeOffer"
+    />
 
     <p v-if="!games.state.loaded && games.state.error" class="alert" role="alert">
       Your games could not be loaded. {{ games.state.error.message }}
