@@ -45,6 +45,8 @@ mod backups_tests;
 #[cfg(test)]
 mod fake_server;
 #[cfg(test)]
+mod fake_server_tests;
+#[cfg(test)]
 mod service_tests;
 #[cfg(test)]
 mod sync_tests;

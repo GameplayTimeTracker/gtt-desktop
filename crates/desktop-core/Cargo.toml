@@ -65,6 +65,8 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # The fake cloud server of the pairing and refresh tests.
 axum.workspace = true
+# The fake server's blob download that drops the connection: a body stream that ends in an error.
+futures-util = { version = "0.3", default-features = false }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # The sync tests read the log to show that no token reaches it.
