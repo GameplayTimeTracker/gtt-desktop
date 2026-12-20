@@ -183,10 +183,11 @@ The details are in [ADR 0047].
   imported session with the same `local_session_id` yet, on any device. Re-sending it from a second PC succeeds, but
   stores nothing.
 - The server decides each session's effective visibility
-  ([cloud.md § Presence](cloud.md#presence-and-public-stats)). In M6 a session is `public` only when the desktop sent
-  `public`, the user's `default_visibility` is `public`, and `private_mode_until` is `NULL` or past. S2 replaces
-  this rule with that of [ADR 0073]: a session is `public` only if the desktop sent `public` and no private-mode period
-  of the user overlaps the session.
+  ([cloud.md § Presence](cloud.md#presence-and-public-stats)). A session is `public` only if the desktop sent `public`
+  and no private-mode period of the user overlaps the session ([ADR 0073]). The period is the time of the play, not the
+  time of the sync, so a session that syncs late is still private if the user was private then. The batch takes
+  `FOR SHARE` on the user row before it reads the periods, so it and a change of the privacy settings serialize: no
+  committed public session overlaps a period ([ADR 0079]). A session stored before S2 keeps the visibility that it had.
 - **Backfill.** On first connect, the desktop asks whether to upload history:
   - **All sessions:** every ended session of the games that are not deleted goes into the outbox, in chunks.
   - **From now on:** nothing now.
@@ -322,10 +323,13 @@ the other.
   with `GET /api/v1/me/privacy` and writes it with `PATCH /api/v1/me/privacy` (either cookie or bearer token). If the
   server cannot be reached, the desktop's change waits in the outbox. The server also enforces privacy when data
   arrives: a stale `public` from the desktop never overrides a private setting on the server
-  ([cloud.md § Presence](cloud.md#presence-and-public-stats)).
-- **Presence** (S2, planned): for each running game, the desktop sends `PUT /api/v1/presence/{local_game_id}` at the
-  start and every 60 s, and `DELETE` at the end ([ADR 0072], [ADR 0075]). It sends nothing when `server-info.social` is
-  `false`.
+  ([cloud.md § Presence](cloud.md#presence-and-public-stats)). The server side is built (S2). The desktop side comes
+  with D2.
+- **Presence** (the server side is built in S2, the desktop side comes with D2): for each running game, the desktop
+  sends `PUT /api/v1/presence/{local_game_id}` at the start and every 60 s, and `DELETE` at the end ([ADR 0072],
+  [ADR 0075]). The server answers with the stored visibility, which can be `private` when the desktop sent `public`. It
+  limits a device to 30 presence calls at once and then one every 2 s ([ADR 0079]), so one call a minute per running
+  game is far below it. The desktop sends nothing when `server-info.social` is `false`.
 - Themes and desktop settings do not sync in v1.
 
 ## Failure matrix
@@ -358,6 +362,8 @@ matrix, as built, and [ADR 0069] give the details.
 | A download that drops                     | Resume with one `Range` request, up to 3 times. A blob must arrive within 60 s plus its size at 64 KiB/s, else the restore fails with `cloud.unreachable` and stores nothing. |
 | A blob or manifest that fails a check     | `cloud.bad_response`. The restore stores nothing and deletes its temporary files. |
 | Mapping deleted on the server (`not_mapped`, `games.not_mapped`, or `404` on the commit) | Clear the local mapping and run game mapping again. The rows wait in the outbox. |
+| `409 games.not_mapped` on a presence `PUT` (D2, not built) | Resolve the game again, as in the row above, then send the next heartbeat. |
+| `429` on a presence call (D2, not built)  | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
@@ -374,3 +380,4 @@ matrix, as built, and [ADR 0069] give the details.
 [ADR 0072]: ../decisions/0072-c2-social-wire-types-their-release-and-the-s2-routes.md
 [ADR 0073]: ../decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
 [ADR 0075]: ../decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
+[ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md

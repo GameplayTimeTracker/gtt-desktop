@@ -12,19 +12,19 @@ This schema is based on the original plan. The tables after it list each change 
 ```dbml
 Table users {
   id uuid [primary key]
-  email varchar [unique, not null, note: 'trimmed, NFC-normalized and stored lower-cased; at most 254 bytes; the login name. M8: nullable, NULL exactly when deleted_at is set']
-  username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form. M8: nullable, like email']
-  password_hash varchar [not null, note: 'Argon2id PHC string. M8: nullable, like email']
+  email varchar [unique, not null, note: 'trimmed, NFC-normalized and stored lower-cased; at most 254 bytes; the login name. S2: nullable, NULL exactly when deleted_at is set (CHECK users_tombstone_has_no_login)']
+  username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form. S2: nullable, like email']
+  password_hash varchar [not null, note: 'Argon2id PHC string. S2: nullable, like email']
   display_name varchar
   profile_picture_blob_id uuid [null, note: 'created in M5 without its foreign key; the M7 migration (0003) adds it, NO ACTION, with a partial index. S1 writes nothing to it']
   profile_picture_updated_at timestamptz [null]
-  default_visibility varchar [not null, default: 'public', note: 'public | private (CHECK from M8)']
+  default_visibility varchar [not null, default: 'public', note: 'public | private (CHECK since 0001)']
   private_mode_until timestamptz [null, note: 'private session; NULL = off, infinity = until turned off']
   storage_quota_bytes bigint [null, note: 'NULL = unlimited; at least 0. The M7 migration sets every NULL to 10 GiB; from M7 only an admin sets NULL. 0 to 2^53 - 1 through the API']
   must_change_password boolean [not null, default: false, note: 'set when an admin resets the password']
   is_active boolean [not null, default: true]
-  deletion_requested_at timestamptz [null, note: 'M8: a pending deletion; the purge runs GTT_TRASH_RETENTION_DAYS later']
-  deleted_at timestamptz [null, note: 'M8: set by the purge; the row stays as an anonymous tombstone']
+  deletion_requested_at timestamptz [null, note: 'S2: a pending deletion; the purge runs GTT_TRASH_RETENTION_DAYS later']
+  deleted_at timestamptz [null, note: 'S2: set by the purge; the row stays as an anonymous tombstone. The purge also clears profile_picture_updated_at and private_mode_until']
   created_at timestamptz [not null]
   updated_at timestamptz
 
@@ -331,7 +331,9 @@ Table live_sessions {
 
   indexes {
     (device_id, user_game_id) [pk]
-    last_heartbeat_at
+    user_id
+    user_game_id
+    last_heartbeat_at [note: 'the stale sweep']
   }
 }
 
@@ -362,7 +364,7 @@ Table user_game_daily_totals {
   all_manual_seconds bigint [not null, default: 0]
   all_imported_seconds bigint [not null, default: 0, note: 'CHECK: every seconds column is 0 to 86 400, and each set (public_*, all_*) sums to at most 86 400 (ADR 0074)']
   all_session_count int [not null, default: 0, note: 'the sessions that start on this day, every visibility; the user\'s own totals only (ADR 0074)']
-  all_last_ended_at timestamptz [null, note: 'the latest ended_at of those sessions']
+  all_last_ended_at timestamptz [null, note: 'the latest ended_at of those sessions. CHECK: (all_session_count = 0) = (all_last_ended_at IS NULL)']
 
   indexes {
     (user_game_id, day) [pk]
@@ -507,7 +509,7 @@ The server embeds its migrations (`sqlx::migrate!`) and runs them at start, then
 session-level advisory lock, so several replicas can start at once ([ADR 0036]). Each milestone adds one migration
 in `crates/cloud-server/migrations/` with its own tables. The M5 tables already have every column shown above, so a
 later migration adds tables, foreign keys and checks, not columns to them. The one exception is the deletion columns of
-`users` in M8 ([ADR 0056]). The M7 migration also changes data: it sets the `NULL` quotas of existing users to 10 GiB.
+`users` in S2 ([ADR 0056]). The M7 migration also changes data: it sets the `NULL` quotas of existing users to 10 GiB.
 It adds one foreign key to a table that already exists, `users.profile_picture_blob_id`, and seeds nothing.
 
 | Migration    | Tables                                                                                                 |
@@ -515,15 +517,29 @@ It adds one foreign key to a table that already exists, `users.profile_picture_b
 | M5 (`0001`)  | `users`, `roles`, `permissions`, `user_roles`, `role_permissions`, `invites`, `auth_sessions`, `server_settings`, `audit_log` |
 | M6 (`0002`)  | `devices`, `oauth_authorization_codes`, `oauth_refresh_grace`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`, `sgdb_cache` (moved from M8, [ADR 0046]); the foreign key `auth_sessions.device_id` (`NO ACTION`) and a `CHECK` that a `device` session has a `device_id` ([ADR 0043]) |
 | M7 (`0003`, built in S1) | `blobs`, `save_snapshots` (with `kept`), `save_snapshot_entries`, `upload_sessions` (with `hash_state`), `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id`; the `CHECK` constraints and indexes of [ADR 0061] and [ADR 0062]; and an `UPDATE` that sets every `users.storage_quota_bytes` that is `NULL` to 10 GiB ([ADR 0061]) |
-| M8 (S2, `0004_social.sql`, planned) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]); a `CHECK` on `users.default_visibility`; the `CHECK`s and indexes of [ADR 0074] |
+| M8 (S2, `0004_social.sql`, built in S2) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) and the `CHECK` `users_tombstone_has_no_login`; the `CHECK`s and indexes of [ADR 0074]; and an `INSERT` of a private-mode period for each user who is private at the upgrade ([ADR 0079]). The `CHECK` on `users.default_visibility` is older: it is in `0001` |
 
-The tables of M7 are built (S1). All M8 tables and the deletion columns of `users` come in one migration, S2's
-`0004_social.sql` (planned, [ADR 0074]). The plan of S2 and S3 is in the server's `ROADMAP.md`
-([where the unfinished milestones went](../roadmap.md#where-the-unfinished-milestones-went)); a milestone may move one
-when it is built.
+The tables of M7 are built (S1), and so are all the tables of M8. They and the deletion columns of `users` are in one
+migration, S2's `0004_social.sql` ([ADR 0074]). The plan of S3 is in the server's `ROADMAP.md`
+([where the unfinished milestones went](../roadmap.md#where-the-unfinished-milestones-went)).
 
 The migration `0004` leaves `user_game_daily_totals` empty. A server that already holds sessions from M6 or S1 runs
-`cloud-server rebuild-totals` once after the upgrade, and that fills it ([ADR 0074]).
+`cloud-server rebuild-totals` once after the upgrade, and that fills it ([ADR 0074]). Until then the user's own totals,
+which read the rollup, are too low.
+
+`0004` also changes data once. A user who is private when the migration runs gets a period that starts at the
+migration's time: with no end for a private default or a private session until turned off, else ending at
+`private_mode_until`. The rule "a session is public only if no period overlaps it" needs the period, and before S2
+none existed. Sessions that are stored already keep their visibility ([ADR 0079]).
+
+The constraints and indexes of `0004` that are easy to miss:
+
+- `users_tombstone_has_no_login`: `email`, `username` and `password_hash` are all `NULL` when `deleted_at` is set, and
+  all set when it is not.
+- `user_game_daily_totals_last_ended_with_sessions`: `(all_session_count = 0) = (all_last_ended_at IS NULL)`. The two
+  sum `CHECK`s keep each set of seconds at 86 400 or less.
+- `live_sessions` has indexes on `user_id`, on `user_game_id` and on `last_heartbeat_at`, next to its primary key
+  `(device_id, user_game_id)` and the unique `id`.
 
 - **Seed data.** The M5 migration seeds the roles `admin` and `user` and the permissions `users.manage`,
   `server.settings`, `audit.read`, `catalog.merge`, `stats.view_public`, `files.read_any` and `storage.view`.
@@ -535,12 +551,14 @@ The migration `0004` leaves `user_game_daily_totals` empty. A server that alread
   superuser, and the server logs a warning at start when its role is one ([ADR 0042]).
 - **Delete rules.** No row of `users` is ever deleted. From M8 a deleted user becomes an anonymous tombstone: the purge
   clears the personal columns, sets `deleted_at`, and deletes every row that belongs to the user itself, so no rule
-  below ever runs for a user ([ADR 0056]). The M8 migration adds `deletion_requested_at` and `deleted_at`, makes
+  below ever runs for a user ([ADR 0056], [ADR 0077]). The migration `0004` adds `deletion_requested_at` and
+  `deleted_at`, makes
   `email`, `username` and `password_hash` nullable, and adds a `CHECK` that they are set exactly when `deleted_at` is
   not: the one exception to the rule that M5 tables get no new columns. The rules still say what a delete would do:
   - What belongs to a user goes with it: `user_roles`, `auth_sessions` and the invites that the user created
     (`CASCADE`).
-  - An invite that a user redeemed stays, without the user (`SET NULL`).
+  - An invite that a user redeemed stays, without the user (`SET NULL`). The row of the user is never deleted, so the
+    rule never runs: the purge clears `invites.used_by_user_id` itself ([ADR 0079]).
   - Audit entries are history. A user with audit entries cannot be deleted (`NO ACTION`), and the trigger refuses to
     change the entries.
   - A role that users or invites hold cannot be deleted (`RESTRICT`). Its grants go with it (`CASCADE`).
@@ -650,3 +668,5 @@ a session ID could log its user out.
 [ADR 0062]: ../decisions/0062-snapshots-retention-trash-and-blob-gc.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
 [ADR 0074]: ../decisions/0074-migration-0004-and-the-rollup.md
+[ADR 0077]: ../decisions/0077-disabling-and-deleting-users-as-built.md
+[ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md

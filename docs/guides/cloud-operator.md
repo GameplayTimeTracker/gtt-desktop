@@ -573,6 +573,17 @@ The upgrade to S1 (the migration `0003`) adds the tables of save storage and giv
 the folder to be writable. The image sets `/data`, and the example compose file mounts the volume `gtt-data` there, so
 an install from the example needs no change. If you run without that volume, add it first.
 
+The upgrade to S2 (the migration `0004`) adds the social tables: presence, privacy and the daily totals. Users who are
+private at that moment stay private. The daily totals start empty, so on a server that already holds sessions, run
+this once after the new image runs. Until then the users' own totals are too low:
+
+```sh
+docker compose exec gtt /cloud-server rebuild-totals
+```
+
+It prints `Rebuilt the daily totals of N user game(s): W row(s) written, D row(s) deleted.` and is safe while the server
+runs. It exits with 1 when it cannot do the work. Add a user's email or username to rebuild one user.
+
 Keep the Postgres image in the 17 series. A newer major version cannot open the data of the older one.
 To move to a new major version, dump the database and restore it into a new one.
 

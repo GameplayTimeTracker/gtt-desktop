@@ -561,7 +561,13 @@ shows "Cannot reach the server" with a **Try again** button.
   ([cloud.md § Presence](cloud.md#presence-and-public-stats)). The leader tab holds the Web Lock `gtt-presence-stream`.
   Web Locks exist only in a secure context, so over plain HTTP the leader holds a lease in `localStorage` instead: it
   writes its tab ID and the time every 5 s, and another tab takes over when the lease is older than 15 s. The leader
-  passes events to the other tabs through `BroadcastChannel` ([ADR 0078]). The election is a module of its own.
+  posts the whole list to the other tabs through `BroadcastChannel` after every change ([ADR 0078], [ADR 0079]). The
+  election is a module of its own, and only a tab that has a subscriber (a page that needs the feed) takes part in it,
+  so the stream is open only while some tab shows such a page. A new tab sends `hello`, and the leader answers with the
+  list. When the browser gives up on the stream (`429` or `503`), the leader opens it again after 30 s. A logout closes
+  the stream and clears the list in every tab. Every entry that comes from the stream or the channel is checked for its
+  shape, and an entry that does not match is dropped. A `start` replaces an entry with the same `id`, because the
+  server can repeat an entry of the snapshot.
 
 ## Accessibility baseline
 
@@ -626,3 +632,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
 [ADR 0078]: ../decisions/0078-the-s2-web-ui.md
+[ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
