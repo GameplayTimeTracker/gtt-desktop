@@ -1,6 +1,6 @@
 # 0075: Presence: an idempotent PUT with a 3-minute staleness, an SSE feed with a snapshot and start and end events, NOTIFY sent in the write's transaction, and streams that end after 5 minutes
 
-**Status:** Accepted (2026-12-20)
+**Status:** Accepted (2026-12-20). Amended by [ADR 0079](0079-s2-security-review-and-implementation-details.md).
 
 ## Context
 

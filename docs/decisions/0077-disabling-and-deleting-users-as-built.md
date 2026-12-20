@@ -1,6 +1,6 @@
 # 0077: Disabling and deleting users as built: one lock for disable, delete and cancel, the self-delete under the login limits, an hourly purge in two steps, and tombstones that no route shows
 
-**Status:** Accepted (2026-12-20)
+**Status:** Accepted (2026-12-20). Amended by [ADR 0079](0079-s2-security-review-and-implementation-details.md).
 
 ## Context
 

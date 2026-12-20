@@ -1,6 +1,6 @@
 # 0063: Downloads: a zip streamed with `async_zip`, single ranges for blobs, a stall timeout, and headers that never render a save
 
-**Status:** Accepted (2026-12-19), amended 2026-12-19: a stored-zip writer of our own instead of `async_zip`
+**Status:** Accepted (2026-12-19), amended 2026-12-19: a stored-zip writer of our own instead of `async_zip`. Amended by [ADR 0079](0079-s2-security-review-and-implementation-details.md).
 
 ## Context
 

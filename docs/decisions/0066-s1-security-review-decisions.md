@@ -1,6 +1,6 @@
 # 0066: The S1 security review: a linear manifest check with commit slots, snapshot entries counted against the quota, no file deleted after an ambiguous commit, uncancellable chunk writes, and look-alike traversal refused
 
-**Status:** Accepted (2026-12-19)
+**Status:** Accepted (2026-12-19). Amended by [ADR 0079](0079-s2-security-review-and-implementation-details.md).
 
 ## Context
 

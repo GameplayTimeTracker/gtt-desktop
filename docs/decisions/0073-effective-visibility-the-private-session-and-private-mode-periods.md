@@ -1,6 +1,6 @@
 # 0073: Effective visibility: private-mode periods record every private span, the default included; a new period hides sessions that still run; presence stays private once it was
 
-**Status:** Accepted (2026-12-20)
+**Status:** Accepted (2026-12-20). Amended by [ADR 0079](0079-s2-security-review-and-implementation-details.md).
 
 ## Context
 
