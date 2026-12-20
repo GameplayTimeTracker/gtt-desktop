@@ -76,11 +76,11 @@ pub use self::confirm::{
 };
 pub(crate) use self::gc::{EVERY as DAILY_EVERY, FIRST_RUN as DAILY_FIRST_RUN};
 use self::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind, OperationLock};
-pub(crate) use self::restore::RestoreShared;
 pub use self::restore::{
     MAX_PREVIEW_DELETES, RESTORE_TMP_SUFFIX, RestoreOutcome, RestorePreview, RestoreSummary,
     RestoringGames,
 };
+pub(crate) use self::restore::{RestoreShared, RowsProblem, manifest_of};
 pub(crate) use self::retention::retention_of;
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
 pub use self::root_move::{RootChangeOutcome, RootRejectReason};

@@ -52,6 +52,8 @@ pub(super) fn timing() -> Timing {
             debounce: Duration::from_millis(300),
             tick: Duration::from_secs(3600),
             proxy_info_ttl: Duration::from_secs(600),
+            upload_budget: Duration::from_secs(600),
+            chunk_timeout: Duration::from_secs(5),
         },
     }
 }
@@ -65,6 +67,7 @@ pub(super) async fn setup() -> (Core, Cloud, FakeServer) {
         core.secrets().clone(),
         timing(),
         Arc::new(Fixed),
+        core.backups().data_folder().to_path_buf(),
     );
     (core, cloud, FakeServer::start().await)
 }
@@ -188,6 +191,7 @@ fn schedule() -> SyncTiming {
         debounce: Duration::from_secs(5),
         tick: Duration::from_secs(600),
         proxy_info_ttl: Duration::from_secs(600),
+        ..SyncTiming::default()
     }
 }
 

@@ -110,6 +110,48 @@ pub(crate) struct OpenStore {
     pub(crate) blobs: Folder,
 }
 
+impl OpenStore {
+    /// Opens the blob `sha256` for reading through the folder handles: `<aa>/` and the file are
+    /// opened from `blobs/`, never through a link. For the upload worker, which holds no root
+    /// lock ([ADR 0068]): a blob that GC or a root move took away is an error here. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a name that is no hash, `InvalidData` for a link or no plain file,
+    /// `NotFound` when it is gone, and any other error of the opens.
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+    pub(crate) fn open_blob_file(&self, sha256: &str) -> io::Result<File> {
+        if !is_sha256(sha256) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let open_error = |error: OpenError| match error {
+            OpenError::Io(error) => error,
+            OpenError::Link | OpenError::WrongKind => io::Error::from(io::ErrorKind::InvalidData),
+        };
+        let shard = self
+            .blobs
+            .open_folder(shard_of(sha256))
+            .map_err(open_error)?;
+        shard.open_file(OsStr::new(sha256)).map_err(open_error)
+    }
+
+    /// [`open_blob_file`](Self::open_blob_file) as a [`BlobReader`], which hashes what it reads.
+    /// Blocking.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_blob_file`](Self::open_blob_file).
+    pub(crate) fn open_blob(&self, sha256: &str) -> io::Result<BlobReader> {
+        Ok(BlobReader {
+            file: self.open_blob_file(sha256)?,
+            hasher: Sha256::new(),
+            expected: sha256.to_owned(),
+            size: 0,
+        })
+    }
+}
+
 /// The blob store of a root.
 #[derive(Debug, Clone)]
 pub(crate) struct BlobStore {

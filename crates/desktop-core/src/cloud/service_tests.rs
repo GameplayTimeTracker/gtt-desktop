@@ -43,6 +43,7 @@ async fn setup_with(timing: Timing) -> (Core, Cloud, FakeServer) {
         core.events().clone(),
         core.secrets().clone(),
         timing,
+        core.backups().data_folder().to_path_buf(),
     );
     (core, cloud, FakeServer::start().await)
 }
@@ -1050,6 +1051,7 @@ async fn a_token_in_the_fallback_file_is_reported() {
         core.events().clone(),
         secrets.clone(),
         timing(),
+        core.backups().data_folder().to_path_buf(),
     );
     let server = FakeServer::start().await;
     connect(&cloud, &server).await;

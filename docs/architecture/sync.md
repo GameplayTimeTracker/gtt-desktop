@@ -218,6 +218,7 @@ flowchart TD
   refresh -- 401 --> reauth["needs_reauth: delete the token, stop, show Re-pair"]
   resolve --> tomb["Tombstones, 500 per call"]
   tomb --> up["Session upserts, 500 per call, oldest first"]
+  up --> snap["Snapshot uploads, oldest snapshot first, one blob at a time (ADR 0068)"]
 ```
 
 - **A failure either fails the rows of one call, or stops the run.**
@@ -240,8 +241,8 @@ flowchart TD
 ## Snapshots
 
 The server side of this section is built (S1, [ADR 0059] to [ADR 0066]; routes in
-[cloud.md § API routes (M7)](cloud.md#api-routes-m7)). The desktop side, the worker below, is **D1 and not built yet**:
-it describes what the desktop will do against these routes.
+[cloud.md § API routes (M7)](cloud.md#api-routes-m7)). On the desktop side (D1), the upload (steps 1 to 5) is built,
+as [ADR 0068] describes it; **Restore from cloud** below is not built yet.
 
 1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the account's global
    **Cloud backups** switch (`cloud_backups`) and the game's toggle (`game_backup_config.cloud_sync`) are both on, the
@@ -308,8 +309,8 @@ the other.
 
 ## Failure matrix
 
-The server side of every row below is built (S1). What the desktop does about the save rows (uploads, snapshots,
-downloads) is D1 and not built yet: those rows are its design.
+The server side of every row below is built (S1). On the desktop (D1), the upload rows are built as the table of
+[ADR 0068] § The failure matrix, as built, says, which is more exact than this one; the download rows are its design.
 
 | Situation                                 | Behavior                                                                      |
 |-------------------------------------------|-------------------------------------------------------------------------------|

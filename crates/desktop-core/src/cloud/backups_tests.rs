@@ -27,7 +27,7 @@ use crate::ids::{CloudAccountId, GameId, SnapshotId};
 // Helpers.
 
 /// The known folders of a test: only a home folder that no test path is in.
-fn known() -> KnownFolders {
+pub(super) fn known() -> KnownFolders {
     KnownFolders {
         platform: Platform::NATIVE,
         home: Some(if cfg!(windows) {
@@ -116,7 +116,7 @@ async fn snapshot(
 }
 
 /// Sets columns of the account, as SQL.
-async fn set(core: &Core, account: CloudAccountId, assignments: &str) {
+pub(super) async fn set(core: &Core, account: CloudAccountId, assignments: &str) {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE cloud_accounts SET {assignments} WHERE id = ?1"
     )))
@@ -157,14 +157,14 @@ fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
     ids
 }
 
-async fn pending(core: &Core, account: CloudAccountId) -> i64 {
+pub(super) async fn pending(core: &Core, account: CloudAccountId) -> i64 {
     let mut conn = core.pool().acquire().await.expect("acquire");
     outbox::count_pending(&mut conn, account)
         .await
         .expect("pending")
 }
 
-async fn current(core: &Core) -> accounts::CloudAccount {
+pub(super) async fn current(core: &Core) -> accounts::CloudAccount {
     let mut conn = core.pool().acquire().await.expect("acquire");
     accounts::current(&mut conn)
         .await
@@ -501,7 +501,7 @@ async fn pending_leaves_out_the_rows_that_wait_behind_a_switch_or_a_pause() {
 }
 
 #[tokio::test]
-async fn the_worker_leaves_snapshot_upload_rows_alone_until_the_upload_step_exists() {
+async fn a_snapshot_upload_row_of_an_unmapped_game_waits_untouched() {
     let (core, cloud, server) = setup().await;
     server.set_save_storage(true);
     connect(&cloud, &server).await;
@@ -528,10 +528,10 @@ async fn the_worker_leaves_snapshot_upload_rows_alone_until_the_upload_step_exis
     .expect("row");
     let calls = server.with(|s| s.calls.len());
 
-    // An outbox write alone does not start a run: the row is not sendable yet.
+    // The game is not mapped: an outbox write alone does not start a run.
     let report = cloud.run(Trigger::Outbox).await;
     assert_eq!(report.outcome, RunOutcome::Skipped);
-    // A full run goes through and does not touch the row.
+    // A full run goes through and does not touch the row (ADR 0068 § Rows that wait).
     let report = run(&cloud).await;
     assert_eq!(report.outcome, RunOutcome::Done { errors: false });
     let after: (i64, i64, Option<String>) = sqlx::query_as(

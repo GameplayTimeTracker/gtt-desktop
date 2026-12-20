@@ -7,7 +7,8 @@
 //! - [`http`]: the HTTP client, and the `server-info` check.
 //! - [`pkce`] and [`loopback`]: the pairing's secrets, the authorize address and the loopback
 //!   listener.
-//! - [`sync`]: the sync worker, its runs, the backfill and the session sync setting.
+//! - [`sync`]: the sync worker, its runs (with the snapshot uploads), the backfill and the session
+//!   sync setting.
 //! - [`identify`]: the Identify game flow (candidates, user games, `:map`).
 //! - [`backups`]: the cloud backups switches and the existing snapshots ([ADR 0067]).
 //! - [`proxy`]: the server's SGDB proxy as an `SgdbSource`.
@@ -52,6 +53,8 @@ mod service_tests;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upload_tests;
 
 pub use self::accounts::{
     AccountStatus, BackfillChoice, CloudAccount, CloudBackups, ExistingSnapshotsChoice,

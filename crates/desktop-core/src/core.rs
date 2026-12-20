@@ -274,6 +274,7 @@ impl Core {
             events.clone(),
             secrets.clone(),
             crate::cloud::service::Timing::default(),
+            data_folder.clone(),
         );
         let assets = Assets::new(
             pool.clone(),

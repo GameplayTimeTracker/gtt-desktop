@@ -21,7 +21,7 @@
 //! Running sessions never go in. A session of a soft-deleted game does: it waits until the game is
 //! mapped. The payload of the M6 kinds is `NULL`: the worker reads the row at send time, so the
 //! outbox holds no copy that can go stale. A `snapshot.upload` row starts with a `NULL` payload too;
-//! the upload worker stores its progress there ([ADR 0068]).
+//! the upload step stores its open uploads there (`Progress` of `sync::upload`, [ADR 0068]).
 //!
 //! **Rows that wait.** A `snapshot.upload` row waits, due and untouched, while the account has no
 //! save storage, its switch is off, its uploads are paused, or the game's `cloud_sync` is off

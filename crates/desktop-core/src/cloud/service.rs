@@ -30,6 +30,7 @@
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -270,6 +271,8 @@ pub(super) struct Inner {
     jitter: Arc<dyn Jitter>,
     /// The sync worker's state, its run lock and its task.
     sync: SyncShared,
+    /// The data folder: where the default backups root is, for the snapshot uploads.
+    data_folder: PathBuf,
 }
 
 /// What [`Cloud::prepare`] found out before the dialog.
@@ -290,6 +293,7 @@ impl Cloud {
         events: EventBus,
         secrets: Secrets,
         timing: Timing,
+        data_folder: PathBuf,
     ) -> Self {
         Self::with_jitter(
             pool,
@@ -298,6 +302,7 @@ impl Cloud {
             secrets,
             timing,
             Arc::new(SystemJitter),
+            data_folder,
         )
     }
 
@@ -309,6 +314,7 @@ impl Cloud {
         secrets: Secrets,
         timing: Timing,
         jitter: Arc<dyn Jitter>,
+        data_folder: PathBuf,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -323,6 +329,7 @@ impl Cloud {
                 pairing: Mutex::default(),
                 jitter,
                 sync: SyncShared::default(),
+                data_folder,
             }),
         }
     }
@@ -359,6 +366,10 @@ impl Cloud {
 
     pub(super) fn sync_shared(&self) -> &SyncShared {
         &self.inner.sync
+    }
+
+    pub(super) fn data_folder(&self) -> &std::path::Path {
+        &self.inner.data_folder
     }
 
     /// The account of this install, if any.

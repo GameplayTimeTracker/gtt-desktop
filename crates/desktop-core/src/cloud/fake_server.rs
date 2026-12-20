@@ -17,9 +17,10 @@
 //! and manifest, blob download with `Range`, `me/storage`), from the state in [`Saves`]
 //! ([`FakeState::saves`]). The hooks: [`FakeState::fail`] with the route names `blobs-check`,
 //! `upload-create`, `upload-patch`, `upload-head`, `upload-complete`, `snapshot-commit`,
-//! `snapshot-list`, `snapshot-get`, `blob-get` and `storage`; the fields and setters of
-//! [`Saves`] (permissions, chunk size, size limit, quota, a corrupted, longer or cut blob
-//! download); [`FakeState::seed_snapshot`]; and the read-back of what was stored.
+//! `snapshot-list`, `snapshot-get`, `blob-get` and `storage`, and [`FakeState::fail_after`] for a
+//! later call; the fields and setters of [`Saves`] (permissions, chunk size, size limit, quota, a
+//! corrupted, longer or cut blob download, a `PATCH` answered late, commits that miss their
+//! blobs); [`FakeState::seed_snapshot`]; and the read-back of what was stored.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -119,6 +120,9 @@ pub(crate) struct FakeState {
     pub(crate) map_requests: Vec<(String, MapRequest)>,
     /// Failures to answer, first match first: (route, status, code, `Retry-After`).
     pub(crate) failures: VecDeque<(&'static str, u16, &'static str, Option<u64>)>,
+    /// Failures after this many calls of the route ([`FakeState::fail_after`]): (route, calls to
+    /// let through, status, code).
+    later_failures: Vec<(&'static str, usize, u16, &'static str)>,
     /// The next this many authenticated data calls answer `401 auth.token_expired`.
     pub(crate) expire_next: usize,
     /// How long `resolve`, `batch` and `delete` take.
@@ -178,6 +182,17 @@ impl FakeState {
         retry_after: Option<u64>,
     ) {
         self.failures.push_back((route, status, code, retry_after));
+    }
+
+    /// Makes the call of `route` after the next `skip` ones fail with `status` and `code`.
+    pub(crate) fn fail_after(
+        &mut self,
+        route: &'static str,
+        skip: usize,
+        status: u16,
+        code: &'static str,
+    ) {
+        self.later_failures.push((route, skip, status, code));
     }
 
     /// The calls of one route.
@@ -255,6 +270,13 @@ impl FakeState {
                     .insert("retry-after", after.to_string().parse().expect("header"));
             }
             return Err(response);
+        }
+        if let Some(at) = self.later_failures.iter().position(|f| f.0 == route) {
+            if self.later_failures[at].1 == 0 {
+                let (_, _, status, code) = self.later_failures.remove(at);
+                return Err(error(StatusCode::from_u16(status).expect("status"), code));
+            }
+            self.later_failures[at].1 -= 1;
         }
         if let Some(headers) = headers {
             if bearer(headers).is_none() || bearer(headers) != self.access {
@@ -335,6 +357,7 @@ impl FakeServer {
             batch_requests: Vec::new(),
             map_requests: Vec::new(),
             failures: VecDeque::new(),
+            later_failures: Vec::new(),
             expire_next: 0,
             data_delay: Duration::ZERO,
             in_flight: 0,
@@ -987,6 +1010,12 @@ pub(crate) struct Saves {
     pub(crate) extra_blob_bytes: usize,
     /// The next blob download sends this many bytes of its body, then the connection drops.
     pub(crate) drop_blob_download_after: Option<usize>,
+    /// The next `PATCH` requests are applied at once and answered after these delays: an answer
+    /// that the client may never see.
+    pub(crate) patch_answer_delays: VecDeque<Duration>,
+    /// The next this many commits answer `422 snapshots.missing_blobs` with every hash of their
+    /// manifest, as if GC had taken the blobs.
+    pub(crate) commit_misses: usize,
 }
 
 impl Default for Saves {
@@ -1005,6 +1034,8 @@ impl Default for Saves {
             corrupt_blob_download: false,
             extra_blob_bytes: 0,
             drop_blob_download_after: None,
+            patch_answer_delays: VecDeque::new(),
+            commit_misses: 0,
         }
     }
 }
@@ -1473,7 +1504,15 @@ async fn upload_patch(
     let Some(id) = parse_id(&id) else {
         return not_found();
     };
-    tus(timed(&state, |s| patch(&mut s.saves, id, offset, &body)).await)
+    let (response, delay) = timed(&state, |s| {
+        let response = patch(&mut s.saves, id, offset, &body);
+        (response, s.saves.patch_answer_delays.pop_front())
+    })
+    .await;
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
+    tus(response)
 }
 
 fn patch(saves: &mut Saves, id: Uuid, offset: u64, body: &[u8]) -> Response {
@@ -1643,8 +1682,12 @@ fn commit(s: &mut FakeState, game: &str, request: SnapshotCommitRequest) -> Resp
         return invalid(details.reason, details.index);
     }
     let mut missing: Vec<Sha256> = Vec::new();
+    let gone = s.saves.commit_misses > 0;
+    if gone {
+        s.saves.commit_misses -= 1;
+    }
     for file in &request.files {
-        if !s.saves.blobs.contains_key(&file.sha256) && !missing.contains(&file.sha256) {
+        if (gone || !s.saves.blobs.contains_key(&file.sha256)) && !missing.contains(&file.sha256) {
             missing.push(file.sha256.clone());
         }
     }

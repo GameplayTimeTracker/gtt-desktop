@@ -62,11 +62,14 @@ pub(crate) enum HttpError {
     Network,
     /// The server answered with a status other than 2xx (and not a redirect). `code` is the
     /// project's error code from the body, if it had one; `retry_after` the `Retry-After` header
-    /// in seconds, capped at [`MAX_RETRY_AFTER`].
+    /// in seconds, capped at [`MAX_RETRY_AFTER`]; `details` the body's `details`, untrusted;
+    /// `upload_offset` the `Upload-Offset` header (`uploads.offset_mismatch`).
     Status {
         status: u16,
         code: Option<String>,
         retry_after: Option<Duration>,
+        details: Option<serde_json::Value>,
+        upload_offset: Option<u64>,
     },
     /// A redirect, a body above the cap, or a body that is not the expected JSON.
     BadResponse,
@@ -105,10 +108,12 @@ impl From<HttpError> for CoreError {
     }
 }
 
-/// The error body of the API: `{ code, message, details? }`. Only the code is read.
+/// The error body of the API: `{ code, message, details? }`. The message is not read.
 #[derive(serde::Deserialize)]
 struct ErrorBody {
     code: String,
+    #[serde(default)]
+    details: Option<serde_json::Value>,
 }
 
 /// The cloud client. Cheap to clone: the connection pool is shared.
@@ -221,6 +226,37 @@ impl CloudClient {
         bearer: Option<&SecretToken>,
         body: Option<&B>,
     ) -> Result<Vec<u8>, HttpError> {
+        let body = match body {
+            Some(body) => {
+                Payload::Json(serde_json::to_vec(body).map_err(|_| HttpError::BadResponse)?)
+            }
+            None => Payload::Empty,
+        };
+        let exchange = Exchange {
+            method: spec.method.clone(),
+            path: spec.path,
+            query: spec.query,
+            headers: &[],
+            body,
+            max_body: spec.max_body,
+            timeout: None,
+        };
+        self.exchange(server, &exchange, bearer)
+            .await
+            .map(|answer| answer.body)
+    }
+
+    /// One request with any body and extra headers: the upload routes ([ADR 0068]). A `2xx`
+    /// answer is `Ok`, with its status, its `Upload-Offset` header and its body; any other
+    /// answer is an [`HttpError`], as for [`call`](Self::call).
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+    pub(crate) async fn exchange(
+        &self,
+        server: &ServerUrl,
+        spec: &Exchange<'_>,
+        bearer: Option<&SecretToken>,
+    ) -> Result<Answer, HttpError> {
         let http = self.http().map_err(|error| {
             tracing::error!(code = %error.code(), ?error, "no HTTP client");
             HttpError::Network
@@ -233,15 +269,30 @@ impl CloudClient {
         let mut request = http
             .request(spec.method.clone(), url)
             .header(ACCEPT, "application/json");
+        for (name, value) in spec.headers {
+            request = request.header(*name, value.as_str());
+        }
         if let Some(token) = bearer {
             let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
                 .map_err(|_| HttpError::BadResponse)?;
             value.set_sensitive(true);
             request = request.header(AUTHORIZATION, value);
         }
-        if let Some(body) = body {
-            let json = serde_json::to_vec(body).map_err(|_| HttpError::BadResponse)?;
-            request = request.header(CONTENT_TYPE, "application/json").body(json);
+        match &spec.body {
+            Payload::Empty => {}
+            Payload::Json(json) => {
+                request = request
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(json.clone());
+            }
+            Payload::Bytes {
+                content_type,
+                bytes,
+            } => {
+                request = request
+                    .header(CONTENT_TYPE, *content_type)
+                    .body(bytes.to_vec());
+            }
         }
         let max_body = spec.max_body.unwrap_or(self.limits.max_body);
         let exchange = async move {
@@ -252,6 +303,7 @@ impl CloudClient {
             })?;
             let status = response.status();
             let retry_after = retry_after(response.headers());
+            let upload_offset = upload_offset(response.headers());
             if status.is_redirection() {
                 tracing::warn!(status = status.as_u16(), "the server sent a redirect");
                 return Err(HttpError::BadResponse);
@@ -269,15 +321,62 @@ impl CloudClient {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            Ok((status, retry_after, bytes))
+            Ok((status, retry_after, upload_offset, bytes))
         };
-        let (status, retry_after, bytes) = tokio::time::timeout(self.limits.timeout, exchange)
+        let timeout = spec.timeout.unwrap_or(self.limits.timeout);
+        let (status, retry_after, upload_offset, bytes) = tokio::time::timeout(timeout, exchange)
             .await
             .map_err(|_| HttpError::Network)??;
         if status.is_success() {
-            return Ok(bytes);
+            return Ok(Answer {
+                status: status.as_u16(),
+                upload_offset,
+                body: bytes,
+            });
         }
-        Err(status_error(status, retry_after, &bytes))
+        Err(status_error(status, retry_after, upload_offset, &bytes))
+    }
+}
+
+/// The body of an [`Exchange`].
+#[derive(Debug, Clone)]
+pub(crate) enum Payload<'a> {
+    Empty,
+    /// Serialized JSON, sent with `Content-Type: application/json`.
+    Json(Vec<u8>),
+    /// Raw bytes with their content type (a `PATCH` chunk).
+    Bytes {
+        content_type: &'static str,
+        bytes: &'a [u8],
+    },
+}
+
+/// A request of [`CloudClient::exchange`]: [`Request`] with extra headers, any body, and a time
+/// limit other than the client's.
+#[derive(Debug, Clone)]
+pub(crate) struct Exchange<'a> {
+    pub(crate) method: Method,
+    pub(crate) path: &'a str,
+    pub(crate) query: &'a [(&'a str, &'a str)],
+    pub(crate) headers: &'a [(&'static str, String)],
+    pub(crate) body: Payload<'a>,
+    pub(crate) max_body: Option<usize>,
+    pub(crate) timeout: Option<Duration>,
+}
+
+/// A `2xx` answer of [`CloudClient::exchange`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    /// The `Upload-Offset` header, when it is a number.
+    pub(crate) upload_offset: Option<u64>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl Answer {
+    /// The body as JSON.
+    pub(crate) fn json<T: DeserializeOwned>(&self) -> Result<T, HttpError> {
+        serde_json::from_slice(&self.body).map_err(|_| HttpError::BadResponse)
     }
 }
 
@@ -303,15 +402,34 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
 }
 
-fn status_error(status: StatusCode, retry_after: Option<Duration>, body: &[u8]) -> HttpError {
-    let code = serde_json::from_slice::<ErrorBody>(body)
+/// `Upload-Offset` as a number ([tus](https://tus.io) core).
+fn upload_offset(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(protocol::saves::UPLOAD_OFFSET_HEADER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
         .ok()
-        .map(|b| b.code)
-        .filter(|c| c.len() <= 100 && c.chars().all(|c| c.is_ascii_graphic()));
+}
+
+fn status_error(
+    status: StatusCode,
+    retry_after: Option<Duration>,
+    upload_offset: Option<u64>,
+    body: &[u8],
+) -> HttpError {
+    let (code, details) = match serde_json::from_slice::<ErrorBody>(body) {
+        Ok(body) => (Some(body.code), body.details),
+        Err(_) => (None, None),
+    };
+    let code = code.filter(|c| c.len() <= 100 && c.chars().all(|c| c.is_ascii_graphic()));
     HttpError::Status {
         status: status.as_u16(),
         code,
         retry_after,
+        details,
+        upload_offset,
     }
 }
 
@@ -448,6 +566,8 @@ mod tests {
             status: 503,
             code: Some("internal".to_owned()),
             retry_after: None,
+            details: None,
+            upload_offset: None,
         }));
         assert_eq!(payload.code, "cloud.server_error");
         assert_eq!(

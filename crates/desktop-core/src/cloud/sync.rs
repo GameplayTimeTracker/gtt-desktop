@@ -18,6 +18,9 @@
 //!    others wait, due, without an attempt. Each session is checked locally first
 //!    ([`SessionUpsert::check`]); a session that fails is a rejection without a request.
 //!    `not_mapped` clears the game's mapping and queues `game.resolve`; the row stays.
+//! 5. Snapshot uploads, oldest snapshot first, one blob at a time, within a time budget
+//!    ([`upload`], [ADR 0068]). A `403` for the permission or the quota pauses the uploads on the
+//!    account instead of failing a row; the other steps are not affected.
 //!
 //! The access token comes from [`Cloud::access_token`] only when there is something to send.
 //! Every call goes through [`Cloud::api`]: a `401` refreshes once and retries once, and a refresh
@@ -31,6 +34,7 @@
 //! A run in which every call was answered sets `last_synced_at`.
 //!
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+//! [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
 //! [sync.md § The sync worker]: ../../../../docs/architecture/sync.md#the-sync-worker
 //! [`Core::open`]: crate::Core::open
 
@@ -58,6 +62,11 @@ use super::http::{DESKTOP_VERSION, HttpError, MAX_RETRY_AFTER, Request, check_se
 use super::outbox::{self, OutboxKind};
 use super::url::ServerUrl;
 use super::{Cloud, mapping, rejections};
+
+mod upload;
+
+#[cfg(test)]
+pub(crate) use self::upload::{MIN_CHUNK, Progress};
 use crate::db;
 use crate::error::{CloudFailure, CoreError, CoreResult, Entity};
 use crate::events::GamesChanged;
@@ -76,6 +85,12 @@ pub(crate) struct SyncTiming {
     pub(crate) tick: Duration,
     /// How long a `server-info` answer tells whether the SGDB proxy is on.
     pub(crate) proxy_info_ttl: Duration,
+    /// The upload step starts no new blob after this long in one run ([ADR 0068]).
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+    pub(crate) upload_budget: Duration,
+    /// A `PATCH` chunk that takes longer halves the chunk size for the rest of the run.
+    pub(crate) chunk_timeout: Duration,
 }
 
 impl Default for SyncTiming {
@@ -84,6 +99,8 @@ impl Default for SyncTiming {
             debounce: Duration::from_secs(5),
             tick: Duration::from_secs(10 * 60),
             proxy_info_ttl: Duration::from_secs(10 * 60),
+            upload_budget: Duration::from_secs(10 * 60),
+            chunk_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -169,6 +186,11 @@ struct SyncState {
     backoff_until: Option<Instant>,
     /// `server-info.sgdb_proxy` of the last check whose versions matched.
     proxy: Option<(bool, Instant)>,
+    /// The upload step ran since the core started (or since a new pairing): the first run tries
+    /// one snapshot while uploads are paused ([ADR 0068] § The pause).
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+    upload_step_ran: bool,
 }
 
 impl SyncShared {
@@ -245,6 +267,7 @@ impl ApiError {
                 status: status @ (429 | 503),
                 code,
                 retry_after,
+                ..
             }) => Err(RunError::Wait {
                 code: code.unwrap_or_else(|| format!("http.{status}")),
                 at_least: retry_after,
@@ -280,6 +303,8 @@ struct RunContext {
     queued: bool,
     /// Games whose SGDB ID was copied from the server.
     games_changed: Vec<GameId>,
+    /// The upload step stopped at its time budget: run again soon.
+    more_uploads: bool,
 }
 
 /// A game as the server learns of it: resolve and map.
@@ -753,7 +778,8 @@ impl Cloud {
 
         tracing::debug!(?trigger, "sync run");
         let mut context = RunContext::default();
-        let result = self.run_steps(&account, &mut context).await;
+        let result = self.run_steps(&account, trigger, &mut context).await;
+        let more_uploads = context.more_uploads;
         if context.queued {
             self.events().outbox_written();
         }
@@ -766,6 +792,7 @@ impl Cloud {
         self.emit_changed().await;
         let wake_in = match &outcome {
             RunOutcome::Failed { retry_in, .. } => Some(*retry_in),
+            RunOutcome::Done { .. } if more_uploads => Some(upload::CONTINUE_AFTER),
             RunOutcome::Done { .. } => self.next_wake(account.id).await,
             _ => None,
         };
@@ -774,7 +801,9 @@ impl Cloud {
 
     async fn sendable(&self, account: CloudAccountId) -> CoreResult<bool> {
         let mut conn = self.pool().acquire().await?;
-        has_sendable(&mut conn, account, db::now()).await
+        let now = db::now();
+        Ok(has_sendable(&mut conn, account, now).await?
+            || upload::has_due_upload(&mut conn, account, now).await?)
     }
 
     async fn next_wake(&self, account: CloudAccountId) -> Option<Duration> {
@@ -795,12 +824,14 @@ impl Cloud {
     async fn run_steps(
         &self,
         account: &CloudAccount,
+        trigger: Trigger,
         context: &mut RunContext,
     ) -> Result<(), RunError> {
         self.check_versions(account).await?;
         self.resolve_step(account, context).await?;
         self.tombstone_step(account, context).await?;
         self.upsert_step(account, context).await?;
+        self.upload_step(account.id, trigger, context).await?;
         Ok(())
     }
 

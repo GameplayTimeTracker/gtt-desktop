@@ -244,11 +244,58 @@ impl Plan {
     }
 }
 
+/// Why the stored rows of a snapshot break the shared rules ([`manifest_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowsProblem {
+    /// The path of the row at this index breaks [`validate_snapshot_path`].
+    Path(shared::PathProblem, usize),
+    /// The hash of the row at this index cannot name a blob.
+    Hash(usize),
+    /// [`check_manifest`] refused the whole snapshot.
+    Manifest(shared::InvalidManifestDetails),
+}
+
+/// The stored rows of a snapshot made at `created_at` as the shared manifest, checked with the
+/// shared rules of the cloud, and only those ([ADR 0067]): each path with
+/// [`validate_snapshot_path`], each hash as one that can name a blob, and then the whole snapshot
+/// with [`check_manifest`] at `now` (the file count, the time, paths that clash). The restore
+/// ([`check_rows`]) and the upload worker share it.
+///
+/// # Errors
+///
+/// The first problem.
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+pub(crate) fn manifest_of(
+    created_at: Timestamp,
+    rows: &[SnapshotFile],
+    now: Timestamp,
+) -> Result<Vec<shared::SnapshotFile>, RowsProblem> {
+    for (index, row) in rows.iter().enumerate() {
+        validate_snapshot_path(&row.relative_path)
+            .map_err(|problem| RowsProblem::Path(problem, index))?;
+    }
+    let mut files = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let sha256 = match Sha256::parse(&row.sha256) {
+            Ok(sha256) if blobs::is_sha256(&row.sha256) => sha256,
+            _ => return Err(RowsProblem::Hash(index)),
+        };
+        files.push(shared::SnapshotFile {
+            path: row.relative_path.clone(),
+            sha256,
+            // `check_manifest` does not look at sizes; a negative one is no size at all.
+            size: u64::try_from(row.size).unwrap_or(0),
+            mtime: wire_time(row.mtime),
+        });
+    }
+    check_manifest(wire_time(created_at), &files, wire_time(now)).map_err(RowsProblem::Manifest)?;
+    Ok(files)
+}
+
 /// Checks every stored row of a snapshot made at `created_at` before anything is written
-/// ([ADR 0028] § Restore, step 4) with the shared rules of the cloud, and only those ([ADR 0067]):
-/// each path with [`validate_snapshot_path`], each hash as one that can name a blob, and then the
-/// whole snapshot with [`check_manifest`] (the file count, the time, paths that clash). A snapshot
-/// made under older, looser rules is refused like any other bad snapshot.
+/// ([ADR 0028] § Restore, step 4) with [`manifest_of`]. A snapshot made under older, looser rules
+/// is refused like any other bad snapshot.
 ///
 /// `now` for the manifest check is the later of the local clock and `created_at`: the snapshot
 /// exists, so a clock set back since it was made must not make it unrestorable.
@@ -259,45 +306,30 @@ impl Plan {
 /// `backups.blob_corrupt` for a bad hash.
 ///
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
-/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 pub(crate) fn check_rows(
     created_at: Timestamp,
     rows: &[SnapshotFile],
     now: Timestamp,
 ) -> CoreResult<()> {
-    for row in rows {
-        if let Err(problem) = validate_snapshot_path(&row.relative_path) {
+    match manifest_of(created_at, rows, now.max(created_at)) {
+        Ok(_) => Ok(()),
+        Err(RowsProblem::Path(problem, _)) => {
             tracing::warn!(
                 problem = problem.as_str(),
                 "a stored snapshot file has an unsafe relative path; nothing restored"
             );
-            return Err(BackupFailure::UnsafePath.into());
+            Err(BackupFailure::UnsafePath.into())
+        }
+        Err(RowsProblem::Hash(_)) => Err(BackupFailure::BlobCorrupt.into()),
+        Err(RowsProblem::Manifest(details)) => {
+            tracing::warn!(
+                reason = details.reason.as_str(),
+                index = details.index,
+                "a stored snapshot breaks the manifest rules; nothing restored"
+            );
+            Err(BackupFailure::UnsafePath.into())
         }
     }
-    let mut files = Vec::with_capacity(rows.len());
-    for row in rows {
-        let sha256 = match Sha256::parse(&row.sha256) {
-            Ok(sha256) if blobs::is_sha256(&row.sha256) => sha256,
-            _ => return Err(BackupFailure::BlobCorrupt.into()),
-        };
-        files.push(shared::SnapshotFile {
-            path: row.relative_path.clone(),
-            sha256,
-            // `check_manifest` does not look at sizes; a negative one is no size at all.
-            size: u64::try_from(row.size).unwrap_or(0),
-            mtime: wire_time(row.mtime),
-        });
-    }
-    let created_at = wire_time(created_at);
-    if let Err(details) = check_manifest(created_at, &files, wire_time(now).max(created_at)) {
-        tracing::warn!(
-            reason = details.reason.as_str(),
-            index = details.index,
-            "a stored snapshot breaks the manifest rules; nothing restored"
-        );
-        return Err(BackupFailure::UnsafePath.into());
-    }
-    Ok(())
 }
 
 /// Runs the full save path check on `path` ([ADR 0028] § The save path check): an invalid path is

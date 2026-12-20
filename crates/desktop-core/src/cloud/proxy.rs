@@ -47,6 +47,7 @@ impl CloudSgdb {
                 status,
                 code,
                 retry_after,
+                ..
             }) => match (status, code.as_deref()) {
                 (404, Some(protocol::codes::SGDB_DISABLED)) => {
                     self.cloud.sgdb_proxy_gone();
