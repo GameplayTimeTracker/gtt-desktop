@@ -9,7 +9,11 @@
 //!   in the same folder. On Unix the folder is `fsync`ed after the rename. A blob is never visible
 //!   half-written.
 //! - When the hash of the bytes is not the expected one, the `.tmp` file is removed and the
-//!   caller learns the real hash ([`Written::Mismatch`]): the source changed while it was copied.
+//!   caller learns the real hash ([`Written::Mismatch`]): the source changed while it was copied,
+//!   or a server sent other bytes than its manifest names.
+//! - The bytes come from a reader ([`BlobStore::write`], a snapshot) or in pieces
+//!   ([`BlobStore::begin`] and [`PartialBlob`], a cloud restore's download, which can also empty
+//!   the file and start again).
 //! - On every failure the `.tmp` file is removed.
 //! - On Unix, blobs have mode `0600` and the folders of the store `0700`, whatever the umask. On
 //!   Windows `blobs/` is created with a private DACL that its folders and files inherit, and each
@@ -23,7 +27,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -274,48 +278,96 @@ impl BlobStore {
         self.blobs.join(&sha256[..2]).join(sha256)
     }
 
-    /// Writes the bytes of `source` as the blob `expected`. See the module documentation. The
-    /// store must come from [`prepare`](Self::prepare). Blocking.
+    /// Writes the bytes of `source` as the blob `expected`, through a [`PartialBlob`]. See the
+    /// module documentation. The store must come from [`prepare`](Self::prepare). Blocking.
     pub(crate) fn write(
         &self,
         expected: &str,
-        source: impl Read,
+        mut source: impl Read,
         stop: &AtomicBool,
     ) -> Result<Written, CopyError> {
-        let not_prepared = || CopyError::Write(io::Error::other("the blob store is not prepared"));
-        let open = self.open.as_deref().ok_or_else(not_prepared)?;
+        let mut blob = self.begin(expected).map_err(CopyError::Write)?;
+        let mut buffer = vec![0_u8; BUFFER_BYTES];
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(CopyError::Stopped);
+            }
+            let read = match source.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(CopyError::Read(error)),
+            };
+            blob.append(&buffer[..read]).map_err(CopyError::Write)?;
+        }
+        blob.finish().map_err(CopyError::Write)
+    }
+
+    /// Starts the blob `expected`: a new `<aa>/<sha256>.<random>.tmp` file, created from the
+    /// folder's handle (see the module documentation). The bytes come through
+    /// [`PartialBlob::append`]. The store must come from [`prepare`](Self::prepare). Blocking.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a name that is no hash; any error of the opens and the create.
+    pub(crate) fn begin(&self, expected: &str) -> io::Result<PartialBlob> {
+        let open = self
+            .open
+            .as_deref()
+            .ok_or_else(|| io::Error::other("the blob store is not prepared"))?;
         if !is_sha256(expected) {
-            return Err(CopyError::Write(io::Error::from(
-                io::ErrorKind::InvalidInput,
-            )));
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         let shard = open
             .blobs
             .create_private_folder(shard_of(expected))
-            .map_err(|_| CopyError::Write(io::Error::other("the blob folder cannot be created")))?;
+            .map_err(|_| io::Error::other("the blob folder cannot be created"))?;
         let tmp = OsString::from(format!("{expected}.{}.tmp", uuid::Uuid::new_v4().simple()));
-        let file = shard
-            .create_new_private_file(&tmp)
-            .map_err(CopyError::Write)?;
-        let result = copy_hashing(source, &file, stop);
-        let outcome = match result {
-            Ok((actual, size)) if actual == expected => {
-                match file.sync_all().and_then(|()| {
-                    drop(file);
-                    shard.rename(&tmp, OsStr::new(expected))
-                }) {
-                    Ok(()) => {
-                        shard.sync();
-                        return Ok(Written::Stored { size });
-                    }
-                    Err(error) => Err(CopyError::Write(error)),
-                }
+        let file = shard.create_new_private_file(&tmp)?;
+        Ok(PartialBlob {
+            shard,
+            tmp,
+            file: Some(file),
+            hasher: Sha256::new(),
+            len: 0,
+            expected: expected.to_owned(),
+        })
+    }
+
+    /// Removes the blob `sha256` through the folder handles, when it is a regular file: for a
+    /// cloud restore that failed after it stored a blob that no row references yet. A missing
+    /// blob is no error. The store must come from [`prepare`](Self::prepare). Blocking.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a name that is no hash; any error of the opens and the delete.
+    pub(crate) fn remove(&self, sha256: &str) -> io::Result<()> {
+        let open = self
+            .open
+            .as_deref()
+            .ok_or_else(|| io::Error::other("the blob store is not prepared"))?;
+        if !is_sha256(sha256) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let shard = match open.blobs.open_folder(shard_of(sha256)) {
+            Ok(shard) => shard,
+            Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(OpenError::Io(error)) => return Err(error),
+            Err(OpenError::Link | OpenError::WrongKind) => {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
             }
-            Ok((actual, size)) => Ok(Written::Mismatch { actual, size }),
-            Err(error) => Err(error),
         };
-        let _ = shard.remove_file(&tmp);
-        outcome
+        match shard.remove_file(OsStr::new(sha256)) {
+            Ok(()) => {
+                shard.sync();
+                Ok(())
+            }
+            Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(OpenError::Io(error)) => Err(error),
+            Err(OpenError::Link | OpenError::WrongKind) => {
+                Err(io::Error::from(io::ErrorKind::InvalidData))
+            }
+        }
     }
 
     /// Opens the blob `sha256` for reading, not through a link. Blocking.
@@ -336,30 +388,95 @@ impl BlobStore {
     }
 }
 
-/// Copies `source` into `file`, hashing the bytes.
-fn copy_hashing(
-    mut source: impl Read,
-    mut file: &File,
-    stop: &AtomicBool,
-) -> Result<(String, u64), CopyError> {
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; BUFFER_BYTES];
-    let mut size = 0_u64;
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err(CopyError::Stopped);
-        }
-        let read = match source.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(CopyError::Read(error)),
-        };
-        hasher.update(&buffer[..read]);
-        file.write_all(&buffer[..read]).map_err(CopyError::Write)?;
-        size += read as u64;
+/// A blob that is being written: its `.tmp` file in `<aa>/`, and the hash of the bytes so far
+/// ([`BlobStore::begin`]). [`finish`](Self::finish) stores it under its name when the bytes hash
+/// to it. Dropped before that, the `.tmp` file is removed. Blocking, like the store.
+#[derive(Debug)]
+pub(crate) struct PartialBlob {
+    shard: Folder,
+    tmp: OsString,
+    /// `None` once [`finish`](Self::finish) closed it.
+    file: Option<File>,
+    hasher: Sha256,
+    len: u64,
+    expected: String,
+}
+
+impl PartialBlob {
+    /// The bytes written so far: the length of the `.tmp` file.
+    pub(crate) const fn len(&self) -> u64 {
+        self.len
     }
-    Ok((hex(&hasher.finalize()), size))
+
+    /// Writes `bytes` at the end, and hashes them.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the write.
+    pub(crate) fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the blob is finished"))?;
+        file.write_all(bytes)?;
+        self.hasher.update(bytes);
+        self.len += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Empties the `.tmp` file and the hash, to write the blob again from its first byte.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the truncation.
+    pub(crate) fn restart(&mut self) -> io::Result<()> {
+        let mut file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the blob is finished"))?;
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        self.hasher = Sha256::new();
+        self.len = 0;
+        Ok(())
+    }
+
+    /// The end: when the bytes hash to the expected name, the file is `fsync`ed and renamed to
+    /// it ([`Written::Stored`]); otherwise it is removed ([`Written::Mismatch`]).
+    ///
+    /// # Errors
+    ///
+    /// Any error of the `fsync` or the rename; the `.tmp` file is then removed.
+    pub(crate) fn finish(mut self) -> io::Result<Written> {
+        let hasher = std::mem::replace(&mut self.hasher, Sha256::new());
+        let actual = hex(&hasher.finalize());
+        let size = self.len;
+        if actual != self.expected {
+            // `Drop` removes the file.
+            return Ok(Written::Mismatch { actual, size });
+        }
+        let file = self
+            .file
+            .take()
+            .ok_or_else(|| io::Error::other("the blob is finished"))?;
+        file.sync_all()?;
+        drop(file);
+        self.shard.rename(&self.tmp, OsStr::new(&self.expected))?;
+        self.shard.sync();
+        // Renamed: nothing for `Drop` to remove.
+        self.tmp.clear();
+        Ok(Written::Stored { size })
+    }
+}
+
+impl Drop for PartialBlob {
+    fn drop(&mut self) {
+        // Closed first: Windows removes no open file.
+        drop(self.file.take());
+        if !self.tmp.is_empty() {
+            let _ = self.shard.remove_file(&self.tmp);
+        }
+    }
 }
 
 /// A blob opened for reading. It hashes what is read; [`finish`](Self::finish) checks the hash.

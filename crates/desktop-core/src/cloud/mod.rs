@@ -11,6 +11,7 @@
 //!   sync setting.
 //! - [`identify`]: the Identify game flow (candidates, user games, `:map`).
 //! - [`backups`]: the cloud backups switches and the existing snapshots ([ADR 0067]).
+//! - [`restore`]: the server snapshots of a game, and the cloud restore ([ADR 0068]).
 //! - [`proxy`]: the server's SGDB proxy as an `SgdbSource`.
 //!
 //! The repositories have no network. Every function takes the caller's connection, so that a
@@ -25,6 +26,7 @@
 //! [ADR 0044]: ../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 //! [ADR 0045]: ../../../docs/decisions/0045-game-identity-and-mapping.md
 //! [ADR 0047]: ../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+//! [ADR 0068]: ../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
 //! [ADR 0067]: ../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
 pub mod accounts;
@@ -37,6 +39,7 @@ pub mod outbox;
 pub(crate) mod pkce;
 pub mod proxy;
 pub mod rejections;
+pub mod restore;
 pub mod service;
 pub mod sync;
 pub mod url;
@@ -47,6 +50,8 @@ mod backups_tests;
 mod fake_server;
 #[cfg(test)]
 mod fake_server_tests;
+#[cfg(test)]
+mod restore_tests;
 #[cfg(test)]
 mod service_tests;
 #[cfg(test)]
@@ -66,6 +71,7 @@ pub use self::mapping::GameMapping;
 pub use self::outbox::{Jitter, OutboxEntry, OutboxKind, SystemJitter};
 pub use self::proxy::CloudSgdb;
 pub use self::rejections::{MAX_REJECTIONS_PER_ACCOUNT, Rejection};
+pub use self::restore::{CLOUD_SNAPSHOTS_PAGE, CloudRestored, CloudSnapshot, CloudSnapshotPage};
 pub use self::service::{
     BrowserOpen, Cloud, CloudStatus, ConnectOutcome, ConnectUi, ForgetOutcome, GameCloudMapping,
 };

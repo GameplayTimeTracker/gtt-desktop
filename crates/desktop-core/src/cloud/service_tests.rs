@@ -32,6 +32,7 @@ fn timing() -> Timing {
         access_margin: Duration::from_secs(60),
         pending_lifetime: Duration::from_secs(600),
         sync: super::sync::SyncTiming::default(),
+        restore: super::restore::RestoreTiming::default(),
     }
 }
 

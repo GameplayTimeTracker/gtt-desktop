@@ -55,6 +55,10 @@ pub(super) fn timing() -> Timing {
             upload_budget: Duration::from_secs(600),
             chunk_timeout: Duration::from_secs(5),
         },
+        restore: super::restore::RestoreTiming {
+            stall: Duration::from_secs(5),
+            max_wait: Duration::from_millis(200),
+        },
     }
 }
 

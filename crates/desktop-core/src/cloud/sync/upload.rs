@@ -991,7 +991,10 @@ impl Cloud {
     // The calls.
 
     /// A call of the step, with one refresh and one retry on `401`, as [`Cloud::api`].
-    async fn exchange(&self, exchange: &Exchange<'_>) -> Result<Answer, ApiError> {
+    pub(in crate::cloud) async fn exchange(
+        &self,
+        exchange: &Exchange<'_>,
+    ) -> Result<Answer, ApiError> {
         let (server, token) = self.access_token().await.map_err(ApiError::Core)?;
         match self
             .client()

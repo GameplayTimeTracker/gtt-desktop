@@ -21,7 +21,8 @@
 //! own.
 //!
 //! Restores ([`restore`]) write a snapshot back through the same handles, and tell the launcher
-//! which games they restore ([`RestoringGames`]).
+//! which games they restore ([`RestoringGames`]). A cloud restore downloads into the blob store
+//! and makes a `cloud_restore` snapshot under the root lock first ([`from_cloud`]).
 //!
 //! A config of a soft-deleted game cannot be read or changed here (`game.not_found`).
 //!
@@ -38,6 +39,7 @@ pub(crate) mod blobs;
 mod config;
 pub mod confirm;
 pub(crate) mod folder;
+mod from_cloud;
 mod gc;
 pub(crate) mod known;
 // Not every part of the lock is used outside tests.
@@ -74,6 +76,9 @@ pub use self::confirm::{
     RetentionChangeInfo, SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request,
     retention_confirm_request,
 };
+pub(crate) use self::from_cloud::CloudRestoreHold;
+#[cfg(test)]
+pub(crate) use self::gc::PauseHook;
 pub(crate) use self::gc::{EVERY as DAILY_EVERY, FIRST_RUN as DAILY_FIRST_RUN};
 use self::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind, OperationLock};
 pub use self::restore::{

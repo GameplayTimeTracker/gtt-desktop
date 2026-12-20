@@ -86,6 +86,19 @@ impl SnapshotTrigger {
     }
 }
 
+impl SnapshotTrigger {
+    /// The local trigger of a shared one: a server snapshot's, for the cloud restore's list.
+    pub(crate) const fn from_shared(trigger: protocol::saves::SnapshotTrigger) -> Self {
+        use protocol::saves::SnapshotTrigger as Shared;
+        match trigger {
+            Shared::Auto => Self::Auto,
+            Shared::Manual => Self::Manual,
+            Shared::PreRestore => Self::PreRestore,
+            Shared::CloudRestore => Self::CloudRestore,
+        }
+    }
+}
+
 impl From<SnapshotTrigger> for protocol::saves::SnapshotTrigger {
     /// The shared trigger, for retention ([`protocol::saves::snapshots_to_expire`]) and the
     /// commit of an upload.
@@ -617,6 +630,33 @@ async fn insert_snapshot(
         ))
     })
     .await
+}
+
+/// Inserts the `cloud_restore` snapshot of a cloud restore ([ADR 0068] § Downloads under the
+/// root lock) under the root lock that the restore holds: its rows, which the restore checked,
+/// and the blobs that it downloaded, in one transaction with [`insert_snapshot`], so it is synced
+/// from the start and never uploads. `created_at` is now; no note, no session.
+///
+/// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+pub(super) async fn insert_cloud_restore(
+    pool: &SqlitePool,
+    game_id: GameId,
+    rows: Vec<SnapshotFile>,
+    new_blobs: HashMap<String, i64>,
+) -> CoreResult<Snapshot> {
+    let request = Request {
+        game_id,
+        trigger: SnapshotTrigger::CloudRestore,
+        note: None,
+        session_id: None,
+    };
+    let captured = Captured {
+        rows,
+        new_blobs,
+        skipped: Skipped::default(),
+    };
+    let (snapshot, _) = insert_snapshot(pool, &request, &captured).await?;
+    Ok(snapshot)
 }
 
 /// Fails with `game.not_found` unless the game exists, deleted or not.

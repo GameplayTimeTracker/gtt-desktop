@@ -883,7 +883,7 @@ impl Backups {
         .await?)
     }
 
-    async fn refuse_running(&self, game_id: GameId) -> CoreResult<()> {
+    pub(super) async fn refuse_running(&self, game_id: GameId) -> CoreResult<()> {
         if self.game_running(game_id).await? {
             return Err(BackupFailure::GameRunning.into());
         }
@@ -891,7 +891,10 @@ impl Backups {
     }
 
     /// The game's name (deleted or not) and config.
-    async fn game_and_config(&self, game_id: GameId) -> CoreResult<(String, BackupConfig)> {
+    pub(super) async fn game_and_config(
+        &self,
+        game_id: GameId,
+    ) -> CoreResult<(String, BackupConfig)> {
         let mut conn = self.pool.acquire().await?;
         let name: Option<String> = sqlx::query_scalar("SELECT name FROM game WHERE id = ?1")
             .bind(game_id)

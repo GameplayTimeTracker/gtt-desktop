@@ -658,13 +658,18 @@ export type BackupConfig_Serialize = {
 	updated_at: number | null,
 };
 
-/**  What a `backup-progress` event is about. */
-export type BackupOperation = "snapshot" | "restore" | "gc" | "move";
+/**
+ *  What a `backup-progress` event is about. `cloud_download` is a cloud restore downloading the
+ *  blobs that the local store lacks ([ADR 0068]): its files count blobs, its bytes their sizes.
+ * 
+ *  [ADR 0068]: ../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+ */
+export type BackupOperation = "snapshot" | "restore" | "gc" | "move" | "cloud_download";
 
 /**
- *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
- *  ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
- *  one with `finished: true`.
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection, a root move or the
+ *  download of a cloud restore is ([ADR 0028] § IPC and events). At most about 4 a second for
+ *  each operation, and always a last one with `finished: true`.
  * 
  *  [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
  */
@@ -689,9 +694,9 @@ export type BackupProgressEvent_Deserialize = BackupProgress_Deserialize;
 export type BackupProgressEvent_Serialize = BackupProgress_Serialize;
 
 /**
- *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
- *  ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
- *  one with `finished: true`.
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection, a root move or the
+ *  download of a cloud restore is ([ADR 0028] § IPC and events). At most about 4 a second for
+ *  each operation, and always a last one with `finished: true`.
  * 
  *  [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
  */
@@ -707,9 +712,9 @@ export type BackupProgress_Deserialize = {
 };
 
 /**
- *  `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
- *  ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
- *  one with `finished: true`.
+ *  `backup-progress`: how far a snapshot, a restore, a garbage collection, a root move or the
+ *  download of a cloud restore is ([ADR 0028] § IPC and events). At most about 4 a second for
+ *  each operation, and always a last one with `finished: true`.
  * 
  *  [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
  */

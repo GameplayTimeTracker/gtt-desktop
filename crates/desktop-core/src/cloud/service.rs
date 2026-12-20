@@ -50,6 +50,7 @@ use super::loopback::{Callback, Loopback, LoopbackError, LoopbackLimits};
 use super::mapping;
 use super::outbox::{self, Jitter, SystemJitter};
 use super::pkce::{PairingSecrets, authorize_url};
+use super::restore::RestoreTiming;
 use super::sync::{SyncShared, SyncTiming};
 use super::url::{ServerUrl, normalize};
 use crate::backups::{BackupConfirmRequest, BackupConfirmer};
@@ -77,6 +78,8 @@ pub(crate) struct Timing {
     pub(crate) pending_lifetime: Duration,
     /// The sync worker's schedule.
     pub(crate) sync: SyncTiming,
+    /// The stall limit and the longest wait of a cloud restore's downloads.
+    pub(crate) restore: RestoreTiming,
 }
 
 impl Default for Timing {
@@ -89,6 +92,7 @@ impl Default for Timing {
             access_margin: Duration::from_secs(60),
             pending_lifetime: Duration::from_secs(10 * 60),
             sync: SyncTiming::default(),
+            restore: RestoreTiming::default(),
         }
     }
 }

@@ -67,6 +67,20 @@ impl Progress {
         self.inner.done_bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// Takes back bytes counted as done: a download that starts a blob again.
+    pub(crate) fn take_back(&self, bytes: u64) {
+        let done = &self.inner.done_bytes;
+        let mut current = done.load(Ordering::Relaxed);
+        while let Err(actual) = done.compare_exchange_weak(
+            current,
+            current.saturating_sub(bytes),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            current = actual;
+        }
+    }
+
     /// Sends an event if the last one is at least 250 ms old.
     pub(crate) fn tick(&self) {
         if self.inner.finished.load(Ordering::Acquire) {

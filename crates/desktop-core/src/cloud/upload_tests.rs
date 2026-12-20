@@ -44,7 +44,7 @@ fn timing_with(budget: Duration, chunk_timeout: Duration) -> Timing {
 }
 
 /// A `Cloud` of the core, as a new start of the app makes it.
-fn cloud_of(core: &Core, timing: Timing) -> Cloud {
+pub(super) fn cloud_of(core: &Core, timing: Timing) -> Cloud {
     Cloud::with_jitter(
         core.pool().clone(),
         core.local_user_id(),
@@ -58,16 +58,16 @@ fn cloud_of(core: &Core, timing: Timing) -> Cloud {
 
 /// A connected core with one game that is mapped, has a save folder with `files`, and has cloud
 /// backups on.
-struct Fx {
-    core: Core,
-    cloud: Cloud,
-    server: FakeServer,
-    game: GameId,
-    folder: tempfile::TempDir,
-    user_game: Uuid,
+pub(super) struct Fx {
+    pub(super) core: Core,
+    pub(super) cloud: Cloud,
+    pub(super) server: FakeServer,
+    pub(super) game: GameId,
+    pub(super) folder: tempfile::TempDir,
+    pub(super) user_game: Uuid,
 }
 
-fn write_files(folder: &Path, files: &[(&str, &[u8])]) {
+pub(super) fn write_files(folder: &Path, files: &[(&str, &[u8])]) {
     for (path, bytes) in files {
         let path = folder.join(path);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("folders");
@@ -75,11 +75,11 @@ fn write_files(folder: &Path, files: &[(&str, &[u8])]) {
     }
 }
 
-async fn fixture(files: &[(&str, &[u8])]) -> Fx {
+pub(super) async fn fixture(files: &[(&str, &[u8])]) -> Fx {
     fixture_with(files, timing()).await
 }
 
-async fn fixture_with(files: &[(&str, &[u8])], timing: Timing) -> Fx {
+pub(super) async fn fixture_with(files: &[(&str, &[u8])], timing: Timing) -> Fx {
     let core = Core::open_temporary().await.expect("core");
     let cloud = cloud_of(&core, timing);
     let server = FakeServer::start().await;
@@ -116,7 +116,7 @@ async fn fixture_with(files: &[(&str, &[u8])], timing: Timing) -> Fx {
 }
 
 impl Fx {
-    async fn snapshot(&self) -> SnapshotId {
+    pub(super) async fn snapshot(&self) -> SnapshotId {
         self.core
             .backups()
             .snapshot_create(self.game, None)
@@ -126,12 +126,15 @@ impl Fx {
             .id
     }
 
-    async fn account(&self) -> accounts::CloudAccount {
+    pub(super) async fn account(&self) -> accounts::CloudAccount {
         current(&self.core).await
     }
 
     /// `(attempts, payload, last_error)` of the snapshot's row.
-    async fn row(&self, snapshot: SnapshotId) -> Option<(i64, Option<String>, Option<String>)> {
+    pub(super) async fn row(
+        &self,
+        snapshot: SnapshotId,
+    ) -> Option<(i64, Option<String>, Option<String>)> {
         sqlx::query_as(
             "SELECT attempts, payload, last_error FROM sync_outbox
              WHERE kind = 'snapshot.upload' AND entity_id = ?1",
@@ -156,7 +159,7 @@ impl Fx {
             .expect("payload");
     }
 
-    async fn synced_at(&self, snapshot: SnapshotId) -> Option<i64> {
+    pub(super) async fn synced_at(&self, snapshot: SnapshotId) -> Option<i64> {
         sqlx::query_scalar("SELECT cloud_synced_at FROM backup_snapshot WHERE id = ?1")
             .bind(snapshot)
             .fetch_one(self.core.pool())
@@ -165,14 +168,14 @@ impl Fx {
     }
 
     /// Makes every row due now (as after its backoff).
-    async fn due_now(&self) {
+    pub(super) async fn due_now(&self) {
         sqlx::query("UPDATE sync_outbox SET next_attempt_at = 0")
             .execute(self.core.pool())
             .await
             .expect("due");
     }
 
-    fn calls(&self, route: &str) -> usize {
+    pub(super) fn calls(&self, route: &str) -> usize {
         self.server.with(|s| s.count(route))
     }
 
@@ -202,12 +205,12 @@ impl Fx {
         rejections::list(&mut conn, account).await.expect("list")
     }
 
-    async fn pending(&self) -> i64 {
+    pub(super) async fn pending(&self) -> i64 {
         pending(&self.core, self.account().await.id).await
     }
 
     /// The path of the local blob `hash` in the default root.
-    fn blob_path(&self, hash: &Sha256) -> PathBuf {
+    pub(super) fn blob_path(&self, hash: &Sha256) -> PathBuf {
         self.core
             .backups()
             .data_folder()
@@ -219,7 +222,7 @@ impl Fx {
 }
 
 /// Bytes that are not all alike, so that a chunk boundary shows.
-fn bytes(len: usize, seed: u8) -> Vec<u8> {
+pub(super) fn bytes(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| u8::try_from((i * 7 + usize::from(seed)) % 251).expect("byte"))
         .collect()

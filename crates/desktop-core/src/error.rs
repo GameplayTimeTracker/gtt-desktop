@@ -153,6 +153,12 @@ pub enum CloudFailure {
     /// The server asks to wait (`429`, or `503` with `Retry-After`). `details` hold
     /// `retry_after_secs` when the server sent it.
     RateLimited,
+    /// The game has no mapping to a user game of the server, so it has no server snapshots.
+    NotMapped,
+    /// The server has no save storage (an M6 server).
+    NoSaveStorage,
+    /// The server does not let this device download saves (`devices.download_not_allowed`).
+    DownloadNotAllowed,
 }
 
 impl CloudFailure {
@@ -182,6 +188,9 @@ impl CloudFailure {
             Self::SgdbUnknown => "sgdb_unknown",
             Self::OffsetOutOfRange => "offset_out_of_range",
             Self::RateLimited => "rate_limited",
+            Self::NotMapped => "not_mapped",
+            Self::NoSaveStorage => "no_save_storage",
+            Self::DownloadNotAllowed => "download_not_allowed",
         }
     }
 
@@ -225,6 +234,9 @@ impl CloudFailure {
                 "The server does not accept the imported playtime of this game"
             }
             Self::RateLimited => "The server is busy. Try again in a moment",
+            Self::NotMapped => "This game is not linked to a game on the server yet",
+            Self::NoSaveStorage => "The server does not store saves",
+            Self::DownloadNotAllowed => "The server does not allow this PC to download saves",
         }
     }
 }
@@ -938,6 +950,12 @@ mod tests {
             (CloudFailure::SgdbUnknown, "cloud.sgdb_unknown"),
             (CloudFailure::OffsetOutOfRange, "cloud.offset_out_of_range"),
             (CloudFailure::RateLimited, "cloud.rate_limited"),
+            (CloudFailure::NotMapped, "cloud.not_mapped"),
+            (CloudFailure::NoSaveStorage, "cloud.no_save_storage"),
+            (
+                CloudFailure::DownloadNotAllowed,
+                "cloud.download_not_allowed",
+            ),
         ] {
             cases.push((CoreError::from(failure), code));
         }

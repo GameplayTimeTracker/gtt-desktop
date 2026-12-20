@@ -31,6 +31,9 @@ const MESSAGES: Record<string, string> = {
   'cloud.user_game_not_found': 'That game is no longer on the server. The list was reloaded.',
   'cloud.sgdb_unknown': 'The server does not know that SteamGridDB game.',
   'cloud.offset_out_of_range': 'The server refused the imported playtime of this game.',
+  'cloud.not_mapped': 'This game is not linked to a game on the server yet.',
+  'cloud.no_save_storage': 'This server does not store saves.',
+  'cloud.download_not_allowed': 'The server does not allow this computer to download saves.',
   'game.not_found': 'This game no longer exists. It may have been deleted.',
 }
 

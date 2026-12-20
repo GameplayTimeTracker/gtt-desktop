@@ -6,6 +6,10 @@
 //!   that sends one byte a second cannot hold a call open.
 //! - A body is read as a stream and counted, and the call stops at the cap (64 KiB by default). A
 //!   `Content-Length` above the cap fails before the body is read.
+//! - A blob download ([`CloudClient::download`], [ADR 0068]) is the one exception: its body has no
+//!   total limit and is never held whole. The caller takes it piece by piece, and each piece (and
+//!   the answer's head) must come within the stall limit (30 s). The caller counts the bytes
+//!   against the size it expects. An error answer is read with the usual cap.
 //! - No redirect is followed: a `3xx` is a bad response. The token and the address therefore
 //!   never move to another host.
 //! - No system proxy: the desktop talks to the address the user confirmed.
@@ -17,6 +21,7 @@
 //! [ADR 0003]: ../../../../docs/decisions/0003-plain-http-allowed.md
 //! [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+//! [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -336,6 +341,159 @@ impl CloudClient {
         }
         Err(status_error(status, retry_after, upload_offset, &bytes))
     }
+
+    /// A streamed `GET` of `path` ([ADR 0068] § Downloads under the root lock): the head of a
+    /// `2xx` answer, and its body to take piece by piece ([`Download::chunk_into`]). `headers`
+    /// go with the request (`Range`). The head must come within `stall`, and later each piece
+    /// of the body; there is no limit on the whole. A redirect is a bad response; any other
+    /// answer is an [`HttpError::Status`], its body read with the client's cap.
+    ///
+    /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+    pub(crate) async fn download(
+        &self,
+        server: &ServerUrl,
+        path: &str,
+        headers: &[(&'static str, String)],
+        bearer: Option<&SecretToken>,
+        stall: Duration,
+    ) -> Result<Download, HttpError> {
+        let http = self.http().map_err(|error| {
+            tracing::error!(code = %error.code(), ?error, "no HTTP client");
+            HttpError::Network
+        })?;
+        let mut request = http
+            .request(Method::GET, server.endpoint(path))
+            .header(ACCEPT, "application/octet-stream");
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        if let Some(token) = bearer {
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+                .map_err(|_| HttpError::BadResponse)?;
+            value.set_sensitive(true);
+            request = request.header(AUTHORIZATION, value);
+        }
+        let mut response = tokio::time::timeout(stall, request.send())
+            .await
+            .map_err(|_| HttpError::Network)?
+            .map_err(|error| {
+                tracing::debug!(%error, "cloud download failed");
+                HttpError::Network
+            })?;
+        let status = response.status();
+        if status.is_redirection() {
+            tracing::warn!(status = status.as_u16(), "the server sent a redirect");
+            return Err(HttpError::BadResponse);
+        }
+        if !status.is_success() {
+            let retry_after = retry_after(response.headers());
+            let max_body = self.limits.max_body;
+            let body = async {
+                let mut bytes = Vec::new();
+                if response
+                    .content_length()
+                    .is_some_and(|length| length > max_body as u64)
+                {
+                    return Err(HttpError::BadResponse);
+                }
+                while let Some(chunk) = response.chunk().await.map_err(|_| HttpError::Network)? {
+                    if bytes.len() + chunk.len() > max_body {
+                        return Err(HttpError::BadResponse);
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(bytes)
+            };
+            // An error body that does not come in time still tells the status.
+            let bytes = match tokio::time::timeout(stall, body).await {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(_)) | Err(_) => Vec::new(),
+            };
+            return Err(status_error(status, retry_after, None, &bytes));
+        }
+        let content_range = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(ContentRange::parse);
+        Ok(Download {
+            status: status.as_u16(),
+            content_length: response.content_length(),
+            content_range,
+            response,
+            stall,
+        })
+    }
+}
+
+/// The answer of [`CloudClient::download`]: its head, and the body still to read.
+#[derive(Debug)]
+pub(crate) struct Download {
+    /// `200` or `206` (any `2xx`).
+    pub(crate) status: u16,
+    /// `Content-Length`, when the server sent it.
+    pub(crate) content_length: Option<u64>,
+    /// `Content-Range` of a `206`, when it parses.
+    pub(crate) content_range: Option<ContentRange>,
+    response: reqwest::Response,
+    stall: Duration,
+}
+
+impl Download {
+    /// Appends the next piece of the body to `out`: its length, or `None` at the end. A piece
+    /// that takes longer than the stall limit, or a connection that breaks, is
+    /// [`HttpError::Network`].
+    pub(crate) async fn chunk_into(
+        &mut self,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<usize>, HttpError> {
+        let chunk = tokio::time::timeout(self.stall, self.response.chunk())
+            .await
+            .map_err(|_| HttpError::Network)?
+            .map_err(|error| {
+                tracing::debug!(%error, "a cloud download broke");
+                HttpError::Network
+            })?;
+        Ok(chunk.map(|chunk| {
+            out.extend_from_slice(&chunk);
+            chunk.len()
+        }))
+    }
+}
+
+/// `Content-Range: bytes <first>-<last>/<size>` of a `206` ([ADR 0063]); `size` may be `*`.
+///
+/// [ADR 0063]: ../../../../docs/decisions/0063-downloads-the-streamed-zip-range-and-headers.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContentRange {
+    pub(crate) first: u64,
+    pub(crate) last: u64,
+    pub(crate) size: Option<u64>,
+}
+
+impl ContentRange {
+    fn parse(text: &str) -> Option<Self> {
+        let (range, size) = text.trim().strip_prefix("bytes ")?.split_once('/')?;
+        let (first, last) = range.split_once('-')?;
+        let number = |text: &str| -> Option<u64> {
+            (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| text.parse().ok())
+                .flatten()
+        };
+        let (first, last) = (number(first)?, number(last)?);
+        if last < first {
+            return None;
+        }
+        let size = if size == "*" {
+            None
+        } else {
+            Some(number(size)?)
+        };
+        if size.is_some_and(|size| last >= size) {
+            return None;
+        }
+        Some(Self { first, last, size })
+    }
 }
 
 /// The body of an [`Exchange`].
@@ -550,6 +708,28 @@ mod tests {
             payload.details,
             Some(serde_json::json!({ "registration_mode": "invite" }))
         );
+    }
+
+    #[test]
+    fn content_range_parses_only_a_satisfied_single_range() {
+        let range = |first, last, size| ContentRange { first, last, size };
+        assert_eq!(
+            ContentRange::parse("bytes 10-19/20"),
+            Some(range(10, 19, Some(20)))
+        );
+        assert_eq!(ContentRange::parse("bytes 0-0/*"), Some(range(0, 0, None)));
+        for bad in [
+            "bytes */20",
+            "bytes 10-9/20",
+            "bytes 10-20/20",
+            "bytes -1-2/3",
+            "bytes 1-2",
+            "items 1-2/3",
+            "bytes +1-2/3",
+            "bytes 1-2/x",
+        ] {
+            assert_eq!(ContentRange::parse(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -72,7 +72,10 @@ pub struct BackupsChanged {
     pub game_id: GameId,
 }
 
-/// What a `backup-progress` event is about.
+/// What a `backup-progress` event is about. `cloud_download` is a cloud restore downloading the
+/// blobs that the local store lacks ([ADR 0068]): its files count blobs, its bytes their sizes.
+///
+/// [ADR 0068]: ../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupOperation {
@@ -80,11 +83,12 @@ pub enum BackupOperation {
     Restore,
     Gc,
     Move,
+    CloudDownload,
 }
 
-/// `backup-progress`: how far a snapshot, a restore, a garbage collection or a root move is
-/// ([ADR 0028] § IPC and events). At most about 4 a second for each operation, and always a last
-/// one with `finished: true`.
+/// `backup-progress`: how far a snapshot, a restore, a garbage collection, a root move or the
+/// download of a cloud restore is ([ADR 0028] § IPC and events). At most about 4 a second for
+/// each operation, and always a last one with `finished: true`.
 ///
 /// [ADR 0028]: ../../docs/decisions/0028-save-snapshots-and-restore.md
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

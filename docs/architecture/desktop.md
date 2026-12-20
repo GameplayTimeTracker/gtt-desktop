@@ -1471,6 +1471,9 @@ The cloud commands fail with `cloud.<name>` codes ([ADR 0044]), with fixed text 
 | `cloud.sgdb_unknown`       | SGDB does not know the ID (`games.sgdb_unknown`)                                     |
 | `cloud.offset_out_of_range` | The imported playtime is out of range (`games.offset_out_of_range`)                 |
 | `cloud.rate_limited`       | `429` or `503`; `details` hold `retry_after_secs` when the server sent it            |
+| `cloud.not_mapped`         | The game has no mapping to a user game of the server (cloud restore)                 |
+| `cloud.no_save_storage`    | The server has no save storage (cloud restore)                                       |
+| `cloud.download_not_allowed` | The server does not let this device download saves (`devices.download_not_allowed`) |
 
 `game.conflict` (an SGDB ID that another local game has, naming that game) and `game.not_deleted` also come from the
 cloud and deleted-games commands.

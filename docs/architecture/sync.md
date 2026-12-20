@@ -241,8 +241,9 @@ flowchart TD
 ## Snapshots
 
 The server side of this section is built (S1, [ADR 0059] to [ADR 0066]; routes in
-[cloud.md § API routes (M7)](cloud.md#api-routes-m7)). On the desktop side (D1), the upload (steps 1 to 5) is built,
-as [ADR 0068] describes it; **Restore from cloud** below is not built yet.
+[cloud.md § API routes (M7)](cloud.md#api-routes-m7)). On the desktop side (D1), the upload (steps 1 to 5) and
+**Restore from cloud** below are built in the core, as [ADR 0068] describes them; the game page's Cloud section is not
+built yet.
 
 1. The outbox entry `snapshot.upload(snapshot_id)` is created when a local snapshot is created, if the account's global
    **Cloud backups** switch (`cloud_backups`) and the game's toggle (`game_backup_config.cloud_sync`) are both on, the
@@ -281,11 +282,14 @@ can therefore be refused (`403 storage.quota_exceeded`) while the blobs fit. `GE
 `{ used_bytes, reserved_bytes, quota_bytes }` for the notice.
 
 **Restore from cloud.** The desktop lists the server snapshots for the mapped `user_game`
-(`GET /api/v1/user-games/{id}/snapshots?before=&limit=`, newest first, `limit` up to 200, `next_before` for the next
+(`GET /api/v1/user-games/{id}/snapshots?before=&limit=`, newest first, 50 a page, `next_before` for the next
 page), reads the manifest of the chosen one (`GET /api/v1/snapshots/{id}`, each file with its `blob_id`),
-downloads the missing blobs into the local blob store (`GET /api/v1/blobs/{id}`, with a single `Range` to resume),
-creates a local snapshot from the server manifest, and then runs the normal local restore. These routes need
-`can_download` ([cloud.md § Per-device permissions](cloud.md#per-device-permissions)). A cloud restore is therefore also a local snapshot, and gets the same safety checks and `pre_restore` backup.
+downloads the missing blobs into the local blob store under the backups root lock (`GET /api/v1/blobs/{id}`, with a
+single `Range` to resume a dropped connection, up to 3 times; `416` starts the blob again, `429` waits at most 60 s),
+creates a local `cloud_restore` snapshot from the server manifest, and then runs the normal local restore. These
+routes need `can_download` ([cloud.md § Per-device permissions](cloud.md#per-device-permissions)); without it the
+desktop answers `cloud.download_not_allowed`. A cloud restore is therefore also a local snapshot, and gets the same
+safety checks and `pre_restore` backup. A restore that fails stores nothing.
 
 The desktop does not trust the server more than a local file:
 
@@ -293,6 +297,8 @@ The desktop does not trust the server more than a local file:
   treats a file name as the hash of its content. A blob stored under the wrong name would silently corrupt every
   snapshot that shares it, local ones included.
 - It validates every path in the server manifest with the same rules as a local restore, before it writes anything.
+  It also checks that the manifest is the snapshot it asked for, of the mapped user game, and that its counts, sums
+  and blob IDs agree. A manifest or a blob that fails a check is `cloud.bad_response`.
 
 **Deletes do not sync in either direction.** Local retention and cloud retention run independently. A snapshot that
 expires locally may still exist in the cloud, and the other way round. This is deliberate: one side stays a backup of
