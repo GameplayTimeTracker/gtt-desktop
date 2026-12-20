@@ -422,6 +422,90 @@ async fn case_clashes_keep_the_first_in_sorted_order() {
     );
 }
 
+/// The walk uses the shared rules ([`protocol::saves::validate_snapshot_path`]), which refuse
+/// what Windows cannot store and what a "best-fit" conversion turns into a traversal (ADR 0067).
+#[cfg(unix)]
+#[tokio::test]
+async fn the_walk_skips_what_the_shared_rules_refuse() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    for name in [
+        "a?b",
+        "COM0.txt",
+        "a\u{ff0f}..\u{ff0f}b",
+        "\u{ff0e}\u{ff0e}",
+        "ok.sav",
+    ] {
+        write(saves.path(), name, b"data");
+    }
+    // Full-width slashes alone are allowed: Japanese names use them.
+    write(saves.path(), "\u{30bb}\u{30fc}\u{30d6}\u{ff0f}1.sav", b"jp");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let created = create(&core, game).await;
+    assert_eq!(
+        files_of(&core, &created).await,
+        ["ok.sav", "\u{30bb}\u{30fc}\u{30d6}\u{ff0f}1.sav"]
+    );
+    assert_eq!(
+        skipped_as(&created, SnapshotSkipReason::InvalidPath),
+        [
+            "COM0.txt",
+            "a?b",
+            "a\u{ff0f}..\u{ff0f}b",
+            "\u{ff0e}\u{ff0e}"
+        ]
+    );
+}
+
+/// `é` as one character (NFC) and as `e` + a combining accent (NFD) are two names on Linux, and
+/// one on macOS: the second in sorted order clashes.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn names_that_differ_only_in_unicode_normalization_clash() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    write(saves.path(), "caf\u{e9}.sav", b"nfc");
+    write(saves.path(), "cafe\u{301}.sav", b"nfd");
+    write(saves.path(), "R\u{e9}sum\u{e9}/a.sav", b"folder");
+    write(saves.path(), "re\u{301}sume\u{301}", b"file");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let created = create(&core, game).await;
+    // Byte order: `R` before `c` before `r`; `e` (0x65) before `é` (0xc3 0xa9).
+    assert_eq!(
+        files_of(&core, &created).await,
+        ["R\u{e9}sum\u{e9}/a.sav", "cafe\u{301}.sav"]
+    );
+    assert_eq!(
+        skipped_as(&created, SnapshotSkipReason::CaseClash),
+        ["caf\u{e9}.sav", "re\u{301}sume\u{301}"]
+    );
+}
+
+/// Only a kept file makes another one clash: a skipped file blocks nothing. `E` + accent,
+/// `e` + accent and `é` are one name after folding, and sort in this byte order.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_skipped_clash_blocks_nothing() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    // Kept first.
+    write(saves.path(), "E\u{301}/x.sav", b"x");
+    // A folder of the kept file: skipped.
+    write(saves.path(), "e\u{301}", b"file");
+    // Under the skipped file only, not under the kept one: kept.
+    write(saves.path(), "\u{e9}/y.sav", b"y");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let created = create(&core, game).await;
+    assert_eq!(
+        files_of(&core, &created).await,
+        ["E\u{301}/x.sav", "\u{e9}/y.sav"]
+    );
+    assert_eq!(
+        skipped_as(&created, SnapshotSkipReason::CaseClash),
+        ["e\u{301}"]
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn unreadable_files_are_skipped() {

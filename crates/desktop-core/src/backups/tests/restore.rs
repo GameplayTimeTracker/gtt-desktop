@@ -659,6 +659,89 @@ async fn unsafe_stored_paths_are_refused_before_any_write() {
     assert!(!parent.join("escape.sav").exists());
 }
 
+/// The restore checks the stored rows with the shared rules only (ADR 0067): what they refuse
+/// and the desktop's old rules allowed (look-alike traversals, names that clash after Unicode
+/// folding, a manifest from before 2000) is refused too, before any write. No old rule lives on.
+#[tokio::test]
+async fn rows_that_break_the_shared_rules_are_refused_before_any_write() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    write(saves.path(), "a.sav", b"a");
+    write(saves.path(), "caf\u{e9}.sav", b"cafe");
+    write(saves.path(), "z.sav", b"z");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let taken = snapshot(&core, game).await;
+    write(saves.path(), "a.sav", b"current");
+    let id = taken.snapshot.id;
+
+    let bad_paths = [
+        // Refused by `validate_snapshot_path`.
+        "a?b",
+        "COM0.txt",
+        "lpt0",
+        "a\u{ff0f}..\u{ff0f}b",
+        "\u{ff0e}\u{ff0e}",
+        "\u{ff41}\u{ff1a}evil",
+        // Refused by `check_manifest`: they clash with `a.sav` or `café.sav`.
+        "A.SAV",
+        "cafe\u{301}.sav",
+        "a.sav/x",
+    ];
+    let mut current = "z.sav".to_owned();
+    for bad in bad_paths {
+        set_row_path(&core, id, &current, bad).await;
+        current = bad.to_owned();
+        for exact in [false, true] {
+            let dialog = Dialog::approving();
+            let result = restore(&core, id, exact, &dialog).await;
+            assert_eq!(code(result), "backups.unsafe_path", "{bad:?}");
+            assert!(dialog.asked().is_empty(), "{bad:?}: no dialog");
+        }
+    }
+    set_row_path(&core, id, &current, "z.sav").await;
+
+    // A snapshot dated before 2000 breaks the manifest rules as well.
+    sqlx::query("UPDATE backup_snapshot SET created_at = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(946_684_799_999_i64)
+        .execute(core.pool())
+        .await
+        .expect("update");
+    let dialog = Dialog::approving();
+    let result = restore(&core, id, false, &dialog).await;
+    assert_eq!(code(result), "backups.unsafe_path");
+    assert!(dialog.asked().is_empty());
+
+    assert_eq!(
+        read(saves.path(), "a.sav").as_deref(),
+        Some(&b"current"[..])
+    );
+    assert_eq!(pre_restore_count(&core, game).await, 0);
+}
+
+/// A snapshot dated after the local clock (the clock was set back since) still restores:
+/// `check_manifest` runs with the later of the two as `now`.
+#[tokio::test]
+async fn a_snapshot_from_the_future_of_the_local_clock_still_restores() {
+    let core = core().await;
+    let saves = super::tempdir().expect("tempdir");
+    write(saves.path(), "a.sav", b"a");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let taken = snapshot(&core, game).await;
+    write(saves.path(), "a.sav", b"current");
+    let id = taken.snapshot.id;
+    let a_year_ahead = crate::db::now() + 365 * 24 * 60 * 60 * 1000;
+    sqlx::query("UPDATE backup_snapshot SET created_at = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(a_year_ahead)
+        .execute(core.pool())
+        .await
+        .expect("update");
+    let dialog = Dialog::approving();
+    restored(restore(&core, id, false, &dialog).await.expect("restore"));
+    assert_eq!(read(saves.path(), "a.sav").as_deref(), Some(&b"a"[..]));
+}
+
 // ---------------------------------------------------------------------------------------------
 // A damaged blob
 // ---------------------------------------------------------------------------------------------

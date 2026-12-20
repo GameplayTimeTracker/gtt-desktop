@@ -184,6 +184,8 @@ impl FakeState {
             sgdb_id,
             verified: sgdb_id.is_some(),
             created_at: WireTime::UNIX_EPOCH,
+            snapshot_count: 0,
+            latest_snapshot_at: None,
         };
         self.user_games.push(game.clone());
         game
@@ -252,6 +254,7 @@ pub(crate) fn server_info() -> ServerInfo {
         sgdb_proxy: false,
         setup_required: false,
         api_version: protocol::API_VERSION,
+        save_storage: false,
     }
 }
 

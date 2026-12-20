@@ -25,5 +25,7 @@ export const userGame = (overrides: Partial<UserGame_Serialize> = {}): UserGame_
   sgdb_id: 5254,
   verified: true,
   created_at: '2026-01-01T00:00:00Z',
+  snapshot_count: 0,
+  latest_snapshot_at: null,
   ...overrides,
 })

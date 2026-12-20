@@ -369,6 +369,7 @@ mod tests {
             sgdb_proxy: false,
             setup_required,
             api_version,
+            save_storage: false,
         }
     }
 

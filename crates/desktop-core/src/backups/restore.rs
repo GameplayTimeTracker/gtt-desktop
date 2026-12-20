@@ -9,7 +9,8 @@
 //!    open. From then on the launcher refuses to start the game ([`RestoringGames`]). It builds
 //!    the plan: the files it writes and, for an exact restore, the files it deletes, found by a
 //!    walk that follows no link ([`super::walk`]). Every stored relative path and hash is
-//!    checked here already, so a bad row never reaches the dialog. For every restore, exact or
+//!    checked here already, with the shared rules of the cloud ([`check_rows`], [ADR 0067]), so
+//!    a bad row never reaches the dialog. For every restore, exact or
 //!    not, the full save path check runs on the stored path and on its resolved form, against the
 //!    known folders in the same form. The plan opens the save folder (or, when it is missing,
 //!    its parent) by handle, never through a final link, keeps that handle to the end, and takes
@@ -40,6 +41,7 @@
 //! files.
 //!
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
+//! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -49,6 +51,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use jiff::tz::TimeZone;
+use protocol::saves::{self as shared, Sha256, check_manifest, validate_snapshot_path};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{self, BlobStore};
@@ -56,18 +59,20 @@ use super::config::GlobScope;
 use super::confirm::{BackupConfirmer, RestoreConfirmInfo, restore_confirm_request};
 use super::folder::{Folder, Kind, OpenError};
 use super::lock::{Acquired, Admission, OperationKey, OperationKind};
-use super::paths::{case_key, check_relative_path};
 use super::progress::Progress;
 use super::root::BackupsRoot;
 use super::save_path::{self, KnownFolders, SavePathContext, SavePathError};
 use super::snapshot::{Snapshot, SnapshotFile};
 use super::walk::{self, SnapshotSkipReason};
-use super::{BackupConfig, BackupFailure, Backups, blocking, known, load_config, rejected};
+use super::{
+    BackupConfig, BackupFailure, Backups, blocking, known, load_config, rejected, wire_time,
+};
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::BackupOperation;
 use crate::games::validate::Platform;
 use crate::ids::{GameId, SnapshotId};
 use crate::launcher::Confirmation;
+use crate::model::Timestamp;
 use crate::tracker::UnwrittenSessions;
 
 /// The most paths that `backups_restore_preview` lists of the files an exact restore deletes.
@@ -239,24 +244,58 @@ impl Plan {
     }
 }
 
-/// Checks every stored row before anything is written ([ADR 0028] § Restore, step 4): the path
-/// rules of the cloud (no `..`, not absolute, no drive prefix, no `\`, no `:`, no device name,
-/// no trailing dot or space), and a hash that can name a blob.
+/// Checks every stored row of a snapshot made at `created_at` before anything is written
+/// ([ADR 0028] § Restore, step 4) with the shared rules of the cloud, and only those ([ADR 0067]):
+/// each path with [`validate_snapshot_path`], each hash as one that can name a blob, and then the
+/// whole snapshot with [`check_manifest`] (the file count, the time, paths that clash). A snapshot
+/// made under older, looser rules is refused like any other bad snapshot.
+///
+/// `now` for the manifest check is the later of the local clock and `created_at`: the snapshot
+/// exists, so a clock set back since it was made must not make it unrestorable.
 ///
 /// # Errors
 ///
-/// `backups.unsafe_path` for a bad path; `backups.blob_corrupt` for a bad hash.
+/// `backups.unsafe_path` for a bad path or a manifest that `check_manifest` refuses;
+/// `backups.blob_corrupt` for a bad hash.
 ///
 /// [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
-pub(crate) fn check_rows(rows: &[SnapshotFile]) -> CoreResult<()> {
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+pub(crate) fn check_rows(
+    created_at: Timestamp,
+    rows: &[SnapshotFile],
+    now: Timestamp,
+) -> CoreResult<()> {
     for row in rows {
-        if check_relative_path(&row.relative_path).is_err() {
-            tracing::warn!("a stored snapshot file has an unsafe relative path; nothing restored");
+        if let Err(problem) = validate_snapshot_path(&row.relative_path) {
+            tracing::warn!(
+                problem = problem.as_str(),
+                "a stored snapshot file has an unsafe relative path; nothing restored"
+            );
             return Err(BackupFailure::UnsafePath.into());
         }
     }
-    if rows.iter().any(|row| !blobs::is_sha256(&row.sha256)) {
-        return Err(BackupFailure::BlobCorrupt.into());
+    let mut files = Vec::with_capacity(rows.len());
+    for row in rows {
+        let sha256 = match Sha256::parse(&row.sha256) {
+            Ok(sha256) if blobs::is_sha256(&row.sha256) => sha256,
+            _ => return Err(BackupFailure::BlobCorrupt.into()),
+        };
+        files.push(shared::SnapshotFile {
+            path: row.relative_path.clone(),
+            sha256,
+            // `check_manifest` does not look at sizes; a negative one is no size at all.
+            size: u64::try_from(row.size).unwrap_or(0),
+            mtime: wire_time(row.mtime),
+        });
+    }
+    let created_at = wire_time(created_at);
+    if let Err(details) = check_manifest(created_at, &files, wire_time(now).max(created_at)) {
+        tracing::warn!(
+            reason = details.reason.as_str(),
+            index = details.index,
+            "a stored snapshot breaks the manifest rules; nothing restored"
+        );
+        return Err(BackupFailure::UnsafePath.into());
     }
     Ok(())
 }
@@ -418,7 +457,10 @@ fn find_deletes(
     };
     let key = |path: &str| {
         if Platform::NATIVE == Platform::Windows {
-            case_key(path)
+            // Windows compares names without regard to case. Not `path_conflict_key`: NTFS
+            // keeps two names that differ only in Unicode normalization apart, so an exact
+            // restore deletes the one that the snapshot does not hold.
+            path.to_lowercase()
         } else {
             path.to_owned()
         }
@@ -687,7 +729,7 @@ fn write_into(save_folder: &Folder, input: &WriteRest) -> CoreResult<WriteDone> 
             return Err(stopped());
         }
         // Checked again: a delete path comes from the walk, which keeps only valid ones.
-        if check_relative_path(path).is_err() {
+        if validate_snapshot_path(path).is_err() {
             continue;
         }
         let (folders, name) = split(path);
@@ -845,7 +887,7 @@ impl Backups {
             .fetch_all(&mut *conn)
             .await?
         };
-        check_rows(&rows)?;
+        check_rows(snapshot.created_at, &rows, crate::db::now())?;
         let root = self.root().await?;
         let context = SavePathContext::new(
             known,
@@ -997,6 +1039,7 @@ impl Backups {
         // The save folder must still resolve to the folder that the dialog named, before even
         // the `pre_restore` snapshot reads it.
         let Plan {
+            snapshot,
             save_path,
             mut target,
             resolved,
@@ -1020,7 +1063,7 @@ impl Backups {
             .await?
             .map(|created| created.snapshot.id);
         let undo = |error| with_undo(error, pre_restore);
-        check_rows(&rows).map_err(undo)?;
+        check_rows(snapshot.created_at, &rows, crate::db::now()).map_err(undo)?;
 
         // Only the files that the `pre_restore` snapshot holds are deleted.
         let held: HashSet<String> = match pre_restore {

@@ -57,6 +57,15 @@ impl KeepRule {
     }
 }
 
+impl From<KeepRule> for protocol::saves::RetentionRule {
+    fn from(rule: KeepRule) -> Self {
+        match rule {
+            KeepRule::And => Self::And,
+            KeepRule::Or => Self::Or,
+        }
+    }
+}
+
 /// A game's backup config: a row of `game_backup_config`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct BackupConfig {

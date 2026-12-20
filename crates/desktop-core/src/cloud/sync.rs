@@ -325,6 +325,8 @@ impl CloudGame {
             name: self.name.trim().to_owned(),
             sgdb_id: self.sgdb(),
             imported: self.imported(),
+            // A later D1 step sends the game's backup config (ADR 0067).
+            retention: None,
         }
     }
 }

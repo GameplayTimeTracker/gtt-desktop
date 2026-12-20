@@ -78,6 +78,18 @@ impl SnapshotTrigger {
     }
 }
 
+impl From<SnapshotTrigger> for protocol::saves::SnapshotTrigger {
+    /// The shared trigger, for retention ([`protocol::saves::snapshots_to_expire`]). The local
+    /// database has no `cloud_restore` snapshot yet.
+    fn from(trigger: SnapshotTrigger) -> Self {
+        match trigger {
+            SnapshotTrigger::Auto => Self::Auto,
+            SnapshotTrigger::Manual => Self::Manual,
+            SnapshotTrigger::PreRestore => Self::PreRestore,
+        }
+    }
+}
+
 /// A row of `backup_snapshot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct Snapshot {

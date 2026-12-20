@@ -1,5 +1,6 @@
-//! Retention: the pure policy function (a table of every rule and edge), and its runs after a
-//! snapshot and in the daily job.
+//! Retention: the shared decision ([`protocol::saves::snapshots_to_expire`], through the
+//! desktop's `to_delete`) on a table of every rule and edge, and its runs after a snapshot and in
+//! the daily job.
 
 use std::time::Duration;
 
@@ -7,9 +8,11 @@ use serde_json::json;
 use sha2::Digest as _;
 use uuid::Uuid;
 
+use protocol::saves::{GameRetention, RetentionCandidate, RetentionPolicy};
+
 use super::*;
-use crate::backups::retention::{Policy, RetainedSnapshot, to_delete};
-use crate::backups::{KeepRule, SnapshotTrigger};
+use crate::backups::retention::to_delete;
+use crate::backups::{KeepRule, SnapshotTrigger, wire_time};
 use crate::db::testing::insert_game;
 use crate::ids::SnapshotId;
 
@@ -18,36 +21,46 @@ use SnapshotTrigger::{Auto as A, Manual as M, PreRestore as P};
 const DAY: i64 = 24 * 60 * 60 * 1000;
 const NOW: i64 = 1_000 * DAY;
 
-const NONE: Policy = Policy {
-    keep_last: None,
-    keep_days: None,
-    rule: KeepRule::Or,
-};
+const NONE: RetentionPolicy = RetentionPolicy::KEEP_ALL;
 
-const fn policy(keep_last: Option<i64>, keep_days: Option<i64>, rule: KeepRule) -> Policy {
-    Policy {
+fn policy(keep_last: Option<u32>, keep_days: Option<u32>, rule: KeepRule) -> RetentionPolicy {
+    RetentionPolicy {
         keep_last,
         keep_days,
-        rule,
+        rule: rule.into(),
     }
 }
 
 /// The default auto policy: newer than 30 days.
-const AUTO_DEFAULT: Policy = policy(None, Some(30), KeepRule::Or);
+const AUTO_DEFAULT: RetentionPolicy = RetentionPolicy {
+    keep_last: None,
+    keep_days: Some(30),
+    rule: protocol::saves::RetentionRule::Or,
+};
 
 fn id(n: u128) -> SnapshotId {
     SnapshotId::from_uuid(Uuid::from_u128(n))
 }
 
-/// `(id, trigger, created_at)`.
-fn snaps(list: &[(u128, SnapshotTrigger, i64)]) -> Vec<RetainedSnapshot> {
+/// `(id, trigger, created_at)`, as the desktop hands them to the shared decision: none `kept`.
+fn snaps(list: &[(u128, SnapshotTrigger, i64)]) -> Vec<RetentionCandidate> {
     list.iter()
-        .map(|&(n, trigger, created_at)| RetainedSnapshot {
-            id: id(n),
-            trigger,
-            created_at,
+        .map(|&(n, trigger, created_at)| RetentionCandidate {
+            id: Uuid::from_u128(n),
+            trigger: trigger.into(),
+            created_at: wire_time(created_at),
+            kept: false,
         })
         .collect()
+}
+
+/// What the two policies delete at [`NOW`].
+fn deleted(
+    list: &[(u128, SnapshotTrigger, i64)],
+    auto: RetentionPolicy,
+    manual: RetentionPolicy,
+) -> Vec<SnapshotId> {
+    to_delete(&snaps(list), &GameRetention { auto, manual }, NOW)
 }
 
 /// `days` days before [`NOW`].
@@ -58,8 +71,8 @@ const fn ago(days: i64) -> i64 {
 struct Case {
     name: &'static str,
     snapshots: Vec<(u128, SnapshotTrigger, i64)>,
-    auto: Policy,
-    manual: Policy,
+    auto: RetentionPolicy,
+    manual: RetentionPolicy,
     /// The deleted IDs, in any order.
     deleted: Vec<u128>,
 }
@@ -273,7 +286,7 @@ fn the_policies_delete_exactly_what_adr_0029_says() {
         },
     ];
     for case in cases {
-        let mut deleted = to_delete(&snaps(&case.snapshots), case.auto, case.manual, NOW);
+        let mut deleted = deleted(&case.snapshots, case.auto, case.manual);
         deleted.sort();
         let mut expected: Vec<SnapshotId> = case.deleted.iter().map(|&n| id(n)).collect();
         expected.sort();
@@ -291,14 +304,31 @@ fn the_order_of_the_input_does_not_matter() {
         (5, P, ago(41)),
     ];
     let manual = policy(Some(1), None, KeepRule::Or);
-    let mut forward = to_delete(&snaps(&list), AUTO_DEFAULT, manual, NOW);
+    let mut forward = deleted(&list, AUTO_DEFAULT, manual);
     let mut reversed = list.to_vec();
     reversed.reverse();
-    let mut backward = to_delete(&snaps(&reversed), AUTO_DEFAULT, manual, NOW);
+    let mut backward = deleted(&reversed, AUTO_DEFAULT, manual);
     forward.sort();
     backward.sort();
     assert_eq!(forward, backward);
     assert_eq!(forward, vec![id(4), id(5)]);
+}
+
+/// The defaults of a new config are the shared defaults, which the server uses for a game that
+/// sends no policies (ADR 0067), and the limits convert unchanged.
+#[test]
+fn a_new_config_has_the_shared_default_policies() {
+    use crate::backups::BackupConfig;
+    use crate::backups::retention::retention_of;
+    let mut config = BackupConfig::new(GameId::generate(), "/saves".to_owned(), NOW);
+    assert_eq!(retention_of(&config), GameRetention::default());
+    config.auto_keep_last = Some(1000);
+    config.manual_keep_days = Some(3650);
+    config.manual_keep_rule = KeepRule::And;
+    let retention = retention_of(&config);
+    assert_eq!(retention.auto.keep_last, Some(1000));
+    assert_eq!(retention.manual, policy(None, Some(3650), KeepRule::And));
+    assert_eq!(retention.check(), Ok(()));
 }
 
 fn write(folder: &Path, relative: &str, content: &[u8]) {

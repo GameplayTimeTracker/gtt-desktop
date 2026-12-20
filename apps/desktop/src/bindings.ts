@@ -2429,9 +2429,16 @@ export type SnapshotSkipReason =
 "link" | 
 /**  A FIFO, a socket or a device. */
 "special" | 
-/**  The relative path breaks the path rules of the cloud: it could not be restored on Windows. */
+/**
+ *  The relative path breaks the shared path rules ([`validate_snapshot_path`]): it could not
+ *  be restored on Windows, and the cloud refuses it.
+ */
 "invalid_path" | 
-/**  The path differs only in case from one that comes before it in sorted order. */
+/**
+ *  The path clashes with a file kept before it in sorted order: it differs only in case or
+ *  Unicode normalization, or one of the two is named as a folder of the other
+ *  ([`path_conflict_key`]). The name stays `case_clash`, as stored and shown.
+ */
 "case_clash" | 
 /**  The file (or its folder) could not be opened or read. */
 "unreadable";
@@ -2713,6 +2720,13 @@ export type UserGame_Deserialize = {
 	/**  Whether the catalog game was checked against SGDB. `false` for an unidentified user game. */
 	verified: boolean,
 	created_at: string,
+	/**
+	 *  The number of live snapshots on the server (S1). For the desktop's "Restore saves from an existing game?"
+	 *  step; it says that saves exist, not what they hold. An M6 server does not send it: `0`.
+	 */
+	snapshot_count?: number,
+	/**  The client time of the newest live snapshot; `null` without one, and from an M6 server. */
+	latest_snapshot_at?: string | null,
 };
 
 /**
@@ -2729,6 +2743,13 @@ export type UserGame_Serialize = {
 	/**  Whether the catalog game was checked against SGDB. `false` for an unidentified user game. */
 	verified: boolean,
 	created_at: string,
+	/**
+	 *  The number of live snapshots on the server (S1). For the desktop's "Restore saves from an existing game?"
+	 *  step; it says that saves exist, not what they hold. An M6 server does not send it: `0`.
+	 */
+	snapshot_count: number,
+	/**  The client time of the newest live snapshot; `null` without one, and from an M6 server. */
+	latest_snapshot_at: string | null,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };

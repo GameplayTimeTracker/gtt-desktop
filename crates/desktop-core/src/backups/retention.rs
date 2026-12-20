@@ -1,68 +1,47 @@
 //! Retention ([ADR 0029] § Policies, § When the policies run).
 //!
-//! [`to_delete`] decides, as one pure function, which snapshots of one game the two policies
-//! delete. [`Backups::retention_locked`] runs it for one game under the root lock, deletes the
-//! rows in one transaction, and emits `backups-changed`. The blobs go with the next garbage
-//! collection ([`super::gc`]).
+//! The decision is the shared one of the cloud, [`protocol::saves::snapshots_to_expire`]
+//! ([ADR 0067]): the desktop has none of its own. [`Backups::retention_locked`] runs it for one
+//! game under the root lock, deletes the rows in one transaction, and emits `backups-changed`.
+//! The blobs go with the next garbage collection ([`super::gc`]). A local snapshot is never
+//! `kept` (the server's "keep" flag): every candidate has `kept: false`.
+//!
+//! [`is_stricter`] and [`describe`] are the confirmation of a policy change, not the decision.
 //!
 //! [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
+//! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
+use protocol::saves::{
+    GameRetention, RetentionCandidate, RetentionPolicy, RetentionRule, snapshots_to_expire,
+};
 use sqlx::SqliteConnection;
 
 use super::lock::OperationGuard;
-use super::{BackupConfig, Backups, KeepRule, SnapshotTrigger, load_config};
+use super::{BackupConfig, Backups, SnapshotTrigger, load_config, wire_time};
 use crate::error::CoreResult;
 use crate::ids::{GameId, SnapshotId};
 use crate::model::Timestamp;
 
-/// One day in milliseconds.
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// What retention knows of a snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RetainedSnapshot {
-    pub(crate) id: SnapshotId,
-    pub(crate) trigger: SnapshotTrigger,
-    pub(crate) created_at: Timestamp,
+/// A limit of a config as the shared policy's `u32`. The database's CHECK keeps the limits in
+/// range (1 to 1000 snapshots, 1 to 3650 days); a value outside `u32` is clamped, which keeps
+/// what the value said.
+fn limit(value: Option<i64>) -> Option<u32> {
+    value.map(|n| u32::try_from(n.max(0)).unwrap_or(u32::MAX))
 }
 
-/// One retention policy. `None` is no limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Policy {
-    pub(crate) keep_last: Option<i64>,
-    pub(crate) keep_days: Option<i64>,
-    pub(crate) rule: KeepRule,
-}
-
-impl Policy {
-    /// The auto policy of a config.
-    pub(crate) const fn auto_of(config: &BackupConfig) -> Self {
-        Self {
-            keep_last: config.auto_keep_last,
-            keep_days: config.auto_keep_days,
-            rule: config.auto_keep_rule,
-        }
-    }
-
-    /// The manual policy of a config.
-    pub(crate) const fn manual_of(config: &BackupConfig) -> Self {
-        Self {
-            keep_last: config.manual_keep_last,
-            keep_days: config.manual_keep_days,
-            rule: config.manual_keep_rule,
-        }
-    }
-
-    /// Whether the snapshot at `rank` (0 is the newest of the policy) is kept.
-    fn keeps(&self, rank: usize, created_at: Timestamp, now: Timestamp) -> bool {
-        let in_last = self
-            .keep_last
-            .map(|n| i64::try_from(rank).unwrap_or(i64::MAX) < n);
-        // A `created_at` in the future is newer than any limit.
-        let in_days = self
-            .keep_days
-            .map(|days| created_at > now.saturating_sub(days.saturating_mul(DAY_MS)));
-        combine(in_last, in_days, self.rule)
+/// The two retention policies of a config.
+pub(crate) fn retention_of(config: &BackupConfig) -> GameRetention {
+    GameRetention {
+        auto: RetentionPolicy {
+            keep_last: limit(config.auto_keep_last),
+            keep_days: limit(config.auto_keep_days),
+            rule: config.auto_keep_rule.into(),
+        },
+        manual: RetentionPolicy {
+            keep_last: limit(config.manual_keep_last),
+            keep_days: limit(config.manual_keep_days),
+            rule: config.manual_keep_rule.into(),
+        },
     }
 }
 
@@ -76,26 +55,35 @@ impl Policy {
 /// by testing both policies on the snapshots at the edges of every limit (rank `n - 1` and `n`,
 /// age just under and just over `d` days, and very old and very far down): both policies are
 /// threshold rules, so a snapshot that only `old` keeps exists if and only if one of these does.
-pub(crate) fn is_stricter(old: Policy, new: Policy) -> bool {
+pub(crate) fn is_stricter(old: RetentionPolicy, new: RetentionPolicy) -> bool {
     // Ranks and ages in half days, so that "just under" and "just over" a limit of `d` days
     // are whole numbers: `2d - 1` and `2d + 1`.
     let mut ranks = vec![0_i64, i64::MAX];
     let mut ages = vec![0_i64, i64::MAX];
     for policy in [old, new] {
         if let Some(n) = policy.keep_last {
-            ranks.extend([n.saturating_sub(1).max(0), n.max(0)]);
+            let n = i64::from(n);
+            ranks.extend([n.saturating_sub(1).max(0), n]);
         }
         if let Some(days) = policy.keep_days {
-            let half = days.max(0).saturating_mul(2);
-            ages.extend([half.saturating_sub(1).max(0), half.saturating_add(1)]);
+            let half = i64::from(days) * 2;
+            ages.extend([half.saturating_sub(1).max(0), half + 1]);
         }
     }
-    let keeps = |policy: Policy, rank: i64, age_half_days: i64| {
-        let in_last = policy.keep_last.map(|n| rank < n);
+    // As the shared policy decides for one snapshot; ages instead of times.
+    let keeps = |policy: RetentionPolicy, rank: i64, age_half_days: i64| {
+        let in_last = policy.keep_last.map(|n| rank < i64::from(n));
         let in_days = policy
             .keep_days
-            .map(|days| age_half_days < days.saturating_mul(2));
-        combine(in_last, in_days, policy.rule)
+            .map(|days| age_half_days < i64::from(days) * 2);
+        match (in_last, in_days) {
+            (None, None) => true,
+            (Some(kept), None) | (None, Some(kept)) => kept,
+            (Some(last), Some(days)) => match policy.rule {
+                RetentionRule::Or => last || days,
+                RetentionRule::And => last && days,
+            },
+        }
     };
     ranks.iter().any(|&rank| {
         ages.iter()
@@ -103,21 +91,9 @@ pub(crate) fn is_stricter(old: Policy, new: Policy) -> bool {
     })
 }
 
-/// Whether a snapshot is kept, from what each limit says (`None`: no such limit).
-const fn combine(in_last: Option<bool>, in_days: Option<bool>, rule: KeepRule) -> bool {
-    match (in_last, in_days) {
-        (None, None) => true,
-        (Some(kept), None) | (None, Some(kept)) => kept,
-        (Some(last), Some(days)) => match rule {
-            KeepRule::Or => last || days,
-            KeepRule::And => last && days,
-        },
-    }
-}
-
 /// A policy in words, for the confirmation: `keep all`, `keep the newest 5`, …
-pub(crate) fn describe(policy: Policy) -> String {
-    let plural = |n: i64, one: &str, many: &str| {
+pub(crate) fn describe(policy: RetentionPolicy) -> String {
+    let plural = |n: u32, one: &str, many: &str| {
         if n == 1 {
             format!("1 {one}")
         } else {
@@ -132,12 +108,12 @@ pub(crate) fn describe(policy: Policy) -> String {
             plural(days, "day", "days")
         ),
         (Some(n), Some(days)) => match policy.rule {
-            KeepRule::Or => format!(
+            RetentionRule::Or => format!(
                 "keep the newest {}, and every snapshot of the last {}",
                 plural(n, "snapshot", "snapshots"),
                 plural(days, "day", "days")
             ),
-            KeepRule::And => format!(
+            RetentionRule::And => format!(
                 "keep the newest {}, but only those of the last {}",
                 plural(n, "snapshot", "snapshots"),
                 plural(days, "day", "days")
@@ -146,47 +122,17 @@ pub(crate) fn describe(policy: Policy) -> String {
     }
 }
 
-/// Whether the manual policy covers a trigger (`manual` and `pre_restore`); else the auto one.
-const fn is_manual(trigger: SnapshotTrigger) -> bool {
-    !matches!(trigger, SnapshotTrigger::Auto)
-}
-
-/// The IDs of the snapshots of **one game** that the policies delete, newest first ([ADR 0029]
-/// § Policies):
-///
-/// - The auto policy covers `auto`; the manual policy `manual` and `pre_restore`.
-/// - "Newest N" counts the snapshots of the policy by `created_at`, ties broken by ID (the
-///   larger ID is the newer one, as `ORDER BY created_at DESC, id DESC`).
-/// - "Newer than X days" compares `created_at` with `now` − X × 24 h; a future `created_at`
-///   counts as new.
-/// - One limit: the rule has no effect. No limit: the policy deletes nothing.
-/// - The newest snapshot of the game, of any trigger, is never deleted.
-///
-/// [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
+/// The snapshots of **one game** that `retention` deletes at `now`: the shared decision
+/// ([`snapshots_to_expire`]), newest first.
 pub(crate) fn to_delete(
-    snapshots: &[RetainedSnapshot],
-    auto: Policy,
-    manual: Policy,
+    snapshots: &[RetentionCandidate],
+    retention: &GameRetention,
     now: Timestamp,
 ) -> Vec<SnapshotId> {
-    let mut sorted: Vec<&RetainedSnapshot> = snapshots.iter().collect();
-    sorted.sort_by_key(|s| std::cmp::Reverse((s.created_at, s.id)));
-    let newest = sorted.first().map(|snapshot| snapshot.id);
-    let (mut auto_rank, mut manual_rank) = (0_usize, 0_usize);
-    let mut deleted = Vec::new();
-    for snapshot in sorted {
-        let (policy, rank) = if is_manual(snapshot.trigger) {
-            manual_rank += 1;
-            (manual, manual_rank - 1)
-        } else {
-            auto_rank += 1;
-            (auto, auto_rank - 1)
-        };
-        if Some(snapshot.id) != newest && !policy.keeps(rank, snapshot.created_at, now) {
-            deleted.push(snapshot.id);
-        }
-    }
-    deleted
+    snapshots_to_expire(snapshots, retention, wire_time(now))
+        .into_iter()
+        .map(SnapshotId::from_uuid)
+        .collect()
 }
 
 #[derive(sqlx::FromRow)]
@@ -196,11 +142,11 @@ struct Row {
     created_at: i64,
 }
 
-/// The snapshots of a game, as retention sees them.
+/// The snapshots of a game, as retention sees them. None is `kept`.
 pub(crate) async fn snapshots_of(
     conn: &mut SqliteConnection,
     game_id: GameId,
-) -> CoreResult<Vec<RetainedSnapshot>> {
+) -> CoreResult<Vec<RetentionCandidate>> {
     let rows: Vec<Row> =
         sqlx::query_as("SELECT id, trigger, created_at FROM backup_snapshot WHERE game_id = ?1")
             .bind(game_id)
@@ -208,10 +154,11 @@ pub(crate) async fn snapshots_of(
             .await?;
     Ok(rows
         .into_iter()
-        .map(|row| RetainedSnapshot {
-            id: row.id,
-            trigger: SnapshotTrigger::parse(&row.trigger),
-            created_at: row.created_at,
+        .map(|row| RetentionCandidate {
+            id: row.id.as_uuid(),
+            trigger: SnapshotTrigger::parse(&row.trigger).into(),
+            created_at: wire_time(row.created_at),
+            kept: false,
         })
         .collect())
 }
@@ -236,12 +183,7 @@ impl Backups {
                 return Ok(0);
             };
             let snapshots = snapshots_of(conn, game_id).await?;
-            let ids = to_delete(
-                &snapshots,
-                Policy::auto_of(&config),
-                Policy::manual_of(&config),
-                now,
-            );
+            let ids = to_delete(&snapshots, &retention_of(&config), now);
             for id in &ids {
                 sqlx::query("DELETE FROM backup_snapshot WHERE id = ?1")
                     .bind(id)

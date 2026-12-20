@@ -12,9 +12,13 @@
 //! - **The root lock** ([`lock`]): one operation at a time.
 //!
 //! On top of it, snapshots ([`snapshot`]): the walk of the save folder ([`walk`], through
-//! handles opened by [`folder`]), the path rules ([`paths`]), the blob store ([`blobs`]), the
+//! handles opened by [`folder`]), the blob store ([`blobs`]), the
 //! worker pool ([`workers`]), `backup-progress` events ([`progress`]), the native confirmations'
 //! text ([`confirm`]) and the `auto` trigger ([`auto`]).
+//!
+//! The path rules, the manifest check and the retention decision are the shared ones of
+//! [`protocol::saves`], the same that the server runs ([ADR 0067]); this module has none of its
+//! own.
 //!
 //! Restores ([`restore`]) write a snapshot back through the same handles, and tell the launcher
 //! which games they restore ([`RestoringGames`]).
@@ -26,6 +30,7 @@
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 //! [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
 //! [ADR 0030]: ../../../../docs/decisions/0030-the-backups-root-and-moving-it.md
+//! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
 mod auto;
 pub(crate) mod blobs;
@@ -37,7 +42,6 @@ pub(crate) mod known;
 // Not every part of the lock is used outside tests.
 #[allow(dead_code)]
 pub(crate) mod lock;
-pub mod paths;
 pub(crate) mod progress;
 mod restore;
 mod retention;
@@ -55,6 +59,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use protocol::WireTime;
+use protocol::saves::RetentionPolicy;
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -88,6 +94,13 @@ use crate::events::{BackupsChanged, EventBus};
 use crate::games::validate::{self, Platform};
 use crate::ids::GameId;
 use crate::launcher::Confirmation;
+use crate::model::Timestamp;
+
+/// A local time (epoch milliseconds) as a [`WireTime`] for the shared functions of
+/// [`protocol::saves`], clamped to its range (the years 0000 to 9999).
+pub(crate) fn wire_time(ms: Timestamp) -> WireTime {
+    WireTime::from_unix_ms(ms).unwrap_or(if ms < 0 { WireTime::MIN } else { WireTime::MAX })
+}
 
 /// What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
 /// or `{ "outcome": "declined" }`.
@@ -488,16 +501,12 @@ impl Backups {
         // Checked first: a bad value fails before any dialog.
         let mut after = before.clone();
         after.apply(patch.clone(), Platform::NATIVE)?;
-        let policies = |config: &BackupConfig| {
-            (
-                retention::Policy::auto_of(config),
-                retention::Policy::manual_of(config),
-            )
-        };
-        let (old_auto, old_manual) = policies(&before);
-        let (new_auto, new_manual) = policies(&after);
-        let stricter = retention::is_stricter(old_auto, new_auto)
-            || retention::is_stricter(old_manual, new_manual);
+        let (old, new) = (
+            retention::retention_of(&before),
+            retention::retention_of(&after),
+        );
+        let stricter = retention::is_stricter(old.auto, new.auto)
+            || retention::is_stricter(old.manual, new.manual);
         if stricter {
             let snapshots = {
                 let mut conn = self.pool.acquire().await?;
@@ -505,20 +514,20 @@ impl Backups {
             };
             let now = db::now();
             let kept_now: std::collections::HashSet<_> =
-                retention::to_delete(&snapshots, old_auto, old_manual, now)
+                retention::to_delete(&snapshots, &old, now)
                     .into_iter()
                     .collect();
-            let deleted_now = retention::to_delete(&snapshots, new_auto, new_manual, now)
+            let deleted_now = retention::to_delete(&snapshots, &new, now)
                 .into_iter()
                 .filter(|id| !kept_now.contains(id))
                 .count();
-            let change = |old: retention::Policy, new: retention::Policy| {
+            let change = |old: RetentionPolicy, new: RetentionPolicy| {
                 (old != new).then(|| (retention::describe(old), retention::describe(new)))
             };
             let request = confirm::retention_confirm_request(&confirm::RetentionChangeInfo {
                 game_name: name,
-                auto: change(old_auto, new_auto),
-                manual: change(old_manual, new_manual),
+                auto: change(old.auto, new.auto),
+                manual: change(old.manual, new.manual),
                 deleted_now,
             });
             if confirmer.confirm(&request).await != Confirmation::Approved {
@@ -532,7 +541,7 @@ impl Backups {
                 .ok_or_else(|| CoreError::from(BackupFailure::NoConfig))?;
             // The policies changed while the dialog was open (another window, an import): the
             // answer was about other policies, so this change makes none.
-            if stricter && policies(&config) != (old_auto, old_manual) {
+            if stricter && retention::retention_of(&config) != old {
                 return Ok(None);
             }
             config.apply(patch, Platform::NATIVE)?;
