@@ -318,7 +318,13 @@ the other.
 
 ## Profile and settings
 
-- **Profile picture:** last write wins, by `profile_picture_updated_at` ([cloud.md § Profile pictures](cloud.md#profile-pictures)).
+- **Profile picture** (server side planned for S3, desktop side D2, [ADR 0083]): last write wins, by
+  `profile_picture_updated_at`, which the server sets at every change, an upload or a removal
+  ([cloud.md § Profile pictures](cloud.md#profile-pictures)). The desktop syncs only when `server-info.pictures` is
+  `true`. It reads `GET /api/v1/me/pictures` and compares `updated_at` with its local time of change. If the server's
+  time is newer, it downloads `GET /api/v1/pictures/{current}/512` (or clears its picture when the server has none). If
+  its own is newer, it uploads with `POST /api/v1/me/pictures` (no crop: the centred square) or removes with
+  `DELETE /api/v1/me/pictures/current`. A device needs `can_upload` to write.
 - **Privacy** (default visibility, private session): the server is authoritative. The desktop reads it on every sync
   with `GET /api/v1/me/privacy` and writes it with `PATCH /api/v1/me/privacy` (either cookie or bearer token). If the
   server cannot be reached, the desktop's change waits in the outbox. The server also enforces privacy when data

@@ -34,14 +34,14 @@ session stays private after its row goes stale, a stream slot lives in the task 
 private at the upgrade get a period, and a deletion cannot be cancelled once the purge is due. The desktop side (D2)
 is not built: nothing sends presence or sets the private session from the tray yet.
 
-S3 is the second half of M8, and it is design only: no code reads its sections. The server's `ROADMAP.md` plans it.
-This document still names the milestones M7 and M8, the names from before the split ([ADR 0058]):
+S3 is the second half of M8, and it is design only: no code reads its sections. [ADR 0081] to [ADR 0087] are its design,
+and the server's `ROADMAP.md` plans it. Sections below that describe S3 say "planned". This document still names the milestones M7 and M8, the names from before the split ([ADR 0058]):
 
 | Milestone | Server roadmap | Status | Sections                                                                        |
 |-----------|----------------|--------|---------------------------------------------------------------------------------|
 | M7        | S1             | Built  | Save storage: uploads, snapshots, versioning, the trash, retention, downloads, quotas, admin access to saves; enforcing the per-device permissions; the saves pages and the admin storage pages of the web UI |
 | M8        | S2             | Built ([ADR 0071] to [ADR 0079]) | Presence and public stats, privacy and the private session, rankings, the rollup, disabled and deleted users; the social pages of the web UI |
-| M8        | S3             | Design only | Profile pictures, the asset and image routes of the SGDB proxy, the catalog merge, the audit log view ([ADR 0070]) |
+| M8        | S3             | Design only ([ADR 0081] to [ADR 0087]) | Profile pictures, the asset and image routes of the SGDB proxy, the catalog merge, the audit log view ([ADR 0070]) |
 
 ## HTTP surface
 
@@ -72,10 +72,11 @@ year (`immutable`); the other files of the web UI are sent with `Cache-Control: 
 | `api_version`         | the version of the sync API: `1` from M6. A client reads a missing field as `0` (an M5 server) |
 | `save_storage`        | `true` on a server with save storage (always, from M7). A client reads a missing field as `false` (an M5 or M6 server), keeps session sync and hides cloud backups ([ADR 0059]) |
 | `social`              | `true` on a server with presence and the privacy routes (always, from S2). A client reads a missing field as `false` (an S1 or older server), hides the tray's private session and sends no presence ([ADR 0072]) |
+| `pictures`            | Planned, S3: `true` on a server with the profile picture routes. A client reads a missing field as `false` (an S2 or older server) and skips the picture sync ([ADR 0082]) |
 
 The desktop calls it first, before it pairs. It supports exactly `api_version == 1` ([ADR 0044]). `api_version` stays
 `1`: the save routes are an addition, and `save_storage` is how a desktop learns that they exist. `social` does the
-same for presence and privacy.
+same for presence and privacy. `pictures` does the same for the picture routes (planned, S3, [ADR 0082]).
 
 ### API routes (M5)
 
@@ -259,6 +260,63 @@ with `must_change_password` gets `403 auth.password_change_required` on all of t
   server. The `AdminUser` has the two new fields `deletion_requested_at` and `purge_after`.
 - Limits and error codes are in [§ Presence and public stats](#presence-and-public-stats) and [§ Errors](#errors).
 
+### API routes (M8, S3)
+
+These routes are planned for S3 and are not built ([ADR 0082]). The terms are those of [API routes (M6)](#api-routes-m6).
+A user with `must_change_password` gets `403 auth.password_change_required` on all of them.
+
+| Route | Needs | Group | Answer |
+|-------|-------|-------|--------|
+| `GET /api/v1/me/pictures` | either | bearer | `ProfilePictures`: the current picture's ID and `updated_at`, and the history, newest first |
+| `POST /api/v1/me/pictures?x=&y=&size=` | either; a device needs `can_upload` | bearer | The image as the raw body (up to 10 MiB), with its `Content-Type`. `201 ProfilePictures`; the new picture is current |
+| `PUT /api/v1/me/pictures/current` | either; a device needs `can_upload` | bearer | Body `PictureSelect { picture_id }`: a picture of the history becomes current. `ProfilePictures` |
+| `DELETE /api/v1/me/pictures/current` | either; a device needs `can_upload` | bearer | The removal: no current picture. `ProfilePictures` |
+| `DELETE /api/v1/me/pictures/{id}` | either; a device needs `can_upload` | bearer | Deletes a picture of the history; the current one is removed too. `ProfilePictures` |
+| `GET /api/v1/pictures/{picture_id}/{size}` | either; a bearer token reads only its own user's pictures | bearer | `image/webp` |
+| `GET /api/v1/sgdb/games/{sgdb_id}/assets?kind=icon\|hero` | either | bearer | `SgdbAssets` |
+| `GET /api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image` | either | bearer | The image as fetched |
+| `GET /api/v1/sgdb/games/{sgdb_id}/image?kind=icon\|hero` | either | bearer | The best image of the kind, as fetched |
+| `GET /api/v1/admin/sgdb` | `server.settings` | session | `SgdbStatus` (local to the server) |
+| `GET /api/v1/admin/games?q=&merged=&unverified=&after=&limit=` | `catalog.merge` | session | `CatalogPage` |
+| `GET /api/v1/admin/games/{id}/merge-preview?into=` | `catalog.merge` | session | `CatalogMergePreview` |
+| `POST /api/v1/admin/games/{id}/merge` | `catalog.merge` | session | Body `CatalogMergeRequest { into_game_id }`. `CatalogMergeResult` |
+| `GET /api/v1/admin/audit?user=&from=&to=&action=&target_type=&before=&limit=` | `audit.read` | session | `AuditPage` |
+| `GET /api/v1/admin/audit/export?user=&from=&to=&action=&target_type=` | `audit.read` | session | `text/csv`, as an attachment |
+
+- The upload is one request with the raw image as its body: not resumable, not multipart. The crop is the query `x`,
+  `y`, `size` (all three or none).
+- A picture URL names the picture, not the user. `GET /api/v1/users/{id}/avatar` of the earlier plan is gone. The bytes
+  behind a picture ID never change, so a browser can cache the answer. `PublicUser` gets `avatar` (the ID of the
+  current picture, or `null`) and `PublicGame` gets `sgdb_id`, so a list needs no request per row to learn whether a
+  picture exists.
+- The picture routes are in the bearer group, because the desktop syncs the picture both ways (D2). A device needs
+  `can_upload` to change the picture. Reading needs nothing.
+- The best-image route picks with `sgdb::select::best_icon` or `best_hero` over the listed assets, and takes no URL.
+  `grid` is not a kind. An ICO icon is left out of every list.
+- The admin SGDB status, the catalog merge and the audit view take only the cookie, like every admin route.
+- Body limits: the picture upload 10 MiB (an SVG over 1 MiB is refused after the read with `pictures.invalid`); the
+  other new routes keep 64 KiB.
+- Limits: picture writes (upload, pick, removal and delete) 30 an hour per user, burst 10, per replica. Conversions run
+  at most 2 at once per replica. SGDB asset lists and images count against the user's SGDB limit only when they go
+  upstream. The audit export holds at most 100 000 rows, and one export runs at once per admin per replica.
+- The wire types are in `protocol` (`pictures`, `sgdb`, `catalog` and `audit`), released as `gtt-common` `v0.4.0`
+  (planned, C3).
+
+New error codes:
+
+| Code                           | Status | When                                                                          |
+|--------------------------------|--------|-------------------------------------------------------------------------------|
+| `pictures.unsupported_type`    | 415    | A `Content-Type` that is not `image/jpeg`, `image/png`, `image/webp` or `image/svg+xml`, or bytes that are not the declared format (an AVIF or GIF, say) |
+| `pictures.invalid`             | 422    | The image does not decode, a side is over 8192 pixels or is 0, the SVG breaks a limit or declares a DOCTYPE, or the conversion took too long |
+| `pictures.busy`                | 503    | No conversion slot within 10 s; `Retry-After: 5`                              |
+| `catalog.same_game`            | 409    | A merge of a game into itself                                                 |
+| `catalog.already_merged`       | 409    | The game or the target was merged already                                     |
+| `rate_limited`                 | 429    | Also: a picture write over the limit, and a second audit export at once (`Retry-After: 5`) |
+
+A crop with only some of `x`, `y` and `size`, or a `size` of 0, is `422` with `crop: validation.invalid_body`. A crop
+that reaches past the image is moved and shrunk into it, not refused. An unknown picture, asset, catalog game or size
+is `404 not_found`. An audit filter that does not parse is `422` with the field's name.
+
 ### Errors
 
 An error has the shape `{ code, message, details? }`. The UI branches on `code` and never on `message`. A cause that is
@@ -372,12 +430,12 @@ empty file is an error. M6 adds a third: `GTT_SGDB_API_KEY`.
 | `GTT_MAX_BLOB_BYTES`                      | 4 GiB                 | The largest single blob. 1 MiB to 2^53 - 1 bytes ([ADR 0061])  |
 | `GTT_MIN_FREE_BYTES`                      | 2 GiB                 | New uploads are refused when the data volume would be left with less free. 0 to 2^53 - 1 bytes ([ADR 0061]) |
 | `GTT_TRASH_RETENTION_DAYS`                | `30`                  | Days a snapshot stays in the trash before the purge job deletes it. 1 to 3 650 ([ADR 0062]). The same value also delays the purge of a deleted user, and ends the period in which an admin can cancel a deletion ([ADR 0077], [ADR 0079]) |
+| `GTT_SGDB_CACHE_MAX_BYTES`                | 2 GiB                 | Planned, S3: the size cap of the SGDB image cache on the data volume. Whole bytes, at least 16 MiB, at most 2^53 - 1 ([§ SteamGridDB proxy](#steamgriddb-proxy), [ADR 0084]) |
 | `RUST_LOG`                                | `info`                | Log filter (`tracing`). The log is JSON lines on stdout        |
 
 M7 added the five storage settings above (`GTT_DATA_DIR` and the four below it). Byte sizes are whole numbers of
 bytes, at most 2^53 - 1, so the web UI's `number` holds them exactly ([ADR 0059]). S2 adds no setting. S3, the second
-half of M8, adds the
-settings named in the sections below (`GTT_SGDB_CACHE_MAX_BYTES` and others).
+half of M8, adds one (planned): `GTT_SGDB_CACHE_MAX_BYTES`.
 
 ### Security headers and request limits
 
@@ -392,7 +450,9 @@ Every response carries:
 - `Referrer-Policy: no-referrer`. The setup and invite pages carry a token in the URL, and the token must not leak to
   other sites through the `Referer` header.
 - `Strict-Transport-Security: max-age=31536000` when the request came over TLS.
-- `Cache-Control: no-store` on every `/api/` response.
+- `Cache-Control: no-store` on every `/api/` response. The header layer keeps a `Cache-Control` that a handler already
+  set. The picture routes send `private, max-age=31536000, immutable` ([ADR 0083]) and the SGDB image routes send
+  `private, max-age=86400` ([ADR 0084]) (planned, S3).
 
 No route sends CORS headers, so other origins never get credentialed access to the API.
 
@@ -405,7 +465,8 @@ Limits ([ADR 0039]):
   - snapshot manifests (the commit): 16 MiB ([ADR 0060])
   - upload chunks: `chunk_size`, 4 MiB
   - `blobs:check`: 256 KiB
-  - avatars: 10 MiB (M8)
+  - picture upload (`POST /api/v1/me/pictures`): 10 MiB; an SVG over 1 MiB is refused after the read with
+    `pictures.invalid` (planned, S3, [ADR 0082])
   - Since M7 the limit is matched by path pattern, not only by exact path: `PATCH /api/v1/uploads/{id}` gets the chunk
     size, `POST /api/v1/user-games/{id}/snapshots` 16 MiB, `POST /api/v1/blobs:check` 256 KiB, and every other path
     keeps 64 KiB. Each of these routes also sets its own `DefaultBodyLimit`, because the router-wide layer refuses a
@@ -420,7 +481,9 @@ Limits ([ADR 0039]):
   ([§ Users](#users)), and so do `/oauth/token` (30 per IP in 5 minutes), `POST /api/v1/oauth/authorize` (10 a minute
   per user), the SGDB proxy (30 a minute per user, burst 10; the catalog's SGDB lookups of new IDs count against it
   too), new catalog rows (200 an hour per user, burst 400, [§ Game identity](#game-identity)) and the presence writes
-  (`PUT` and `DELETE`, together: 30 at once, then one every 2 s, per device, [ADR 0079]). A refused request gets
+  (`PUT` and `DELETE`, together: 30 at once, then one every 2 s, per device, [ADR 0079]). Planned for S3: picture writes
+  (30 an hour per user, burst 10), SGDB asset lists and images (they count against the SGDB limit only when they go
+  upstream, not on a cache hit) and the audit export (one at once per admin, [ADR 0082]). A refused request gets
   `429 rate_limited` with `Retry-After`. A device that sends one presence call a minute per running game stays far
   below the presence limit.
 - The limiter keeps its state in memory (`governor`), so **the limits apply per replica**. N replicas allow up to N
@@ -646,7 +709,8 @@ The details and their reasons are in [ADR 0037] (accounts) and [ADR 0038] (sessi
     an admin's unlock of the user's game. It clears `invites.used_by_user_id` of the invites that the user redeemed,
     because the `SET NULL` rule never runs (the row stays). A test compares the list of the 36 foreign keys that the
     purge covers with `pg_constraint`, so a new foreign key fails it until the purge handles it.
-  - **The tombstone.** The `users` row stays: the email, username, password hash, display name, profile picture,
+  - **The tombstone.** The `users` row stays: the email, username, password hash, display name, profile picture
+    (S3: `profile_picture_id` and the `profile_pictures` rows go, and the picture folder is deleted),
     `profile_picture_updated_at` and `private_mode_until` are cleared, so the audit log keeps its actors and its
     trigger. The email and the
     username are free again. Shared catalog rows stay. The purge holds the user row and one open transaction through
@@ -850,11 +914,21 @@ Parameters of the `/oauth/authorize` request (step 4):
   writes no row. S2 adds `user.delete_request` (actor: the admin or the user; `{ via, purge_after }`),
   `user.delete_cancel` (actor: the admin; `{ deletion_requested_at }`) and `user.purge` (no actor; the count of each
   step and `files: { blobs, temps }`), none of which holds the email or the username ([ADR 0056], [ADR 0077],
-  [ADR 0079]). A change of the privacy settings writes no row: it is the user's own data.
+  [ADR 0079]). A change of the privacy settings writes no row: it is the user's own data. S3 (planned) adds
+  `catalog.merge` (actor: the admin; target: the source game; details `{ into_game_id, user_games_moved,
+  user_games_folded, external_ids_moved }`, [ADR 0085]). A picture change and an export of the log write no row.
   An audit row whose actor is a deleted user shows "deleted user" and the ID. Game mapping and session sync write no audit rows: they are the user's own data. A request that changes
   nothing (the same value again) writes no row. A `PATCH` that disables or enables a user and also changes the
   display name writes one row, `user.disable` or `user.enable`, with every changed field. The table is append-only: a trigger refuses every `UPDATE`, `DELETE` and `TRUNCATE`
   ([ADR 0036]).
+  - **The view** (planned, S3, [ADR 0086]). `GET /api/v1/admin/audit` lists the entries newest first, in pages, with
+    filters on the user (actor or target, by ID or username), a date interval, the action and the target type. The
+    details come as a list of keys and values. An actor or target that is a purged user shows as "deleted user" and its
+    ID. `GET /api/v1/admin/audit/export` gives the filtered list as CSV (at most 100 000 rows; every cell quoted, and a
+    cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet app runs
+    no cell).
+  - **Which permission guards what** (planned, S3). `server.settings` guards the SGDB status, `catalog.merge` the
+    catalog pages and the merge, and `audit.read` the audit view and its export. All three are seeded since M5.
 
 ### Per-device permissions
 
@@ -917,6 +991,10 @@ sequenceDiagram
 - A `BlobStore` trait hides the filesystem: create a temp file, write at an offset, read a range, promote a temp file
   to a blob, delete a blob, list files for the orphan sweep, and report the free and total bytes of the volume. An
   S3-compatible backend can implement it later without changing the API.
+- **The rest of the data volume** (planned, S3). Next to `blobs/` and `tmp/uploads/`, S3 adds `avatars/` (profile
+  pictures), `tmp/avatars/` (pictures in conversion) and `sgdb-images/` (the SGDB image cache). The server creates them
+  at start and checks that a rename from `tmp/` into `avatars/` works. Pictures are not blobs: they are not in the
+  blob store and not in the user's quota ([§ Profile pictures](#profile-pictures), [ADR 0083]).
 
 ### Upload protocol (resumable, atomic)
 
@@ -1129,8 +1207,8 @@ The desktop commits a snapshot only after all its blobs exist:
     sets `unreferenced_since = now()` on each of its blobs that no other entry references and that is not a profile
     picture. A delete, an undelete, a purge and the purge job on one snapshot take turns: each locks the snapshot row
     first.
-- **Blob GC.** Blobs that no live or trashed snapshot references (and that are not a profile picture) are deleted
-  after a grace period ([ADR 0062]).
+- **Blob GC.** Blobs that no live or trashed snapshot references (and, until S3, that are not a profile picture) are
+  deleted after a grace period ([ADR 0062]). S3 moves pictures out of the blob store, and the check goes ([ADR 0081]).
   - **Grace period.** `blobs.unreferenced_since` is set when a blob is stored and when it loses its last reference.
     GC deletes only blobs whose `unreferenced_since` is more than 24 hours old. A client may be between upload and
     commit, and the grace period stops GC from deleting that blob under it.
@@ -1247,14 +1325,33 @@ The SteamGridDB game ID is the identity anchor ([ADR 0005]).
     `games.verified_at` empty. Shared stats and rankings count only verified games.
   - With a key, a background job runs every hour and checks up to 50 unverified rows per run through the proxy cache.
     A row that SGDB knows is verified and takes SGDB's name and release year; each user's display name stays. A row
-    that SGDB does not know stays unverified and is logged; admins merge or fix such rows by hand from M8
-    ([ADR 0045]).
+    that SGDB does not know stays unverified and is logged; admins merge such rows into the right one in S3 (planned,
+    below; [ADR 0045], [ADR 0085]).
   - Each SGDB lookup of a new ID counts against the user's SGDB proxy limit; when it is spent, the row is made
     unverified, as without a key. Each user may add at most 200 new catalog rows an hour (burst 400); past that,
     `games:resolve` stops at the item and answers `429 rate_limited` with `Retry-After`, and `:map` answers the same.
     The items done before it stay done.
-- **Admin merge.** An admin can merge two catalog games, for example a duplicate SGDB entry. The merge moves every
-  `user_games.game_id` and external ID to the surviving row.
+- **Admin merge** (planned, S3, [ADR 0081], [ADR 0085]). An admin with `catalog.merge` merges a source game into a
+  target game, for example a duplicate SGDB entry, or an unverified row into the right one. The target keeps its own
+  name, release year and `verified_at`. A game into itself, or a game that is merged already, is refused. The merge
+  runs in one transaction, with the rows locked in the order of [ADR 0079]. A preview shows what the merge would do.
+  - **The redirect.** The source gets `merged_into_game_id = target`, and every row merged into the source is pointed at
+    the target too, so a redirect is one step at most. `games:resolve` and `:map` follow it, and public reads treat a
+    merged row as `404`. The source's external IDs move to the target.
+  - **User games that only move.** A user game of the source, when the user has none of the target (or only a deleted
+    one), gets the target's `game_id`.
+  - **The fold.** When one user has a live user game of each game, the two become one. **The user game of the target
+    survives**, whichever is older, with its display name and retention policies. The sessions, imported offsets, device
+    mappings and snapshots (live, kept and in the trash) of the source's user game move to it, and so does a live
+    session. When one device has a live session of both, the one with the later start stays. The source's user game
+    row is then deleted. The fold cannot be undone. Retention may later move snapshots to the trash, where the user can
+    restore them.
+  - **The rollup.** Every user game whose `game_id` changed, and every surviving user game of a fold, is recomputed for
+    every day, so overlapping time counts once ([§ Rankings](#rankings)).
+  - **The audit entry** `catalog.merge`, with counts only: the users of a fold are not listed.
+  - Example: Alice's laptop maps Hades to game A (40 h, 12 snapshots), her PC maps to the duplicate B (10 h, 3
+    snapshots). After the merge of B into A she has one "Hades" of about 50 h with 15 snapshots, and both computers map
+    to it.
 
 - **The API.** `games:resolve` and `:map` (bearer) map a device's local games, and `GET /api/v1/user-games` lists the
   user's user games ([§ API routes (M6)](#api-routes-m6)). Replacing a mapping moves that device's sessions and
@@ -1477,19 +1574,54 @@ How rankings are computed:
 
 ## Profile pictures
 
-- A profile picture is a blob owned by the user, referenced by `users.profile_picture_blob_id`, with
-  `profile_picture_updated_at`.
-- **Upload.** The web UI or the desktop uploads an image of at most 10 MiB. The server decodes it, re-encodes it as a
-  512×512 WebP, and strips its metadata. Any input that fails to decode is rejected, so arbitrary bytes are never
-  served as an image.
+S3 builds profile pictures (planned, not built): [ADR 0081] decides what they are, [ADR 0082] the routes and
+[ADR 0083] how the server builds them. Until then no picture exists, and the web UI shows initials.
+
+- **A picture is not a blob.** It is not in the blob store and not in the user's quota. Each picture is a row in
+  `profile_pictures`, and `users.profile_picture_id` points to the current one, with `profile_picture_updated_at`
+  ([cloud-schema.md](../data/cloud-schema.md)).
+- **Inputs.** JPEG, PNG, WebP and SVG, up to 10 MiB (an SVG up to 1 MiB). The `Content-Type` must be `image/jpeg`,
+  `image/png`, `image/webp` or `image/svg+xml`, and the bytes of a raster must match it. AVIF, GIF and every other
+  format are refused (`415 pictures.unsupported_type`).
+- **Conversion.** The server converts every input and keeps no original. The upload may carry a square crop (`x`,
+  `y`, `size`, in pixels of the image as shown, after the EXIF rotation). A crop that reaches past the image is moved
+  and shrunk into it. Without a crop (the desktop in D2), the server takes the centred square. It scales the square to
+  512, 256, 128 and 64 pixels with Lanczos3 and encodes each size as lossy WebP with `libwebp` (quality 80, with
+  alpha). Quality may be a little lower than the input: a picture is never shown large. Metadata is not kept.
   - **Decompression bombs.** A small file can declare gigabytes of pixels. The server reads the dimensions from the
-    header first and rejects anything above 8192×8192. It then decodes with `image::Limits` set. Decoding runs on the
-    blocking thread pool.
-- **Serving.** Other users get an avatar through `GET /api/v1/users/{id}/avatar`. That endpoint serves only the blob
-  that `profile_picture_blob_id` points to. The generic blob endpoint stays owner-only.
-- **Sync both ways.** On connect and on every sync, the desktop compares `profile_picture_updated_at` with its local
-  copy. The newer picture wins: the desktop either downloads the server's picture or uploads its own. The desktop
-  stores its local picture in `local_users.avatar_path`.
+    header first and rejects anything above 8192×8192, or of 0. It then decodes with `image::Limits` set (8192 a side,
+    320 MiB of allocation). Decoding runs on the blocking thread pool, in at most 2 conversions at once per replica; a
+    request that finds no slot within 10 s gets `503 pictures.busy`. A conversion that takes over 10 s is
+    `422 pictures.invalid`. An animated PNG or WebP gives its first frame.
+  - **SVG is untrusted.** The server rasterizes it (`resvg`) with no script, no external resource (not a file, a URL or
+    a `data:` URL) and no fonts, so text is not drawn. It refuses a DOCTYPE, more than 64 levels of nesting or 10 000
+    elements.
+- **Files and rows.** The files are `<data>/avatars/<user_id>/<picture_id>/{512,256,128,64}.webp`, with folders `0700`
+  and files `0600`. An upload writes the four files into `tmp/avatars/<picture_id>/`, renames the folder into place and
+  then, in one transaction, deletes the oldest picture that is not current while the user has 5 or more, inserts the
+  row and makes it current. A crash leaves a folder for the sweep. `profile_picture_updated_at` is the database's
+  clock at the change and always later than the value before, so last write wins across devices.
+- **History.** The server keeps at most 5 pictures of a user, the current one included. The user can pick a previous
+  picture to make it current again, and delete any picture of the history.
+- **Removal.** The user can remove the current picture. The user then has none, and the initials show. The removal is a
+  change with its own `profile_picture_updated_at`, so it syncs like an upload. The removed picture stays in the history
+  until it is pushed out or deleted.
+- **Serving.** `GET /api/v1/pictures/{picture_id}/{size}` (sizes 64, 128, 256, 512) serves the file to its owner, and
+  to every logged-in user (a cookie session) while it is the current picture of an active user: not disabled, no
+  pending deletion, not a tombstone. No privacy setting is checked: every logged-in user sees every user's current
+  avatar. The history is the owner's only. Every other case is `404`. The headers are `Content-Type: image/webp`,
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and
+  `Cache-Control: private, max-age=31536000, immutable`: the bytes behind a picture ID never change. A browser can
+  show a removed picture from its cache until the cache drops it; lists stop naming it at once.
+- **Sync with the desktop** (server side S3, desktop side D2; the desktop checks `server-info.pictures`). It reads
+  `GET /api/v1/me/pictures`, compares `updated_at` with its own time of change, and then downloads
+  `GET /api/v1/pictures/{current}/512`, uploads with `POST` or removes with `DELETE /api/v1/me/pictures/current`. The
+  newer change wins. The desktop stores its local picture in `local_users.avatar_path`. A picture change writes no
+  audit row.
+- **Purge and sweep.** The purge of a deleted user deletes `avatars/<user_id>/`, clears `profile_picture_id` and
+  `profile_picture_updated_at` and deletes the user's `profile_pictures` rows. The daily orphan sweep also deletes
+  picture folders without a row, empty user folders and folders under `tmp/avatars/`, each when older than 24 hours
+  ([§ Versioning and deletion](#versioning-and-deletion)).
 
 ## SteamGridDB proxy
 
@@ -1501,39 +1633,63 @@ is `true`. Without a key every proxy route answers `404 sgdb.disabled`.
 |---------------------------------------------------------------|-----------|
 | `GET /api/v1/sgdb/search?term=`                               | M6        |
 | `GET /api/v1/sgdb/games/{sgdb_id}`                            | M6        |
-| `GET /api/v1/sgdb/games/{sgdb_id}/assets?kind=icon\|hero\|grid` | M8        |
-| `GET /api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image`    | M8        |
+| `GET /api/v1/sgdb/games/{sgdb_id}/assets?kind=icon\|hero`      | S3, planned |
+| `GET /api/v1/sgdb/games/{sgdb_id}/assets/{asset_id}/image`    | S3, planned |
+| `GET /api/v1/sgdb/games/{sgdb_id}/image?kind=icon\|hero`       | S3, planned |
+| `GET /api/v1/admin/sgdb` (`server.settings`, cookie)          | S3, planned |
 
 M6 builds search and game lookup, with the Postgres cache, single-flight and the limits below ([ADR 0046]). The catalog
-uses the lookup to check an SGDB ID ([§ Game identity](#game-identity)). M8 adds the asset and image routes, the image
-cache on disk and the admin's status view. Both M6 routes answer `SgdbGame { id, name, release_year?, verified }` (a
-list for search).
+uses the lookup to check an SGDB ID ([§ Game identity](#game-identity)). S3 adds the asset and image routes, the image
+cache on disk and the admin's status view ([ADR 0084]). Both M6 routes answer
+`SgdbGame { id, name, release_year?, verified }` (a list for search). The kind is `icon` or `hero`: there is no `grid`.
+The asset list answers `SgdbAssets { assets }` with the ID, kind, size and MIME type of each asset, and never its
+URL. Only PNG, JPEG and WebP assets are listed; an ICO icon is left out. The best-image route picks the best icon or
+hero of the cached list (`sgdb::select::best_icon` and `best_hero`) and serves it like the image route.
 
 The image endpoint takes an asset ID, never a URL. The server finds the image URL in its own cached response for
 that game's assets, and fetches only that URL. A client therefore cannot point the server at internal addresses
 (SSRF). An endpoint that takes a URL and checks it against a host allowlist would have to get URL parsing, redirects
-and DNS rebinding right every time.
+and DNS rebinding right every time. An asset ID that is in no cached list of that game is `404`.
 
 Rules:
 
 - **Cache.** Responses are cached in Postgres, and images on disk, with a TTL (default 7 days). One SGDB request then
   serves every user.
-  - The keys are `search:<term>` (trimmed, NFKC, lower-cased) and `game:<id>`. "SGDB does not know this ID" is cached
-    for 1 day. Upstream errors are not cached.
+  - The keys are `search:<term>` (trimmed, NFKC, lower-cased), `game:<id>` and, from S3, `assets:<sgdb_id>:<kind>`.
+    "SGDB does not know this ID" is cached for 1 day. Upstream errors are not cached.
   - When several requests miss the cache for the same key at once, they share one upstream request (single-flight).
   - A daily job deletes expired rows (index on `sgdb_cache.fetched_at`).
-  - The image cache has a size cap, `GTT_SGDB_CACHE_MAX_BYTES` (default 2 GiB). When it is full, the least recently
-    used images are evicted first.
+  - **The image cache** (planned, S3). The table `sgdb_images` has one row per asset ID (game, kind, format, size,
+    `storage_key`, `fetched_at`, `last_used_at`). The file is `<data>/sgdb-images/<k0k1>/<storage_key>`, a random UUID
+    as in the blob store, written to `tmp/` first and renamed, and shared by every replica. A row older than the 7-day
+    TTL is a miss. A hit sets `last_used_at` when it is more than an hour old. A miss goes through single-flight per
+    asset ID and the global upstream limit. The `sgdb` crate checks the host allowlist, the `Content-Type`, the magic
+    number and the 10 MiB cap.
+  - **Size cap and eviction.** `GTT_SGDB_CACHE_MAX_BYTES` (whole bytes, at least 16 MiB, default 2 GiB). After an
+    insert puts the total over the cap, the server deletes the least recently used rows until the total is at most
+    90 % of the cap, under a transaction-level advisory lock so that two replicas do not evict at once. It deletes the
+    files after the commit. An hourly job does the same, and the orphan sweep deletes files without a row
+    ([§ Deployment](#deployment)).
+  - **Serving.** The bytes are served as fetched, with no re-encoding: only PNG, JPEG or WebP, with the exact
+    `Content-Type` that the `sgdb` crate found in the bytes, `X-Content-Type-Options: nosniff`,
+    `Content-Security-Policy: sandbox` and `Cache-Control: private, max-age=86400`.
 - **Upstream requests** go through the `sgdb` crate's `SgdbClient`, as on the desktop. They use HTTPS only and follow
   no redirects. They time out after 10 s, and stop reading after 10 MiB.
 - **Rate limit.** Requests are rate-limited per user: 30 a minute, burst 10 (`429 rate_limited`). The proxy never
   serves unauthenticated requests, so the server cannot become an open proxy for the admin's key. The catalog's
   lookups of new SGDB IDs count against the same limit; when it is spent, the catalog row is made unverified instead
   of a lookup ([ADR 0045], [ADR 0046]).
+  - From S3, an asset list or an image counts against the user's limit only when it goes upstream (a miss). A cache hit
+    costs nothing. Search and game lookup keep counting every request.
   - A global upstream limit (default 2 requests per second) keeps the admin's key under SGDB's own limits, whatever
     the number of users. A request that would wait more than 5 s gets `503 sgdb.busy` with `Retry-After`. A failed
     upstream request is `502 sgdb.upstream_failed`.
   - Search terms have 1 to 100 characters after trim.
+- **Admin status** (planned, S3). `GET /api/v1/admin/sgdb` (`server.settings`) shows whether a key is set; the
+  `sgdb_cache` rows by kind (search, game, assets, not found); the image cache's files, bytes, cap and oldest
+  `last_used_at`; this replica's counters since its start (upstream requests, failures, refusals for the upstream
+  limit, the time of the last failure); and the numbers of verified and unverified catalog games. The counters are per
+  replica.
 - **Fallback order on the desktop:** the connected cloud proxy first, then the user's own key, then no SGDB.
 
 ## Web UI
@@ -1546,7 +1702,7 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   - sessions (M6)
   - saves: browse snapshots, download as zip, delete, trash, retention (M7, built, [ADR 0065])
   - devices: rename, permissions, revoke (M6)
-  - profile and avatar
+  - profile and avatar (picture section: S3, planned)
   - privacy: default visibility, private session (S2, built)
   - public feed, user profiles and rankings (S2, built)
 - **Account pages (M5):** setup, login, register (open mode and invite), the forced password change, and the profile
@@ -1594,7 +1750,7 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
     dialog.
 - **Admin pages:** users (create, disable, roles, password reset), invites and registration mode come with M5. Storage
   usage per user, quotas and save access with the confirmation string come with M7. The audit log view, SGDB proxy
-  status and catalog merge come with S3. Deleting a user with its cancel ([ADR 0056]) is built in S2.
+  status and catalog merge come with S3 (planned, below). Deleting a user with its cancel ([ADR 0056]) is built in S2.
 - **M8 pages, S2** ([ADR 0078], [ADR 0079]), built. The pages **Now playing**, **User profile** and **Rankings** need
   `stats.view_public`: the navigation hides their links without it, and the router sends a user without it to the
   profile page. The same goes for the shared stats and the ranking on the game page and for the link to the own public
@@ -1622,8 +1778,38 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   - **Admin users page**: **Delete** opens a dialog that asks for the username; the button stays disabled until the
     name matches. A user whose deletion is pending shows "Deletion pending, purged on …" and **Cancel deletion**.
     **Enable** is not offered for that user.
-  - **Avatars**: a circle with the initials of the display name (or the username), until S3 adds pictures. The name
-    is always next to it, so a screen reader skips the circle.
+  - **Avatars**: a circle with the initials of the display name (or the username), until S3 builds pictures
+    (`AvatarPlaceholder`). The name is always next to it, so a screen reader skips the circle.
+- **M8 pages, S3** ([ADR 0087]), planned and not built.
+  - **Profile picture.** The profile page gets a **Picture** section: the current picture (or the initials),
+    **Upload a picture…**, **Remove picture**, and the history of up to 5 pictures, each with **Use this picture** and
+    **Delete**. **Upload** opens a file picker for `.jpg`, `.jpeg`, `.png`, `.webp` and `.svg`. The page refuses a file
+    over 10 MiB or of another type before it sends anything, then shows a **crop step**: the image with a square frame
+    that the user moves and resizes (mouse, touch, and the arrow keys, with **Shift** for the size), and a round
+    preview. **Save** sends the file with the square in the image's own pixels. The browser shows the image from an
+    object URL in an `<img>`, never as inline markup, so an SVG runs no script in the page. **Delete** asks for a
+    confirmation; deleting the current picture says that the user then has no picture.
+  - **Avatars.** One component, `UserAvatar`, replaces `AvatarPlaceholder`. It shows the picture of the size that fits
+    (64, 128 or 256) from `GET /api/v1/pictures/{id}/{size}`, with `loading="lazy"`, and the initials when the user has
+    no picture or the image fails. The image has an empty `alt`, because the name is next to it. It shows in the header,
+    the feed, profiles, rankings and the admin users list.
+  - **SGDB images.** When `server-info.sgdb_proxy` is `true`, a game with an SGDB ID shows its icon
+    (`GET /api/v1/sgdb/games/{sgdb_id}/image?kind=icon`) in the games list, the feed, profiles and the game page, and
+    the game page shows its hero as a banner. Without the proxy, or when the image fails, an empty box of the same size
+    stays, so the layout does not move.
+  - **Admin SGDB** (`/admin/sgdb`, `server.settings`): the status of [§ SteamGridDB proxy](#steamgriddb-proxy), a note
+    that the counters are this replica's, and **Refresh**.
+  - **Admin catalog** (`/admin/catalog`, `catalog.merge`): the catalog list with a search box and **Unverified only**,
+    each row with its SGDB IDs, verified mark and number of players, in pages. **Merge into…** picks the target from the
+    same search. The page then reads the preview and shows a confirmation that names both games, the number of user
+    games that move, and each user whose two games are folded, with the name that stays. It says that the merge cannot
+    be undone and that retention may then move snapshots to the trash. **Merge** is the only button that writes.
+  - **Admin audit log** (`/admin/audit`, `audit.read`): filters (user, from and to dates in the browser's time zone,
+    action, target type) kept in the URL's query, the entries newest first with **Load more**, the details as a list of
+    keys and values, "deleted user" and the ID for a purged user, and **Export CSV**, a plain link to the export with
+    the same filters.
+  - The admin navigation shows each page only with its permission, and the router sends a user without it to the
+    profile page.
 
 ## Deployment
 
@@ -1792,6 +1978,15 @@ volumes:
     The keys are the `bigint` of the M7 jobs: the high 32 bits spell `GTT` and a zero byte, and the low 32 bits number
     the job (1 to 5 for the M7 jobs). A number is never reused.
 
+  - S3 jobs (planned, [ADR 0083], [ADR 0084]):
+
+    | Job                | When                | Lock key     | What it does |
+    |--------------------|---------------------|--------------|--------------|
+    | SGDB image eviction | every hour          | `PREFIX + 8` | Deletes the least recently used cached SGDB images until the total is at most 90 % of `GTT_SGDB_CACHE_MAX_BYTES` |
+
+    The orphan sweep (above) also deletes picture folders without a row, empty user folders under `avatars/`, folders
+    under `tmp/avatars/` and files under `sgdb-images/` that have no row, each when older than 24 hours.
+
   - **`cloud-server rebuild-totals [<email-or-username>]`** recomputes the rollup from the sessions, for every user
     that is not deleted, or for the one user named. It covers the soft-deleted user games of those users too. It reads
     only the database URL, like `reset-password`, refuses to run unless the database has exactly this binary's
@@ -1808,7 +2003,9 @@ volumes:
   copy `/data`. Blobs are immutable and GC waits 24 hours, so a copy of `/data` made within 24 hours after the dump
   holds every blob that a snapshot in the dump references. A database restored without its `/data`
   has snapshots with no files: their downloads fail. `tmp/` need not be backed up: it holds only uploads in progress, which
-  expire anyway.
+  expire anyway. From S3 (planned) `/data` also holds `avatars/`, which operators must back up, and `sgdb-images/`, a
+  cache that need not be backed up: the server fetches an image again after a miss. A database restored without
+  `avatars/` has pictures with no files: they answer `404` until the user uploads again.
 - **Test database.** `docker/compose.test.yml` runs the pinned Postgres 17 on `127.0.0.1:55432` for the DB tests
   only ([cloud-schema.md § Migrations and tests](../data/cloud-schema.md#migrations-and-tests)).
 
@@ -1860,3 +2057,10 @@ volumes:
 [ADR 0078]: ../decisions/0078-the-s2-web-ui.md
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
 [ADR 0080]: ../decisions/0080-the-rolling-window-is-called-last-7-days.md
+[ADR 0081]: ../decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md
+[ADR 0082]: ../decisions/0082-c3-wire-types-their-release-and-the-s3-routes.md
+[ADR 0083]: ../decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+[ADR 0084]: ../decisions/0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md
+[ADR 0085]: ../decisions/0085-the-catalog-merge-and-the-fold.md
+[ADR 0086]: ../decisions/0086-the-audit-log-view-and-its-csv-export.md
+[ADR 0087]: ../decisions/0087-the-s3-web-ui.md

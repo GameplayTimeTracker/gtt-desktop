@@ -214,6 +214,8 @@ and the totals of a user with years of history (M8 serves them from the rollup,
 Docs written before the split name M7 and M8. This table says which repository milestone holds that work now. M8's
 server part is split in S2 and S3, and its wire types in C2 and C3 ([ADR 0070](decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md)).
 C1, S1 and D1 are built, and so are C2 and S2. C3, S3, D2 and S4 are not.
+The design of C3 and S3 is in [ADR 0081](decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md)
+to [ADR 0087](decisions/0087-the-s3-web-ui.md).
 
 | Before                                                                                         | Now        |
 |------------------------------------------------------------------------------------------------|------------|
