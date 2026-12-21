@@ -53,11 +53,11 @@ fn the_built_in_themes_are_complete_and_valid() {
 }
 
 #[test]
-fn the_built_in_themes_have_the_adr_0017_values() {
-    assert_eq!(DARK["colors"]["footer"], "#2C6893");
-    assert_eq!(DARK["colors"]["textMuted"], "#B0B8D9");
-    assert_eq!(LIGHT["colors"]["background"], "#F3F5FA");
-    assert_eq!(LIGHT["effects"]["shadowStrength"], 0.15);
+fn the_built_in_themes_have_the_adr_0093_values() {
+    assert_eq!(DARK["colors"]["link"], "#8AB4FF");
+    assert_eq!(DARK["colors"]["textMuted"], "#A2A9BF");
+    assert_eq!(LIGHT["colors"]["background"], "#F2F4F8");
+    assert_eq!(LIGHT["effects"]["shadowStrength"], 0.12);
     assert_eq!(LIGHT["shape"], DARK["shape"]);
     assert_eq!(LIGHT["motion"], DARK["motion"]);
 }
@@ -300,7 +300,7 @@ fn gaps_are_filled_from_the_built_in_theme_with_the_same_color_scheme() {
     let validated = ok(&json!({ "version": 1, "colors": { "background": "#FAFAFA" } }));
     assert_eq!(validated.color_scheme, ColorScheme::Light);
     assert_eq!(validated.document["colors"]["background"], "#FAFAFA");
-    for key in ["text", "surface", "buttonText", "footer"] {
+    for key in ["text", "surface", "buttonText", "link"] {
         assert_eq!(
             validated.document["colors"][key],
             light()["colors"][key],
@@ -355,8 +355,8 @@ fn hex_colors_parse_to_channels() {
     assert_eq!(parse_hex_color("#a1b2c3d4"), Some([0xa1, 0xb2, 0xc3, 0xd4]));
     assert_eq!(parse_hex_color("#a1b2c3d"), None);
     assert_eq!(parse_hex_color("a1b2c3"), None);
-    assert_eq!(background_rgb(&dark()), [0x1e, 0x20, 0x30]);
-    assert_eq!(background_rgb(&json!({})), [0x1e, 0x20, 0x30]);
+    assert_eq!(background_rgb(&dark()), [0x14, 0x16, 0x1f]);
+    assert_eq!(background_rgb(&json!({})), [0x14, 0x16, 0x1f]);
 }
 
 #[test]

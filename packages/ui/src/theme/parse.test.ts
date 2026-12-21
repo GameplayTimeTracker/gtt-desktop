@@ -44,7 +44,7 @@ describe('parseTheme', () => {
     expect(theme).not.toBe(DEFAULT_THEME)
     expect(theme.colors).not.toBe(DEFAULT_THEME.colors)
     theme.colors.background = '#000'
-    expect(DEFAULT_THEME.colors.background).toBe('#1E2030')
+    expect(DEFAULT_THEME.colors.background).toBe('#14161F')
     expect(Object.isFrozen(DEFAULT_THEME.colors)).toBe(true)
   })
 

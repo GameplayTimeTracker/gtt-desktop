@@ -34,6 +34,9 @@ export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 /** Backdrop blur radius when `effects.blur` is on. */
 const BLUR_RADIUS_PX = 12
 
+/** How much of the shadow color the scrim behind a modal keeps. */
+const SCRIM_ALPHA = 0.6
+
 /** At most 4 decimals, never exponent notation for values in token ranges, `-0` printed as `0`. */
 function formatNumber(n: number): string {
   const rounded = Math.round(n * 10_000) / 10_000
@@ -109,6 +112,9 @@ function derivedValues(theme: Theme, options: ThemeCssOptions): Record<string, s
       'to right',
     ),
     '--backdrop-blur': bool(theme, 'effects.blur') ? `blur(${BLUR_RADIUS_PX}px)` : 'none',
+    '--color-scrim': `rgba(${shadowColor.r}, ${shadowColor.g}, ${shadowColor.b}, ${formatNumber(
+      (shadowColor.a / 255) * SCRIM_ALPHA,
+    )})`,
     '--motion-scale': reduced ? '0' : formatNumber(num(theme, 'motion.durationScale')),
   }
 }

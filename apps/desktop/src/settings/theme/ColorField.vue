@@ -78,7 +78,7 @@ function onSwatch(event: Event): void {
       />
     </div>
     <p v-if="invalid" :id="ids.error" class="field__error" role="alert">
-      Not saved. Use #RGB, #RRGGBB or #RRGGBBAA, for example #1E2030.
+      Not saved. Use #RGB, #RRGGBB or #RRGGBBAA, for example #14161F.
     </p>
   </div>
 </template>

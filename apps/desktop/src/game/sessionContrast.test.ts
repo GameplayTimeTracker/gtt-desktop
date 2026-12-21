@@ -27,14 +27,16 @@ const FILES = ['./SessionSection.vue', './SessionForm.vue', '../components/Runni
 
 type Pair = readonly [foreground: TokenPath, background: TokenPath, drawn: string]
 
-/** What the sessions part draws. The section panel is `surface`. A row, a message and an input are `background`. */
+/** What the sessions part draws. The section panel is `surface`. A row and a message are `background`, an input is `input`. */
 const DRAWN: readonly Pair[] = [
   [
     'colors.text',
     'colors.surface',
     'the heading, the intro, the confirmation and the Cancel label',
   ],
-  ['colors.text', 'colors.background', 'the text of a row, a message, an input and an icon button'],
+  ['colors.text', 'colors.background', 'the text of a row, a message and an icon button'],
+  ['colors.text', 'colors.input', 'the text of an input'],
+  ['colors.textMuted', 'colors.input', 'the placeholder of an input'],
   ['colors.textMuted', 'colors.surface', 'the hints and the loading text on the section'],
   [
     'colors.textMuted',

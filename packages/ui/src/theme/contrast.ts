@@ -33,9 +33,14 @@ const RULES: readonly ContrastRule[] = [
     backgrounds: SURFACES,
     minimum: 4.5,
   },
-  // `button` is also the link color.
+  // Typed text and placeholders in fields.
   {
-    foregrounds: ['colors.button'],
+    foregrounds: ['colors.text', 'colors.textMuted'],
+    backgrounds: ['colors.input'],
+    minimum: 4.5,
+  },
+  {
+    foregrounds: ['colors.link'],
     backgrounds: ['colors.background', 'colors.surface'],
     minimum: 4.5,
   },
@@ -44,10 +49,16 @@ const RULES: readonly ContrastRule[] = [
     backgrounds: ['colors.button', 'colors.buttonPositive', 'colors.buttonNegative'],
     minimum: 4.5,
   },
-  { foregrounds: ['colors.footerText'], backgrounds: ['colors.footer'], minimum: 4.5 },
   {
     foregrounds: ['colors.focusRing', 'colors.progressStart', 'colors.progressEnd'],
     backgrounds: SURFACES,
+    minimum: 3,
+  },
+  // Marks that are not text: the success dot and outline, the error border of a field. They sit on the page and on
+  // panels, never on game cards.
+  {
+    foregrounds: ['colors.buttonPositive', 'colors.buttonNegative'],
+    backgrounds: ['colors.background', 'colors.surface', 'colors.input'],
     minimum: 3,
   },
 ]

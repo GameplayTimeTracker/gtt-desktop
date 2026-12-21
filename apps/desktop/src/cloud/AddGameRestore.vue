@@ -2,7 +2,7 @@
 import XIcon from '@gtt/ui/icons/x.svg?component'
 import { nextTick, onMounted, ref, useId } from 'vue'
 import { commands, type UserGame_Serialize as UserGame } from '../bindings'
-import { useModalKeys } from '../components/useModalKeys'
+import { useModalKeys } from '@gtt/ui/components'
 import { isoText, localDateTimeFormatter } from '../game/localTime'
 import { toIpcError, unwrap } from '../ipc'
 import { describeCloudError } from './errors'

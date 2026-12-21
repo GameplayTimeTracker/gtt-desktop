@@ -71,7 +71,7 @@ async fn a_new_install_has_dark_and_light_and_starts_in_system_mode() {
     assert_eq!(active.resolved_id, DARK_ID, "unknown OS scheme shows Dark");
     assert_eq!(active.color_scheme, ColorScheme::Dark);
     assert_eq!(active.document, dark_doc());
-    assert_eq!(active.background_rgb(), [0x1e, 0x20, 0x30]);
+    assert_eq!(active.background_rgb(), [0x14, 0x16, 0x1f]);
 
     let stored: Option<ThemeProfileId> =
         sqlx::query_scalar("SELECT active_theme_profile_id FROM local_users")

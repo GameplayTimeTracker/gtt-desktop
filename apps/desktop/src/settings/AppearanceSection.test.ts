@@ -609,19 +609,19 @@ describe('the editor in the page', () => {
       } as never),
     )
     await open()
-    expect(root.style.getPropertyValue('--color-background')).toBe('#1e2030')
+    expect(root.style.getPropertyValue('--color-background')).toBe('#14161f')
 
     await button('Edit “Night”').trigger('click')
     await flushPromises()
     expect(commands.themesGet).toHaveBeenCalledWith(CUSTOM_ID)
     expect(document.querySelector('.appearance h3')?.textContent).toBe('Edit “Night”')
     expect(button('Edit “Night”').attributes('disabled')).toBeDefined()
-    expect(root.style.getPropertyValue('--color-background')).toBe('#f3f5fa')
+    expect(root.style.getPropertyValue('--color-background')).toBe('#f2f4f8')
 
     await button('Done').trigger('click')
     await flushPromises()
     expect(document.querySelector('.appearance h3')).toBeNull()
-    expect(root.style.getPropertyValue('--color-background')).toBe('#1e2030')
+    expect(root.style.getPropertyValue('--color-background')).toBe('#14161f')
     expect(document.activeElement).toBe(button('Edit “Night”').element)
   })
 
@@ -653,6 +653,6 @@ describe('the editor in the page', () => {
     await button('Confirm delete').trigger('click')
     await flushPromises()
     expect(document.querySelector('.appearance h3')).toBeNull()
-    expect(root.style.getPropertyValue('--color-background')).toBe('#1e2030')
+    expect(root.style.getPropertyValue('--color-background')).toBe('#14161f')
   })
 })

@@ -58,7 +58,6 @@ const DRAWN: readonly Pair[] = [
     'the notes in a summary, the help of a radio row, the banner hint, the rule under the table head and the border of a quiet button',
   ],
   ['colors.buttonText', 'colors.button', 'the Export, Import and Import from v2 buttons'],
-  ['colors.button', 'colors.background', 'the left bar of the banner'],
   ['colors.focusRing', 'colors.surface', 'the focus ring of a control on the section'],
   [
     'colors.focusRing',

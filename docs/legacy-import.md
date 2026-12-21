@@ -233,13 +233,16 @@ The importer must move the alpha byte from the front to the back.
 | `Progress Bar 2`  | `progressEnd`    |
 | `Font`            | `text`           |
 | `Running`         | `running`        |
-| `Footer`          | `footer`         |
-| `Footer Font`     | `footerText`     |
+| `Footer`          | dropped          |
+| `Footer Font`     | dropped          |
 | `Button`          | `button`         |
 | `Positive Button` | `buttonPositive` |
 | `Negative Button` | `buttonNegative` |
 | `Shadow`          | `shadow`         |
 | `Transparent`     | dropped          |
+
+GTT 3 has no footer, so its two colors are dropped ([ADR 0093]). v2 drew every button label in black, so an
+imported theme gets `buttonText` `#000000`; the built-in themes have white labels.
 
 The short forms `#RGB` and `#ARGB` are written out. A value that is not a WPF hex color (a named color such as `Red`,
 or any other text) takes the built-in value, and the summary counts it. A theme whose name is taken (by an earlier
@@ -301,3 +304,4 @@ Startup shortcut through the Known Folders API (Windows only) is small, and CI i
 [ADR 0031]: decisions/0031-export-format-version-2-and-the-import-review.md
 [ADR 0032]: decisions/0032-v2-import-re-run-fills-save-backup-settings.md
 [ADR 0033]: decisions/0033-external-links-through-fixed-link-ids.md
+[ADR 0093]: decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md

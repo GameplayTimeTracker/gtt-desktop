@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { commands, type ExistingSnapshotsChoice } from '../bindings'
-import { useModalKeys } from '../components/useModalKeys'
+import { useModalKeys } from '@gtt/ui/components'
 import { formatBytes } from '../format'
 import { toIpcError, unwrap } from '../ipc'
 import { describeCloudError } from './errors'

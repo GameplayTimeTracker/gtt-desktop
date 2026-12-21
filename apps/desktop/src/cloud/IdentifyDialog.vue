@@ -7,7 +7,7 @@ import {
   type SgdbCandidate_Serialize as SgdbCandidate,
   type UserGame_Serialize as UserGame,
 } from '../bindings'
-import { useModalKeys } from '../components/useModalKeys'
+import { useModalKeys } from '@gtt/ui/components'
 import { toIpcError, unwrap } from '../ipc'
 import { describeCloudError } from './errors'
 

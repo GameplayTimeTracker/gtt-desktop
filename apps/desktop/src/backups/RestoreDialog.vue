@@ -7,7 +7,7 @@
 import XIcon from '@gtt/ui/icons/x.svg?component'
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { commands } from '../bindings'
-import { useModalKeys } from '../components/useModalKeys'
+import { useModalKeys } from '@gtt/ui/components'
 import { formatBytes } from '../format'
 import { isoText, localDateTimeFormatter } from '../game/localTime'
 import { toIpcError, unwrap } from '../ipc'

@@ -64,6 +64,8 @@ const DRAWN: readonly Pair[] = [
     'colors.background',
     'the Note label and the sizes in a row, the trigger tag, the help of a radio row, and the border of an input or a quiet button',
   ],
+  ['colors.text', 'colors.input', 'the text of an input and of a select'],
+  ['colors.textMuted', 'colors.input', 'the placeholder of an input'],
   [
     'colors.buttonText',
     'colors.button',

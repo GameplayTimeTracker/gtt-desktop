@@ -56,6 +56,35 @@ Target size: under 300 lines with tests. If it grows past that, write an ADR for
   - Colors use `currentColor`, so icons follow the theme.
   - Strokes are 1.5–2 px on the 24 px grid.
 - The UI sizes icons through the CSS `--icon-size` property.
+- `logo.svg` is the mark of the app, for the web UI's header.
+
+## Components
+
+The shared components are in `@gtt/ui/components`, and their styles in `@gtt/ui/styles/components.css`
+([ADR 0093]). Both UIs use them, so the same thing looks the same in both.
+
+- **Buttons.** `.btn` is the main action of a form or a dialog, one per group. `.btn--quiet` is every other action,
+  and the button that opens a confirmation. `.btn--negative` is only the confirm button of a confirmation that
+  deletes, revokes or replaces. A disabled button has no fill and a dashed edge in every theme. A link that acts as a
+  button has the button's class and no underline; a text link is only for a link inside a sentence.
+- **`IconButton`.** An action whose icon says it all, such as download, delete, restore and rename. Its `label` is its
+  accessible name and its tooltip.
+- **`InfoTip`.** An (i) icon next to a label. It shows a help text on hover, on keyboard focus and on a tap, instead of
+  a help paragraph on the page.
+- **`ModalDialog` and `ConfirmDialog`.** Every dialog and every confirmation of the webview. A confirmation starts on
+  Cancel. The desktop's core still asks in a system dialog where the webview must not be able to confirm
+  ([ADR 0018], [ADR 0028], [ADR 0030]).
+- **Switches.** Every on/off setting is `<input type="checkbox" role="switch" class="switch">`, in a `.switch-row`
+  with its label and hint. It stays a native checkbox for the keyboard and screen readers.
+- **`SegmentedControl`.** A choice of one among a few, such as Week / Month / Year. It is a group of toggle buttons,
+  so it does not look like a row of actions.
+- **`EmptyState`.** An empty list or chart: an icon, one line, and the action that fills it, when there is one.
+- **`FileTypeIcon`.** The icon of a file in a snapshot's file list, by its extension (`fileKindOf`): images, text,
+  configuration, archives, save data, and a file with a "?" for any other type.
+- **Tags** (`.tag`) sit on the text's centre line and never wrap. An empty value is written `—`.
+
+The component gallery shows every shared component, class and icon on one page, in Dark (`/gallery.html`) and Light
+(`/gallery.html?scheme=light`). Only the desktop's dev server serves it; the build leaves it out.
 
 ## Theming
 
@@ -599,10 +628,14 @@ shows "Cannot reach the server" with a **Try again** button.
   | Foreground                                  | Background                                         | Minimum |
   |---------------------------------------------|----------------------------------------------------|---------|
   | `text`, `textMuted`, `running`              | `background`, `surface`, `cardStart`, `cardEnd`    | 4.5:1   |
-  | `button` (the link color)                   | `background`, `surface`                            | 4.5:1   |
+  | `text`, `textMuted`                         | `input`                                            | 4.5:1   |
+  | `link`                                      | `background`, `surface`                            | 4.5:1   |
   | `buttonText`                                | `button`, `buttonPositive`, `buttonNegative`       | 4.5:1   |
-  | `footerText`                                | `footer`                                           | 4.5:1   |
   | `focusRing`, `progressStart`, `progressEnd` | `background`, `surface`, `cardStart`, `cardEnd`    | 3:1     |
+  | `buttonPositive`, `buttonNegative` (marks)  | `background`, `surface`, `input`                   | 3:1     |
+
+  `link` is apart from `button` ([ADR 0093]): a link must be readable on the page, and a button fill must be dark
+  enough for its label. One color cannot do both in a dark and a light theme with the same label color.
 
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
   `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers, and
@@ -616,11 +649,14 @@ shows "Cannot reach the server" with a **Try again** button.
   dialog and the Settings section).
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
-- Icon-only buttons have an `aria-label`.
+- Icon-only buttons have an `aria-label`, and a tooltip with the same text (`IconButton`).
+- A modal dialog keeps the focus inside itself, closes on Escape unless a command runs, and gives the focus back to
+  the control that opened it (`ModalDialog`, `useModalKeys`).
 - In the cloud web UI, after each navigation the tab title changes and the focus moves to the page heading, so a
   screen reader and a keyboard user know that the page changed.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
+[ADR 0093]: ../decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [legacy-import.md]: ../legacy-import.md
 [ADR 0011]: ../decisions/0011-raw-html-check-in-vue-compiler.md

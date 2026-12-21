@@ -64,7 +64,9 @@ async fn ordinary_settings_and_themes_are_imported_and_the_current_theme_is_pinn
         json!("#101018FF")
     );
     assert_eq!(midnight.document["colors"]["cardStart"], json!("#202030CC"));
-    assert_eq!(midnight.document["colors"]["footer"], json!("#3377A6FF"));
+    // v2 drew black button labels; the built-in themes draw white ones.
+    assert_eq!(midnight.document["colors"]["buttonText"], json!("#000000"));
+    assert!(midnight.document["colors"].get("footer").is_none());
     assert!(!midnight.is_builtin);
     let paper = theme_by_name(&core, "Paper").await;
     assert_eq!(paper.color_scheme, ColorScheme::Light);
@@ -305,7 +307,7 @@ async fn hostile_settings_are_checked_one_by_one() {
             "{token}"
         );
     }
-    assert_eq!(dark.document["colors"]["footer"], json!("#00FF0080"));
+    assert_eq!(dark.document["colors"]["buttonText"], json!("#000000"));
     assert_eq!(dark.document["colors"]["button"], json!("#FF00CC"));
     assert_eq!(summary.theme_colors_repaired, 4);
     let light_v2 = theme_by_name(&core, "Light (v2)").await;

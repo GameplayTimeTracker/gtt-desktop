@@ -51,7 +51,7 @@ afterEach(() => {
 it('applies Dark at once, before the core answers', () => {
   commands.themesActive.mockReturnValue(new Promise(() => {}))
   stopTheme = startTheme()
-  expect(token('--color-background')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#14161f')
   expect(token('--card-background')).toContain('linear-gradient')
   expect(token('--motion-scale')).toBe('1')
   expect(root.style.getPropertyValue('color-scheme')).toBe('dark')
@@ -62,25 +62,25 @@ it('applies the active theme from the core, with its color scheme', async () => 
   stopTheme = startTheme()
   await flushPromises()
   expect(commands.themesActive).toHaveBeenCalledTimes(1)
-  expect(token('--color-background')).toBe('#f3f5fa')
-  expect(token('--color-text')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#f2f4f8')
+  expect(token('--color-text')).toBe('#1a1d29')
   expect(root.style.getPropertyValue('color-scheme')).toBe('light')
 })
 
 it('applies the theme again on theme-changed and on core-resync', async () => {
   stopTheme = startTheme()
   await flushPromises()
-  expect(token('--color-background')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#14161f')
 
   commands.themesActive.mockResolvedValue(ok(systemLight()))
   emit('theme-changed', { mode: 'system', resolved_id: LIGHT_ID, color_scheme: 'light' })
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 
   commands.themesActive.mockResolvedValue(ok(systemDark()))
   emit('core-resync')
   await flushPromises()
-  expect(token('--color-background')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#14161f')
   expect(commands.themesActive).toHaveBeenCalledTimes(3)
 })
 
@@ -95,7 +95,7 @@ it('normalises the document again: nothing from IPC reaches CSS unchecked', asyn
   await flushPromises()
   expect(token('--color-background')).toBe('#ffffff')
   // A light background: the bad value comes from Light.
-  expect(token('--color-text')).toBe('#1e2030')
+  expect(token('--color-text')).toBe('#1a1d29')
   expect(root.style.getPropertyValue('color-scheme')).toBe('light')
   expect(root.getAttribute('style')).not.toContain('url(')
 })
@@ -105,18 +105,18 @@ it('keeps Dark when the core cannot answer, and keeps a loaded theme when a relo
   commands.themesActive.mockResolvedValue(fail('internal.database'))
   stopTheme = startTheme()
   await flushPromises()
-  expect(token('--color-background')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#14161f')
   expect(error).toHaveBeenCalledTimes(1)
 
   commands.themesActive.mockResolvedValue(ok(systemLight()))
   emit('theme-changed')
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 
   commands.themesActive.mockRejectedValue(new Error('the IPC bridge broke'))
   emit('core-resync')
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
   expect(error).toHaveBeenCalledTimes(2)
 })
 
@@ -129,11 +129,11 @@ it('ignores an answer that a newer load has overtaken', async () => {
   commands.themesActive.mockResolvedValueOnce(ok(systemLight()))
   emit('theme-changed')
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 
   slow.resolve(ok(systemDark()))
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 })
 
 it('turns motion off when ui.reduced_motion is on, and keeps the loaded theme when it changes', async () => {
@@ -143,13 +143,13 @@ it('turns motion off when ui.reduced_motion is on, and keeps the loaded theme wh
   await startStores()
   await flushPromises()
   expect(token('--motion-scale')).toBe('0')
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 
   commands.settingsGetAll.mockResolvedValue(ok({ 'ui.reduced_motion': false }))
   emit('settings-changed', { keys: ['ui.reduced_motion'] })
   await flushPromises()
   expect(token('--motion-scale')).toBe('1')
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 })
 
 it('stops listening when stopped, even before the listeners are in place', async () => {
@@ -168,23 +168,23 @@ it('stops listening when stopped, even before the listeners are in place', async
   commands.themesActive.mockResolvedValue(ok(systemLight()))
   emit('theme-changed')
   await flushPromises()
-  expect(token('--color-background')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#14161f')
 })
 
 it('shows a preview instead of the active theme, and the active theme again when it is cleared', async () => {
   commands.themesActive.mockResolvedValue(ok(systemDark()))
   stopTheme = startTheme()
   await flushPromises()
-  expect(token('--color-background')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#14161f')
 
   setThemePreview(LIGHT_THEME)
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
   expect(root.style.getPropertyValue('color-scheme')).toBe('light')
 
   setThemePreview(null)
   await flushPromises()
-  expect(token('--color-background')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#14161f')
   expect(root.style.getPropertyValue('color-scheme')).toBe('dark')
 })
 
@@ -198,7 +198,7 @@ it('keeps a preview when the active theme is loaded again, and shows the new act
   emit('theme-changed')
   emit('core-resync')
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 
   const changed = systemDark()
   const document = changed.document as { colors: Record<string, unknown> }
@@ -206,7 +206,7 @@ it('keeps a preview when the active theme is loaded again, and shows the new act
   commands.themesActive.mockResolvedValue(ok(changed))
   emit('theme-changed')
   await flushPromises()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
   setThemePreview(null)
   await flushPromises()
   expect(token('--color-background')).toBe('#102030')
@@ -223,13 +223,13 @@ it('applies a preview through the engine: reduced motion, and normalising', asyn
   setThemePreview(hostile as never)
   await flushPromises()
   expect(token('--motion-scale')).toBe('0')
-  expect(token('--color-background')).toBe('#f3f5fa')
-  expect(token('--color-text')).toBe('#1e2030')
+  expect(token('--color-background')).toBe('#f2f4f8')
+  expect(token('--color-text')).toBe('#1a1d29')
   expect(root.getAttribute('style')).not.toContain('url(')
 })
 
 it('shows a preview that was set before the theme started', async () => {
   setThemePreview(LIGHT_THEME)
   stopTheme = startTheme()
-  expect(token('--color-background')).toBe('#f3f5fa')
+  expect(token('--color-background')).toBe('#f2f4f8')
 })

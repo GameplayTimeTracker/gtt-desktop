@@ -1035,24 +1035,26 @@ abridged (`packages/ui/src/theme/builtin/dark.json` has every token):
 {
   "version": 1,
   "colors": {
-    "background": "#1E2030",
-    "cardStart": "#414769",
-    "cardEnd": "#2E324A",
-    "text": "#DAE4FF",
-    "textMuted": "#B0B8D9",
-    "progressStart": "#89ACF2",
-    "progressEnd": "#B7BDF8",
-    "running": "#C3E88D",
-    "button": "#3BC9E3",
-    "buttonPositive": "#90EE90",
-    "buttonNegative": "#ED0C0C",
-    "footer": "#2C6893",
-    "footerText": "#DAE4FF",
-    "shadow": "#151515"
+    "background": "#14161F",
+    "surface": "#1C1F2B",
+    "input": "#10121A",
+    "text": "#E7EAF3",
+    "textMuted": "#A2A9BF",
+    "link": "#8AB4FF",
+    "cardStart": "#272B3D",
+    "cardEnd": "#1C1F2B",
+    "progressStart": "#6E9BFF",
+    "progressEnd": "#A78BFA",
+    "running": "#7DDB9A",
+    "button": "#3B5FD9",
+    "buttonPositive": "#1E7F45",
+    "buttonNegative": "#C93636",
+    "buttonText": "#FFFFFF",
+    "shadow": "#000000"
     // …one entry per themable surface; `tokens.ts` is the full list
   },
-  "shape": { "radiusSmall": 4, "radiusMedium": 8, "radiusLarge": 14 },
-  "effects": { "shadows": true, "shadowStrength": 0.35, "gradients": true, "blur": false },
+  "shape": { "radiusSmall": 6, "radiusMedium": 8, "radiusLarge": 12 },
+  "effects": { "shadows": true, "shadowStrength": 0.4, "gradients": true, "blur": false },
   "motion": { "enabled": true, "durationScale": 1.0 }
 }
 ```

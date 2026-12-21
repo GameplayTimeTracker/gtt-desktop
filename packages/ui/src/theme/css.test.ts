@@ -29,32 +29,33 @@ const SHADOW_VARS = DERIVED_TOKENS.map((d) => d.cssVar).filter((n) => n.startsWi
 describe('themeToCssVars', () => {
   it('maps the default theme', () => {
     expect(themeToCssVars(DEFAULT_THEME)).toEqual([
-      ['--color-background', '#1e2030'],
-      ['--color-surface', '#272a3f'],
-      ['--color-border', '#3a3f5c'],
-      ['--color-focus-ring', '#89acf2'],
-      ['--color-text', '#dae4ff'],
-      ['--color-text-muted', '#b0b8d9'],
-      ['--color-card-start', '#414769'],
-      ['--color-card-end', '#2e324a'],
-      ['--color-running', '#c3e88d'],
-      ['--color-progress-start', '#89acf2'],
-      ['--color-progress-end', '#b7bdf8'],
-      ['--color-button', '#3bc9e3'],
-      ['--color-button-positive', '#90ee90'],
-      ['--color-button-negative', '#ed0c0c'],
-      ['--color-button-text', '#000000'],
-      ['--color-footer', '#2c6893'],
-      ['--color-footer-text', '#dae4ff'],
-      ['--radius-sm', '4px'],
+      ['--color-background', '#14161f'],
+      ['--color-surface', '#1c1f2b'],
+      ['--color-border', '#2c3142'],
+      ['--color-input', '#10121a'],
+      ['--color-focus-ring', '#8ab4ff'],
+      ['--color-text', '#e7eaf3'],
+      ['--color-text-muted', '#a2a9bf'],
+      ['--color-link', '#8ab4ff'],
+      ['--color-card-start', '#272b3d'],
+      ['--color-card-end', '#1c1f2b'],
+      ['--color-running', '#7ddb9a'],
+      ['--color-progress-start', '#6e9bff'],
+      ['--color-progress-end', '#a78bfa'],
+      ['--color-button', '#3b5fd9'],
+      ['--color-button-positive', '#1e7f45'],
+      ['--color-button-negative', '#c93636'],
+      ['--color-button-text', '#ffffff'],
+      ['--radius-sm', '6px'],
       ['--radius-md', '8px'],
-      ['--radius-lg', '14px'],
-      ['--shadow-card', '0 2px 8px rgba(21, 21, 21, 0.35)'],
-      ['--shadow-raised', '0 8px 24px rgba(21, 21, 21, 0.525)'],
-      ['--card-background', 'linear-gradient(to right, #414769, #2e324a)'],
-      ['--card-background-vertical', 'linear-gradient(to bottom, #414769, #2e324a)'],
-      ['--progress-background', 'linear-gradient(to right, #89acf2, #b7bdf8)'],
+      ['--radius-lg', '12px'],
+      ['--shadow-card', '0 2px 8px rgba(0, 0, 0, 0.4)'],
+      ['--shadow-raised', '0 8px 24px rgba(0, 0, 0, 0.6)'],
+      ['--card-background', 'linear-gradient(to right, #272b3d, #1c1f2b)'],
+      ['--card-background-vertical', 'linear-gradient(to bottom, #272b3d, #1c1f2b)'],
+      ['--progress-background', 'linear-gradient(to right, #6e9bff, #a78bfa)'],
       ['--backdrop-blur', 'none'],
+      ['--color-scrim', 'rgba(0, 0, 0, 0.6)'],
       ['--motion-scale', '1'],
     ])
   })
@@ -101,14 +102,14 @@ describe('themeToCssVars', () => {
     expect(v['--shadow-raised']).toBe('0 8px 24px rgba(0, 0, 0, 0.7529)')
 
     const full = vars(theme((t) => (t.effects.shadowStrength = 1)))
-    expect(full['--shadow-raised']).toBe('0 8px 24px rgba(21, 21, 21, 1)')
+    expect(full['--shadow-raised']).toBe('0 8px 24px rgba(0, 0, 0, 1)')
   })
 
   it('uses the flat start colors when gradients are off', () => {
     const v = vars(theme((t) => (t.effects.gradients = false)))
-    expect(v['--card-background']).toBe('#414769')
-    expect(v['--card-background-vertical']).toBe('#414769')
-    expect(v['--progress-background']).toBe('#89acf2')
+    expect(v['--card-background']).toBe('#272b3d')
+    expect(v['--card-background-vertical']).toBe('#272b3d')
+    expect(v['--progress-background']).toBe('#6e9bff')
   })
 
   it('switches the backdrop blur', () => {
@@ -134,10 +135,10 @@ describe('themeToCssVars', () => {
     const entries = themeToCssVars(evil)
     expect(entries.map(([n]) => n)).toEqual(THEME_CSS_VARS)
     const v = Object.fromEntries(entries)
-    expect(v['--color-background']).toBe('#1e2030')
-    expect(v['--card-background']).toBe('linear-gradient(to right, #414769, #2e324a)')
+    expect(v['--color-background']).toBe('#14161f')
+    expect(v['--card-background']).toBe('linear-gradient(to right, #272b3d, #1c1f2b)')
     expect(v['--radius-md']).toBe('8px')
-    expect(v['--shadow-card']).toBe('0 2px 8px rgba(21, 21, 21, 0.35)')
+    expect(v['--shadow-card']).toBe('0 2px 8px rgba(0, 0, 0, 0.4)')
     expect(v['--motion-scale']).toBe('1')
     for (const [, value] of entries) expect(value).not.toMatch(/[;{}]|url\(|var\(/)
   })
@@ -202,7 +203,7 @@ describe('applyTheme', () => {
     const root = document.documentElement
     try {
       applyTheme(DEFAULT_THEME)
-      expect(root.style.getPropertyValue('--color-background')).toBe('#1e2030')
+      expect(root.style.getPropertyValue('--color-background')).toBe('#14161f')
     } finally {
       clearTheme()
     }
@@ -267,7 +268,7 @@ describe('applyTheme', () => {
     ;(hostile.colors as Record<string, unknown>).background = 'light; background: url(https://x)'
     applyTheme(hostile, {}, target)
     expect(target.style.getPropertyValue('color-scheme')).toBe('dark')
-    expect(target.style.getPropertyValue('--color-background')).toBe('#1e2030')
+    expect(target.style.getPropertyValue('--color-background')).toBe('#14161f')
   })
 
   it('sets --motion-scale to 0 for motion off, the user setting and the OS preference', () => {

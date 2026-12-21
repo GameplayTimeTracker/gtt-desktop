@@ -19,10 +19,10 @@ it('reads nothing for a path that is not in the theme', () => {
 it('changes one value in a copy and leaves the theme alone', () => {
   const next = withToken(DARK_THEME, 'colors.text', '#000000')
   expect(next.colors.text).toBe('#000000')
-  expect(DARK_THEME.colors.text).toBe('#DAE4FF')
+  expect(DARK_THEME.colors.text).toBe('#E7EAF3')
   expect(next).not.toBe(DARK_THEME)
   const same = structuredClone(next) as Theme
-  same.colors.text = '#DAE4FF'
+  same.colors.text = '#E7EAF3'
   expect(same).toEqual(DARK_THEME)
 })
 

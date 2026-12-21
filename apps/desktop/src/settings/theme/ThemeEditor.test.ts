@@ -187,13 +187,13 @@ describe('colors', () => {
     await input.setValue('red; background: url(https://attacker.example)')
     await settle()
 
-    expect(alerts()).toEqual(['Not saved. Use #RGB, #RRGGBB or #RRGGBBAA, for example #1E2030.'])
+    expect(alerts()).toEqual(['Not saved. Use #RGB, #RRGGBB or #RRGGBBAA, for example #14161F.'])
     expect(input.attributes('aria-invalid')).toBe('true')
     expect(input.attributes('aria-describedby')).toBe(
       document.body.querySelector('[role="alert"]')?.id,
     )
     expect(commands.themesUpdate).not.toHaveBeenCalled()
-    expect(cssVar('--color-background')).toBe('#1e2030')
+    expect(cssVar('--color-background')).toBe('#14161f')
     expect(root.getAttribute('style')).not.toContain('attacker')
   })
 
@@ -206,7 +206,7 @@ describe('colors', () => {
       '#1234567',
       '#GGGGGG',
       '123456',
-      '#1E2030 ',
+      '#14161F ',
       '#12345678a',
     ]) {
       await field('Background').setValue(bad)
@@ -300,7 +300,7 @@ describe('live apply and saving', () => {
     await flushPromises()
     expect(cssVar('--radius-md')).toBe('20px')
     expect(cssVar('--shadow-card')).toBe('none')
-    expect(cssVar('--card-background')).toBe('#414769')
+    expect(cssVar('--card-background')).toBe('#272b3d')
   })
 
   it('waits for a quiet moment: a run of edits makes one save with all of them', async () => {
@@ -321,7 +321,7 @@ describe('live apply and saving', () => {
 
   it('does not save when a value is set to what it already is', async () => {
     mountEditor()
-    await field('Background').setValue('#1E2030')
+    await field('Background').setValue('#14161F')
     await field('Animations').setValue(true)
     await settle()
     expect(commands.themesUpdate).not.toHaveBeenCalled()
@@ -425,9 +425,9 @@ describe('live apply and saving', () => {
     await flushPromises()
     expect(commands.themesUpdate).toHaveBeenCalledTimes(1)
     expect(lastSaved()).toEqual(DARK_THEME)
-    expect((field('Background').element as HTMLInputElement).value).toBe('#1E2030')
+    expect((field('Background').element as HTMLInputElement).value).toBe('#14161F')
     expect((field('Medium radius').element as HTMLInputElement).value).toBe('8')
-    expect(cssVar('--color-background')).toBe('#1e2030')
+    expect(cssVar('--color-background')).toBe('#14161f')
   })
 })
 
@@ -436,7 +436,7 @@ describe('leaving the editor', () => {
     // The active theme is Dark (System mode); the theme being edited is light.
     mountEditor(LIGHT_THEME as Theme)
     await flushPromises()
-    expect(cssVar('--color-background')).toBe('#f3f5fa')
+    expect(cssVar('--color-background')).toBe('#f2f4f8')
     expect(root.style.getPropertyValue('color-scheme')).toBe('light')
 
     await field('Background').setValue('#fafafa')
@@ -449,7 +449,7 @@ describe('leaving the editor', () => {
     wrapper?.unmount()
     wrapper = undefined
     await flushPromises()
-    expect(cssVar('--color-background')).toBe('#1e2030')
+    expect(cssVar('--color-background')).toBe('#14161f')
     expect(root.style.getPropertyValue('color-scheme')).toBe('dark')
   })
 
@@ -484,7 +484,7 @@ describe('leaving the editor', () => {
     await flushPromises()
     expect(commands.themesUpdate).toHaveBeenCalledTimes(1)
     expect(valueAt(lastSaved(), 'colors.background')).toBe('#666666')
-    expect(cssVar('--color-background')).toBe('#1e2030')
+    expect(cssVar('--color-background')).toBe('#14161f')
   })
 
   it('is not replaced by a reload of the active theme while it is open', async () => {
@@ -517,7 +517,7 @@ describe('reduced motion', () => {
     emit('settings-changed', { keys: ['ui.reduced_motion'] })
     await flushPromises()
     expect(cssVar('--motion-scale')).toBe('2')
-    expect(cssVar('--color-background')).toBe('#1e2030')
+    expect(cssVar('--color-background')).toBe('#14161f')
   })
 
   it('follows the theme’s own animations setting', async () => {
@@ -567,11 +567,11 @@ describe('contrast warnings', () => {
 
   it('lists each failing pair with its ratio, its minimum and the colors involved', async () => {
     mountEditor()
-    await field('Text').setValue('#1E2030') // The same as the background: ratio 1.
+    await field('Text').setValue('#14161F') // The same as the background: ratio 1.
     await flushPromises()
 
     const draft = structuredClone(DARK_THEME) as Theme
-    draft.colors.text = '#1E2030'
+    draft.colors.text = '#14161F'
     const failing = checkContrast(draft).filter((r) => !r.passes)
     expect(failing.length).toBeGreaterThan(1)
 
@@ -581,10 +581,10 @@ describe('contrast warnings', () => {
       li.textContent?.replace(/\s+/g, ' ').trim(),
     )
     expect(items).toHaveLength(failing.length)
-    expect(items).toContain('Text #1E2030 on Background #1E2030: 1.00 to 1, needs 4.5 to 1')
+    expect(items).toContain('Text #14161F on Background #14161F: 1.00 to 1, needs 4.5 to 1')
     expect(
       items.some((item) =>
-        /^Text #1E2030 on Surface \(panels, dialogs, menus\) #272A3F: 1\.\d\d to 1, needs 4\.5 to 1$/.test(
+        /^Text #14161F on Surface \(panels, dialogs, menus\) #1C1F2B: 1\.\d\d to 1, needs 4\.5 to 1$/.test(
           item ?? '',
         ),
       ),
@@ -593,20 +593,20 @@ describe('contrast warnings', () => {
 
   it('shows a mark pair with its own minimum', async () => {
     mountEditor()
-    await field('Focus ring').setValue('#1E2030')
+    await field('Focus ring').setValue('#14161F')
     await flushPromises()
-    expect(text()).toContain('Focus ring #1E2030 on Background #1E2030: 1.00 to 1, needs 3 to 1')
+    expect(text()).toContain('Focus ring #14161F on Background #14161F: 1.00 to 1, needs 3 to 1')
   })
 
   it('does not block saving, and goes away when the pair is fixed', async () => {
     mountEditor()
-    await field('Text').setValue('#1E2030')
+    await field('Text').setValue('#14161F')
     await settle()
     expect(text()).toContain('Contrast warnings')
     expect(commands.themesUpdate).toHaveBeenCalledTimes(1)
-    expect(valueAt(lastSaved(), 'colors.text')).toBe('#1E2030')
+    expect(valueAt(lastSaved(), 'colors.text')).toBe('#14161F')
 
-    await field('Text').setValue('#DAE4FF')
+    await field('Text').setValue('#E7EAF3')
     await flushPromises()
     expect(text()).not.toContain('Contrast warnings')
   })
@@ -625,8 +625,8 @@ describe('the editor of a theme that holds odd values', () => {
     odd['colors']!['text'] = 'not a color'
     delete odd['shape']
     mountEditor(odd as unknown as Theme)
-    expect((field('Text').element as HTMLInputElement).value).toBe('#DAE4FF')
-    expect((field('Large radius').element as HTMLInputElement).value).toBe('14')
+    expect((field('Text').element as HTMLInputElement).value).toBe('#E7EAF3')
+    expect((field('Large radius').element as HTMLInputElement).value).toBe('12')
   })
 })
 

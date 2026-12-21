@@ -1,6 +1,13 @@
 /*
- * Shared styles for both UIs (desktop and cloud web): typography, buttons, form fields, messages, panels and rows.
+ * Shared styles for both UIs (desktop and cloud web): type, buttons, switches, segmented controls, form fields,
+ * messages, panels, rows, tags, tooltips, dialogs and empty states (ADR 0093).
  * Colors, radii, shadows and durations come from the theme tokens only (frontend.md § Theming).
+ *
+ * Which button for which action (frontend.md § Components):
+ * - .btn: the main action of a form or dialog. One per group.
+ * - .btn--quiet: every other action, and the button that opens a confirmation.
+ * - .btn--negative: only the confirm button of a confirmation that deletes, revokes or replaces.
+ * - .icon-btn (IconButton.vue): an action whose icon says it all, with a tooltip of its name.
  */
 
 body {
@@ -16,15 +23,35 @@ p {
   margin: 0;
 }
 
+h1 {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+h2 {
+  font-size: 1.25rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+h3 {
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
 
 a {
-  color: var(--color-button);
+  color: var(--color-link);
+  text-underline-offset: 0.2em;
 }
 
 code {
@@ -76,6 +103,7 @@ code {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
+  box-sizing: border-box;
   min-height: 2.5rem;
   padding: 0 1rem;
   border: 2px solid transparent;
@@ -83,21 +111,19 @@ code {
   background: var(--color-button);
   color: var(--color-button-text);
   font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color calc(120ms * var(--motion-scale));
 }
 
 /*
- * Hover draws the border in the label color. It does not change the fill: a lighter fill under a white label (the
- * Light theme's green Play button) would fall below the contrast pair of the label on the fill.
+ * Hover draws the border in the label color. It does not change the fill: a lighter fill under a white label would
+ * fall below the contrast pair of the label on the fill.
  */
 .btn:hover:not(:disabled) {
   border-color: currentColor;
-}
-
-.btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 
 .btn--positive {
@@ -114,6 +140,18 @@ code {
   color: var(--color-text);
 }
 
+/*
+ * Disabled: no fill and a dashed edge, in every theme and for every kind of button, so it never reads as a button
+ * that works. The label stays readable (muted text is a listed pair on every surface).
+ */
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  border: 2px dashed var(--color-border);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -126,7 +164,12 @@ code {
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
+  text-decoration: none;
   cursor: pointer;
+}
+
+.icon-btn--quiet {
+  border-color: var(--color-text-muted);
 }
 
 /* Like .btn: hover draws the border in the label color and keeps the fill, so no new contrast pair appears. */
@@ -135,8 +178,40 @@ code {
 }
 
 .icon-btn:disabled {
-  opacity: 0.6;
+  border-style: dashed;
+  border-color: var(--color-border);
+  color: var(--color-text-muted);
   cursor: not-allowed;
+}
+
+/*
+ * A group of buttons where one is chosen, such as Week / Month / Year (ADR 0093). It is not a row of action buttons:
+ * the chosen one has the button fill, the others are plain text inside one shared edge.
+ */
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  flex-wrap: wrap;
+  gap: 0.125rem;
+  padding: 0.125rem;
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-md);
+}
+
+.segmented__item {
+  min-height: 2.25rem;
+  padding: 0 0.875rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segmented__item[aria-pressed='true'] {
+  background: var(--color-button);
+  color: var(--color-button-text);
 }
 
 /* Forms */
@@ -144,7 +219,7 @@ code {
 .form {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 1rem;
 }
 
 .form-row {
@@ -156,7 +231,9 @@ code {
 .form-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.5rem;
+  margin-top: 0.25rem;
 }
 
 .field {
@@ -176,13 +253,19 @@ code {
 }
 
 .input,
-.select {
+.select,
+.textarea {
+  box-sizing: border-box;
   min-height: 2.5rem;
   padding: 0.25rem 0.75rem;
   border: 1px solid var(--color-text-muted);
   border-radius: var(--radius-sm);
-  background: var(--color-background);
+  background: var(--color-input);
   color: var(--color-text);
+}
+
+.textarea {
+  padding: 0.5rem 0.75rem;
 }
 
 /*
@@ -209,8 +292,82 @@ code {
 }
 
 .input[aria-invalid='true'],
-.select[aria-invalid='true'] {
+.select[aria-invalid='true'],
+.textarea[aria-invalid='true'] {
   border: 2px solid var(--color-button-negative);
+}
+
+/* Radios and plain checkboxes take the theme's color instead of the browser's (audit X8). */
+input[type='radio'],
+input[type='checkbox'] {
+  accent-color: var(--color-button);
+}
+
+/*
+ * An on/off setting: `<input type="checkbox" role="switch" class="switch">`. It stays a native checkbox, so the
+ * keyboard, forms and screen readers work as for any checkbox; only its drawing changes. The knob slides with the
+ * theme's motion scale, so it jumps under reduced motion.
+ */
+.switch {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 2.5rem;
+  height: 1.5rem;
+  margin: 0;
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-lg);
+  background: var(--color-input);
+  appearance: none;
+  cursor: pointer;
+  transition: background-color calc(150ms * var(--motion-scale));
+}
+
+.switch::before {
+  position: absolute;
+  top: 50%;
+  left: 0.1875rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  content: '';
+  transform: translateY(-50%);
+  transition: transform calc(150ms * var(--motion-scale));
+}
+
+.switch:checked {
+  border-color: var(--color-button);
+  background: var(--color-button);
+}
+
+.switch:checked::before {
+  background: var(--color-button-text);
+  transform: translate(1rem, -50%);
+}
+
+.switch:disabled {
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+/* A switch with its label and hint, as one row. */
+.switch-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 0.75rem;
+  align-items: start;
+  cursor: pointer;
+}
+
+.switch-row > .switch {
+  margin-top: 0.125rem;
+}
+
+.switch-row__hint {
+  grid-column: 2;
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
 }
 
 /* Messages */
@@ -219,19 +376,14 @@ code {
 .notice {
   padding: 0.75rem 1rem;
   border: 1px solid var(--color-border);
-  border-left-width: 4px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--color-background);
   color: var(--color-text);
   overflow-wrap: anywhere;
 }
 
 .alert {
-  border-left-color: var(--color-button-negative);
-}
-
-.notice {
-  border-left-color: var(--color-button);
+  border-color: var(--color-button-negative);
 }
 
 /* Rows of a list that a person edits */
@@ -268,11 +420,153 @@ code {
   min-width: 0;
 }
 
+/* A short label beside a name or a value. It sits on the text's centre line and never wraps (audit X11). */
 .tag {
-  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  box-sizing: border-box;
+  min-height: 1.375rem;
   padding: 0 0.5rem;
   border: 1px solid var(--color-text-muted);
-  border-radius: var(--radius-sm);
-  font-size: 0.875rem;
+  border-radius: var(--radius-lg);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
   color: var(--color-text-muted);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/*
+ * Tooltips (IconButton.vue, InfoTip.vue). The tip is a sibling of its control inside .has-tooltip, and shows on hover
+ * and on keyboard focus. It is drawn like a menu: text on the surface, with an edge and the raised shadow.
+ */
+.has-tooltip {
+  position: relative;
+  display: inline-flex;
+}
+
+.tooltip {
+  position: absolute;
+  bottom: calc(100% + 0.375rem);
+  left: 50%;
+  z-index: 20;
+  width: max-content;
+  max-width: 18rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-raised);
+  color: var(--color-text);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-50%);
+  transition: opacity calc(120ms * var(--motion-scale));
+}
+
+.tooltip--below {
+  top: calc(100% + 0.375rem);
+  bottom: auto;
+}
+
+.has-tooltip:hover > .tooltip,
+.has-tooltip:focus-within > .tooltip,
+.tooltip[data-open='true'] {
+  opacity: 1;
+  visibility: visible;
+}
+
+.info-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-muted);
+  vertical-align: middle;
+  cursor: help;
+  --icon-size: 1.125rem;
+}
+
+/*
+ * Modal dialogs (ModalDialog.vue): a panel over a scrim that covers the page. The dialog keeps the focus inside
+ * itself and closes on Escape (useModalKeys.ts), as the desktop's dialogs always did.
+ */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 2rem 1rem;
+  overflow: auto;
+  background: var(--color-scrim);
+  backdrop-filter: var(--backdrop-blur);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  box-sizing: border-box;
+  width: min(32rem, 100%);
+  padding: 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-raised);
+  color: var(--color-text);
+}
+
+.modal--wide {
+  width: min(44rem, 100%);
+}
+
+.modal__header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.modal__header > .icon {
+  --icon-size: 1.5rem;
+}
+
+.modal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+/* Empty states (EmptyState.vue): an icon, one line and, when there is one, the action that fills the list. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+
+.empty-state > .icon {
+  --icon-size: 2.5rem;
+}
+
+.empty-state__title {
+  color: var(--color-text);
+  font-weight: 650;
 }

@@ -29,7 +29,8 @@ use crate::secrets::SecretKey;
 use crate::settings::{self, SettingDef};
 use crate::themes::{self, MAX_CUSTOM_THEMES, THEME_VERSION};
 
-/// v2's color names and the tokens they become. `Transparent` is dropped.
+/// v2's color names and the tokens they become. `Transparent`, `Footer` and `Footer Font` are dropped: GTT 3 has
+/// no footer (ADR 0093).
 const COLOR_TOKENS: &[(&str, &str)] = &[
     ("Background", "background"),
     ("Card 1", "cardStart"),
@@ -38,13 +39,14 @@ const COLOR_TOKENS: &[(&str, &str)] = &[
     ("Progress Bar 2", "progressEnd"),
     ("Font", "text"),
     ("Running", "running"),
-    ("Footer", "footer"),
-    ("Footer Font", "footerText"),
     ("Button", "button"),
     ("Positive Button", "buttonPositive"),
     ("Negative Button", "buttonNegative"),
     ("Shadow", "shadow"),
 ];
+
+/// The label color of every button in v2.
+const V2_BUTTON_TEXT: &str = "#000000";
 
 /// The keys of `settings.json` that the importer reads. Any other key is skipped.
 const READ_KEYS: &[&str] = &[
@@ -432,6 +434,11 @@ fn map_themes(list: &[&RawValue], plan: &mut PlannedSettings) {
                 },
             }
         }
+        // v2 drew every button label in black. The built-in themes have white labels, so a v2 theme keeps its own.
+        mapped.insert(
+            "buttonText".to_owned(),
+            Value::String(V2_BUTTON_TEXT.to_owned()),
+        );
         let document = serde_json::json!({ "version": THEME_VERSION, "colors": mapped });
         match themes::validate_value(&document) {
             Ok(validated) => plan.themes.push(PlannedTheme {

@@ -51,7 +51,7 @@ const DRAWN: readonly Pair[] = [
   ['colors.textMuted', 'colors.surface', 'the border of a quiet button'],
   ['colors.text', 'colors.background', 'the text of the select and of an error message'],
   ['colors.textMuted', 'colors.background', 'the border of the select'],
-  ['colors.button', 'colors.background', 'the link back to the library'],
+  ['colors.link', 'colors.background', 'the link back to the library'],
   ['colors.focusRing', 'colors.surface', 'the focus ring of a button, on the panel'],
   ['colors.focusRing', 'colors.background', 'the focus ring of a link, on the page'],
 ]

@@ -7,26 +7,30 @@ import { DERIVED_TOKENS, TOKEN_GROUPS, TOKENS, type TokenSpec } from './tokens.t
 const tokens: readonly TokenSpec[] = TOKENS
 const byPath = new Map(tokens.map((t) => [t.path, t]))
 
-// desktop.md § Themes, the sample document (the built-in Dark theme).
+// desktop.md § Themes, the sample document (the built-in Dark theme, ADR 0093).
 const DARK_SAMPLE = {
   colors: {
-    background: '#1E2030',
-    cardStart: '#414769',
-    cardEnd: '#2E324A',
-    text: '#DAE4FF',
-    textMuted: '#B0B8D9',
-    progressStart: '#89ACF2',
-    progressEnd: '#B7BDF8',
-    running: '#C3E88D',
-    button: '#3BC9E3',
-    buttonPositive: '#90EE90',
-    buttonNegative: '#ED0C0C',
-    footer: '#2C6893',
-    footerText: '#DAE4FF',
-    shadow: '#151515',
+    background: '#14161F',
+    surface: '#1C1F2B',
+    border: '#2C3142',
+    input: '#10121A',
+    focusRing: '#8AB4FF',
+    text: '#E7EAF3',
+    textMuted: '#A2A9BF',
+    link: '#8AB4FF',
+    cardStart: '#272B3D',
+    cardEnd: '#1C1F2B',
+    running: '#7DDB9A',
+    progressStart: '#6E9BFF',
+    progressEnd: '#A78BFA',
+    button: '#3B5FD9',
+    buttonPositive: '#1E7F45',
+    buttonNegative: '#C93636',
+    buttonText: '#FFFFFF',
+    shadow: '#000000',
   },
-  shape: { radiusSmall: 4, radiusMedium: 8, radiusLarge: 14 },
-  effects: { shadows: true, shadowStrength: 0.35, gradients: true, blur: false },
+  shape: { radiusSmall: 6, radiusMedium: 8, radiusLarge: 12 },
+  effects: { shadows: true, shadowStrength: 0.4, gradients: true, blur: false },
   motion: { enabled: true, durationScale: 1.0 },
 }
 
@@ -39,8 +43,6 @@ const V2_TARGETS = [
   'progressEnd',
   'text',
   'running',
-  'footer',
-  'footerText',
   'button',
   'buttonPositive',
   'buttonNegative',
@@ -149,30 +151,30 @@ describe('built-in themes', () => {
     expect(colorSchemeOf(theme)).toBe(scheme)
   })
 
-  it('Light has the ADR 0017 colors, and Dark shape, effects and motion except a lighter shadow', () => {
+  it('Light has the ADR 0093 colors, and Dark shape, effects and motion except a lighter shadow', () => {
     expect(LIGHT_THEME.colors).toEqual({
-      background: '#F3F5FA',
+      background: '#F2F4F8',
       surface: '#FFFFFF',
-      border: '#C9CFE0',
-      focusRing: '#3D5FD0',
-      text: '#1E2030',
-      textMuted: '#555C7C',
+      border: '#D7DCE6',
+      input: '#FFFFFF',
+      focusRing: '#2F5BD3',
+      text: '#1A1D29',
+      textMuted: '#535B73',
+      link: '#2747B8',
       cardStart: '#FFFFFF',
-      cardEnd: '#E4E8F4',
-      running: '#23692A',
-      progressStart: '#3F5FC4',
-      progressEnd: '#5B66C9',
-      button: '#0E7490',
-      buttonPositive: '#2E7D32',
-      buttonNegative: '#C62828',
+      cardEnd: '#EDF0F6',
+      running: '#1E7A3E',
+      progressStart: '#3D63DD',
+      progressEnd: '#7C5CD6',
+      button: '#3157D5',
+      buttonPositive: '#1E7A3E',
+      buttonNegative: '#C42B2B',
       buttonText: '#FFFFFF',
-      footer: '#2F5F8A',
-      footerText: '#FFFFFF',
-      shadow: '#1E2030',
+      shadow: '#1A1D29',
     })
     expect(LIGHT_THEME.shape).toEqual(DARK_THEME.shape)
     expect(LIGHT_THEME.motion).toEqual(DARK_THEME.motion)
-    expect(LIGHT_THEME.effects).toEqual({ ...DARK_THEME.effects, shadowStrength: 0.15 })
+    expect(LIGHT_THEME.effects).toEqual({ ...DARK_THEME.effects, shadowStrength: 0.12 })
   })
 
   it('are frozen', () => {

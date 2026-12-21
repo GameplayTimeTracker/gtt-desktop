@@ -37,13 +37,17 @@ describe('CONTRAST_PAIRS', () => {
     const marks = ['focusRing', 'progressStart', 'progressEnd']
     const want = [
       ...text.flatMap((f) => surfaces.map((b) => [f, b, 4.5])),
-      ['button', 'background', 4.5],
-      ['button', 'surface', 4.5],
+      ['text', 'input', 4.5],
+      ['textMuted', 'input', 4.5],
+      ['link', 'background', 4.5],
+      ['link', 'surface', 4.5],
       ['buttonText', 'button', 4.5],
       ['buttonText', 'buttonPositive', 4.5],
       ['buttonText', 'buttonNegative', 4.5],
-      ['footerText', 'footer', 4.5],
       ...marks.flatMap((f) => surfaces.map((b) => [f, b, 3])),
+      ...['buttonPositive', 'buttonNegative'].flatMap((f) =>
+        ['background', 'surface', 'input'].map((b) => [f, b, 3]),
+      ),
     ].map(([f, b, minimum]) => ({
       foreground: `colors.${f}`,
       background: `colors.${b}`,
@@ -70,28 +74,30 @@ describe('checkContrast', () => {
     expect(failing).toEqual([])
   })
 
-  it("finds Dark's tightest pair at 4.59:1", () => {
+  it("finds Dark's tightest text pair at 5.02:1", () => {
     const results = checkContrast(DARK_THEME).filter((r) => r.minimum === 4.5)
     const tightest = results.toSorted((a, b) => a.ratio - b.ratio)[0]
     expect(tightest).toMatchObject({
-      foreground: 'colors.textMuted',
-      background: 'colors.cardStart',
-      ratio: 4.59,
+      foreground: 'colors.buttonText',
+      background: 'colors.buttonPositive',
+      ratio: 5.02,
     })
   })
 
   it('reports a failing pair with its ratio', () => {
-    const results = checkContrast(withColors({ footer: '#3377A6' }))
-    const footer = results.find((r) => r.background === 'colors.footer')
-    // 3.8199…: rounded down, so a ratio just under a minimum never shows as the minimum.
-    expect(footer).toMatchObject({ passes: false, ratio: 3.81, minimum: 4.5 })
+    const results = checkContrast(withColors({ buttonNegative: '#E05A5A' }))
+    const negative = results.find(
+      (r) => r.foreground === 'colors.buttonText' && r.background === 'colors.buttonNegative',
+    )
+    // Rounded down, so a ratio just under a minimum never shows as the minimum.
+    expect(negative).toMatchObject({ passes: false, ratio: 3.63, minimum: 4.5 })
     expect(results.filter((r) => !r.passes)).toHaveLength(1)
   })
 
   it('lays a translucent foreground over its background', () => {
-    // White at alpha 0 on the footer is the footer itself: ratio 1.
-    const results = checkContrast(withColors({ footerText: '#FFFFFF00' }))
-    expect(results.find((r) => r.background === 'colors.footer')).toMatchObject({
+    // White at alpha 0 on the button is the button itself: ratio 1.
+    const results = checkContrast(withColors({ buttonText: '#FFFFFF00' }))
+    expect(results.find((r) => r.background === 'colors.button')).toMatchObject({
       ratio: 1,
       passes: false,
     })

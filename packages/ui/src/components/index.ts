@@ -1,0 +1,10 @@
+// The shared components of both UIs (ADR 0093, frontend.md § Components). Their styles are in styles/components.css.
+export { default as ConfirmDialog } from './ConfirmDialog.vue'
+export { default as EmptyState } from './EmptyState.vue'
+export { fileKindOf, type FileKind } from './fileKind'
+export { default as FileTypeIcon } from './FileTypeIcon.vue'
+export { default as IconButton } from './IconButton.vue'
+export { default as InfoTip } from './InfoTip.vue'
+export { default as ModalDialog } from './ModalDialog.vue'
+export { default as SegmentedControl } from './SegmentedControl.vue'
+export { useModalKeys } from './useModalKeys'
