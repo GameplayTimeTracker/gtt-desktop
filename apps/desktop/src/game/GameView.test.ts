@@ -36,6 +36,29 @@ describe('the game page', () => {
     expect(content).toContain('/games/Hades/Hades.exe')
   })
 
+  it('has a section navigation whose links lead to the sections, and no id twice (ADR 0093)', async () => {
+    await open()
+    const links = [
+      ...document.querySelectorAll<HTMLAnchorElement>(
+        'nav[aria-label="Sections of the game page"] a',
+      ),
+    ]
+    expect(links.map((a) => a.textContent?.trim())).toEqual([
+      'Images',
+      'Sessions',
+      'Save backups',
+      'Process matchers',
+      'Launch configs',
+    ])
+    for (const a of links) {
+      expect(
+        document.getElementById(a.getAttribute('href')!.slice(1))?.querySelector('h2'),
+      ).not.toBeNull()
+    }
+    const ids = [...document.querySelectorAll('[id]')].map((element) => element.id)
+    expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([])
+  })
+
   it('has a link back to the library that works', async () => {
     await open()
     const back = link('Library')

@@ -80,3 +80,30 @@ it('stores a toggled setting through the core', async () => {
   expect(commands.settingsSet).toHaveBeenCalledWith('ui.reduced_motion', true)
   expect(alerts()).toEqual([])
 })
+
+it('has a section navigation whose links lead to the sections, and no id twice (ADR 0093)', async () => {
+  await app.router.push('settings')
+  await flushPromises()
+  const links = [
+    ...document.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Sections of Settings"] a'),
+  ]
+  expect(links.map((a) => a.textContent?.trim())).toEqual([
+    'General',
+    'Appearance',
+    'Layout',
+    'SteamGridDB',
+    'Game images',
+    'Stats',
+    'Data',
+    'Cloud',
+    'Save backups',
+    'Updates',
+  ])
+  for (const a of links) {
+    expect(
+      document.getElementById(a.getAttribute('href')!.slice(1))?.querySelector('h2'),
+    ).not.toBeNull()
+  }
+  const ids = [...document.querySelectorAll('[id]')].map((element) => element.id)
+  expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([])
+})

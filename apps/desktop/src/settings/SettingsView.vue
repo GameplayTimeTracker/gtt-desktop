@@ -14,16 +14,16 @@ import UpdatesSection from './UpdatesSection.vue'
 
 // The section navigation (ADR 0093): one link per section, in the order of the page.
 const SECTIONS: readonly NavSection[] = [
-  { id: 'settings-general', label: 'General' },
-  { id: 'settings-appearance', label: 'Appearance' },
-  { id: 'settings-layout', label: 'Layout' },
-  { id: 'settings-sgdb', label: 'SteamGridDB' },
-  { id: 'settings-images', label: 'Game images' },
-  { id: 'settings-stats', label: 'Stats' },
-  { id: 'settings-data', label: 'Data' },
-  { id: 'settings-cloud', label: 'Cloud' },
-  { id: 'settings-backups', label: 'Save backups' },
-  { id: 'settings-updates', label: 'Updates' },
+  { id: 'nav-settings-general', label: 'General' },
+  { id: 'nav-settings-appearance', label: 'Appearance' },
+  { id: 'nav-settings-layout', label: 'Layout' },
+  { id: 'nav-settings-sgdb', label: 'SteamGridDB' },
+  { id: 'nav-settings-images', label: 'Game images' },
+  { id: 'nav-settings-stats', label: 'Stats' },
+  { id: 'nav-settings-data', label: 'Data' },
+  { id: 'nav-settings-cloud', label: 'Cloud' },
+  { id: 'nav-settings-backups', label: 'Save backups' },
+  { id: 'nav-settings-updates', label: 'Updates' },
 ]
 </script>
 
@@ -40,16 +40,16 @@ const SECTIONS: readonly NavSection[] = [
     </RouterLink>
     <h1>Settings</h1>
     <SectionNav :sections="SECTIONS" label="Sections of Settings" />
-    <div id="settings-general" class="nav-section"><GeneralSection /></div>
-    <div id="settings-appearance" class="nav-section"><AppearanceSection /></div>
-    <div id="settings-layout" class="nav-section"><LayoutSection /></div>
-    <div id="settings-sgdb" class="nav-section"><SgdbKeySection /></div>
-    <div id="settings-images" class="nav-section"><AssetsSection /></div>
-    <div id="settings-stats" class="nav-section"><StatsSection /></div>
-    <div id="settings-data" class="nav-section"><DataSection /></div>
-    <div id="settings-cloud" class="nav-section"><CloudSection /></div>
-    <div id="settings-backups" class="nav-section"><BackupRootSection /></div>
-    <div id="settings-updates" class="nav-section"><UpdatesSection /></div>
+    <div id="nav-settings-general" class="nav-section"><GeneralSection /></div>
+    <div id="nav-settings-appearance" class="nav-section"><AppearanceSection /></div>
+    <div id="nav-settings-layout" class="nav-section"><LayoutSection /></div>
+    <div id="nav-settings-sgdb" class="nav-section"><SgdbKeySection /></div>
+    <div id="nav-settings-images" class="nav-section"><AssetsSection /></div>
+    <div id="nav-settings-stats" class="nav-section"><StatsSection /></div>
+    <div id="nav-settings-data" class="nav-section"><DataSection /></div>
+    <div id="nav-settings-cloud" class="nav-section"><CloudSection /></div>
+    <div id="nav-settings-backups" class="nav-section"><BackupRootSection /></div>
+    <div id="nav-settings-updates" class="nav-section"><UpdatesSection /></div>
   </main>
 </template>
 

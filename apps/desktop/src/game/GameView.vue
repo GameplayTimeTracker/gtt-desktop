@@ -22,14 +22,14 @@ const detail = useGameDetail(() => id.value)
 // The section navigation (ADR 0093). Cloud backups shows only while GameCloudBackups shows its panel.
 const cloud = useCloudStatus()
 const sections = computed<NavSection[]>(() => [
-  { id: 'game-images', label: 'Images' },
-  { id: 'game-sessions', label: 'Sessions' },
-  { id: 'game-backups', label: 'Save backups' },
+  { id: 'nav-game-images', label: 'Images' },
+  { id: 'nav-game-sessions', label: 'Sessions' },
+  { id: 'nav-game-backups', label: 'Save backups' },
   ...(cloud.state.status?.status === 'active' && cloud.state.status.save_storage
-    ? [{ id: 'game-cloud', label: 'Cloud backups' }]
+    ? [{ id: 'nav-game-cloud', label: 'Cloud backups' }]
     : []),
-  { id: 'game-matchers', label: 'Process matchers' },
-  { id: 'game-launch', label: 'Launch configs' },
+  { id: 'nav-game-matchers', label: 'Process matchers' },
+  { id: 'nav-game-launch', label: 'Launch configs' },
 ])
 </script>
 
@@ -52,20 +52,20 @@ const sections = computed<NavSection[]>(() => [
     <template v-else>
       <GameHeader :key="detail.state.game.id" :game="detail.state.game" @changed="detail.reload" />
       <SectionNav :sections="sections" label="Sections of the game page" />
-      <div id="game-images" class="nav-section">
+      <div id="nav-game-images" class="nav-section">
         <AssetSection
           :key="`assets-${detail.state.game.id}`"
           :game="detail.state.game"
           @changed="detail.reload"
         />
       </div>
-      <div id="game-sessions" class="nav-section">
+      <div id="nav-game-sessions" class="nav-section">
         <SessionSection :key="`sessions-${detail.state.game.id}`" :game-id="detail.state.game.id" />
       </div>
-      <div id="game-backups" class="nav-section">
+      <div id="nav-game-backups" class="nav-section">
         <BackupSection :key="`backups-${detail.state.game.id}`" :game-id="detail.state.game.id" />
       </div>
-      <div id="game-cloud" class="nav-section">
+      <div id="nav-game-cloud" class="nav-section">
         <GameCloudBackups
           :key="`cloud-backups-${detail.state.game.id}`"
           :game-id="detail.state.game.id"
@@ -77,7 +77,7 @@ const sections = computed<NavSection[]>(() => [
           :game-name="detail.state.game.name"
         />
       </div>
-      <div id="game-matchers" class="nav-section">
+      <div id="nav-game-matchers" class="nav-section">
         <MatcherSection
           :key="`matchers-${detail.state.game.id}`"
           :game-id="detail.state.game.id"
@@ -86,7 +86,7 @@ const sections = computed<NavSection[]>(() => [
           @changed="detail.reload"
         />
       </div>
-      <div id="game-launch" class="nav-section">
+      <div id="nav-game-launch" class="nav-section">
         <LaunchConfigSection
           :key="`configs-${detail.state.game.id}`"
           :game-id="detail.state.game.id"
