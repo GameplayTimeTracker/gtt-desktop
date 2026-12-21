@@ -131,24 +131,17 @@ const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, pla
 }
 
 /*
- * The tile is too narrow for two columns: each stat is a row, the label on the left and the value on the right, so
- * the values line up from tile to tile.
+ * The tile is too narrow for two columns: each stat is a label over its value, one under the other, centred. Every
+ * tile has the same structure, so the stats line up from tile to tile of a row.
  */
-.card__body {
-  align-self: stretch;
-}
-
 .card__body :deep(.stats) {
   flex-direction: column;
-  align-self: stretch;
+  align-items: center;
   gap: 0.25rem;
 }
 
 .card__body :deep(.stats__item) {
-  flex-direction: row;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
+  align-items: center;
   width: auto;
 }
 

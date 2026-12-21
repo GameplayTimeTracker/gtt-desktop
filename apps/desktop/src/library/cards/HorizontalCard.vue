@@ -41,10 +41,13 @@ const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, pla
 
 <style scoped>
 .card {
-  --hero-width: min(30rem, 50%);
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--hero-width);
+  /*
+   * The hero takes up to 30rem on the right (ADR 0093). The text keeps the room that the icon and the two stats
+   * columns need, so a narrow window shrinks the hero, never the stats.
+   */
+  grid-template-columns: minmax(24.5rem, 1fr) minmax(0, 30rem);
   border: 2px solid transparent;
   border-radius: var(--radius-lg);
   background: var(--card-background);

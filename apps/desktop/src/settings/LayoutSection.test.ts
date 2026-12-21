@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetStores } from '../stores'
 import { mountApp } from '../test/app'
 import { commands, emit, fail, ok, resetCore } from '../test/core'
-import { alerts, field, text } from '../test/dom'
+import { alerts, button, field, text } from '../test/dom'
 import { game } from '../test/fixtures'
 
 vi.mock('../bindings', () => import('../test/core'))
@@ -128,4 +128,28 @@ describe('the layout section', () => {
     expect(document.querySelector('ul.cards')?.classList.contains('cards--compact')).toBe(true)
     expect(document.querySelectorAll('.card')).toHaveLength(1)
   })
+})
+
+describe('the preview (ADR 0093, ADR 0095)', () => {
+  it.each([
+    ['Horizontal', 'horizontal'],
+    ['Vertical', 'vertical'],
+    ['Compact', 'compact'],
+  ])(
+    'shows sample games in the %s cards, in the page theme, without choosing it',
+    async (label, value) => {
+      await open({ 'ui.layout': 'horizontal' })
+      await button(`Preview the ${label} layout`).trigger('click')
+      await flushPromises()
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+      expect(dialog.textContent).toContain(`The ${label} layout`)
+      const list = dialog.querySelector('.library-preview__cards')!
+      expect(list.classList.contains(`library-preview__cards--${value}`)).toBe(true)
+      expect(list.querySelectorAll('.card')).toHaveLength(3)
+      expect(
+        dialog.querySelector<HTMLElement>('.library-preview')!.getAttribute('style'),
+      ).toBeNull()
+      expect(commands.settingsSet).not.toHaveBeenCalled()
+    },
+  )
 })

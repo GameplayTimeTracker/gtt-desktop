@@ -1,6 +1,6 @@
 # 0093: The redesign list from the audit: what D3 and S4 build, and the features split into D4
 
-**Status:** Accepted (2026-12-21). Amends [ADR 0092].
+**Status:** Accepted (2026-12-21). Amends [ADR 0092]. Amended by [ADR 0095] (the previews).
 
 ## Context
 
@@ -109,7 +109,8 @@ new from the server (see 5).
   field is behind an (i) icon.
 - **Appearance and Layout:** every theme and every layout has a preview button: one eye icon, no text, inside the
   entry it belongs to. It shows a pre-rendered picture of the library in that theme or layout. The pictures come from
-  the screenshot tool, so they always match the build.
+  the screenshot tool, so they always match the build. ([ADR 0095] draws the preview live instead, because no picture
+  is stored.)
 - **Dialogs:**
   - Deleting a game opens the confirmation modal, not a panel in the page.
   - The two restore dialogs (a local snapshot and a cloud snapshot) each have their own icon in the title.
@@ -195,3 +196,4 @@ requires ([ADR 0057]).
 [ADR 0030]: 0030-the-backups-root-and-moving-it.md
 [ADR 0057]: 0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
 [ADR 0092]: 0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md
+[ADR 0095]: 0095-theme-and-layout-previews-are-drawn-live.md

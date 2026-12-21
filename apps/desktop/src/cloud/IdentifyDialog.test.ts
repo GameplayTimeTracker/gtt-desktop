@@ -39,13 +39,13 @@ describe('the Identify game dialog', () => {
     expect(text(wrapper.element).indexOf('wrong shared stats')).toBeLessThan(
       text(wrapper.element).indexOf('Suggested by the server'),
     )
-    expect(hasButton('Choose Hades')).toBe(true)
+    expect(hasButton('Use Hades, suggested by the server')).toBe(true)
     expect(hasButton('Use Celeste')).toBe(true)
   })
 
   it('maps a candidate as a user game', async () => {
     await open()
-    await button('Choose Hades').trigger('click')
+    await button('Use Hades, suggested by the server').trigger('click')
     await flushPromises()
     expect(commands.cloudGameMap).toHaveBeenCalledWith('g1', {
       kind: 'user_game',
@@ -84,7 +84,7 @@ describe('the Identify game dialog', () => {
     await button('Search').trigger('click')
     await flushPromises()
     expect(commands.assetsSgdbSearch).toHaveBeenCalledWith('Hades')
-    await button('Pick Hades II (2024)').trigger('click')
+    await button('Use Hades II (2024)').trigger('click')
     await flushPromises()
     expect(commands.cloudGameMap).toHaveBeenCalledWith('g1', { kind: 'sgdb', sgdb_id: 1245 })
   })
@@ -109,7 +109,7 @@ describe('the Identify game dialog', () => {
       fail('game.conflict', 'Another game, “Hades 2”, already has this SteamGridDB ID.'),
     )
     await open()
-    await button('Choose Hades').trigger('click')
+    await button('Use Hades, suggested by the server').trigger('click')
     await flushPromises()
     expect(alerts().join(' ')).toContain('Hades 2')
     expect(wrapper.emitted('close')).toBeUndefined()
@@ -119,7 +119,7 @@ describe('the Identify game dialog', () => {
     commands.cloudGameMap.mockResolvedValue(fail('cloud.user_game_not_found'))
     await open()
     commands.cloudUserGames.mockClear()
-    await button('Choose Hades').trigger('click')
+    await button('Use Hades, suggested by the server').trigger('click')
     await flushPromises()
     expect(alerts().join(' ')).toContain('no longer on the server')
     expect(commands.cloudUserGames).toHaveBeenCalledTimes(1)

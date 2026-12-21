@@ -49,10 +49,10 @@ function rowOf(name: string): HTMLElement {
 
 const radioOf = (name: string) => field(name).element as HTMLInputElement
 
-/** The names of the buttons in a row. */
+/** The names of the buttons in a row: icon buttons, named by their label (ADR 0093). */
 function actionsOf(name: string): string[] {
   return [...rowOf(name).querySelectorAll('button')].map((b) =>
-    (b.textContent ?? '').replace(/\s+/g, ' ').trim(),
+    (b.getAttribute('aria-label') ?? b.textContent ?? '').replace(/\s+/g, ' ').trim(),
   )
 }
 
@@ -210,8 +210,8 @@ describe('the theme picker', () => {
 describe('built-in themes are read-only', () => {
   it('offers only Duplicate and Export for a built-in theme', async () => {
     await open()
-    expect(actionsOf('Dark')).toEqual(['Duplicate “Dark”', 'Export… “Dark”'])
-    expect(actionsOf('Light')).toEqual(['Duplicate “Light”', 'Export… “Light”'])
+    expect(actionsOf('Dark')).toEqual(['Preview “Dark”', 'Duplicate “Dark”', 'Export “Dark”'])
+    expect(actionsOf('Light')).toEqual(['Preview “Light”', 'Duplicate “Light”', 'Export “Light”'])
     expect(hasButton('Rename “Dark”')).toBe(false)
     expect(hasButton('Delete “Dark”')).toBe(false)
     expect(hasButton('Edit “Dark”')).toBe(false)
@@ -220,10 +220,11 @@ describe('built-in themes are read-only', () => {
   it('offers every action for a custom theme', async () => {
     await open()
     expect(actionsOf('Night')).toEqual([
+      'Preview “Night”',
       'Edit “Night”',
       'Duplicate “Night”',
       'Rename “Night”',
-      'Export… “Night”',
+      'Export “Night”',
       'Delete “Night”',
     ])
   })
@@ -364,7 +365,7 @@ describe('delete', () => {
     expect(document.activeElement).toBe(button('Cancel').element)
 
     commands.themesList.mockResolvedValue(ok(themeList()))
-    await button('Confirm delete').trigger('click')
+    await button('Delete theme').trigger('click')
     await flushPromises()
     expect(commands.themesDelete).toHaveBeenCalledTimes(1)
     expect(commands.themesDelete).toHaveBeenCalledWith(CUSTOM_ID)
@@ -391,7 +392,7 @@ describe('delete', () => {
 
     commands.themesActive.mockResolvedValue(ok(systemDark()))
     commands.themesList.mockResolvedValue(ok(themeList()))
-    await button('Confirm delete').trigger('click')
+    await button('Delete theme').trigger('click')
     await flushPromises()
     expect(radioOf('System').checked).toBe(true)
   })
@@ -408,7 +409,7 @@ describe('delete', () => {
     )
     await open()
     await button('Delete “Night”').trigger('click')
-    await button('Confirm delete').trigger('click')
+    await button('Delete theme').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual([
       'Built-in themes cannot be changed. Duplicate it to make a copy that you can change.',
@@ -420,9 +421,43 @@ describe('delete', () => {
     await open()
     commands.themesList.mockResolvedValue(ok(themeList()))
     await button('Delete “Night”').trigger('click')
-    await button('Confirm delete').trigger('click')
+    await button('Delete theme').trigger('click')
     await flushPromises()
     expect(hasButton('Delete “Night”')).toBe(false)
+  })
+})
+
+describe('the preview (ADR 0093, ADR 0095)', () => {
+  it('shows the library in the theme, on its own element, and keeps the page in its own theme', async () => {
+    commands.themesGet.mockResolvedValue(ok(profileOf(customSummary(), 'light')))
+    await open()
+    const before = root.getAttribute('style')
+    button('Preview “Night”').element.focus()
+    await button('Preview “Night”').trigger('click')
+    await flushPromises()
+    expect(commands.themesGet).toHaveBeenCalledWith(CUSTOM_ID)
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Preview of “Night”')
+    const preview = dialog.querySelector<HTMLElement>('.library-preview')!
+    expect(preview.hasAttribute('inert')).toBe(true)
+    expect(preview.style.getPropertyValue('--color-background').toUpperCase()).toBe(
+      LIGHT_THEME.colors.background.toUpperCase(),
+    )
+    expect(preview.querySelectorAll('.card')).toHaveLength(3)
+    expect(root.getAttribute('style')).toBe(before)
+    await button('Close', dialog).trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(button('Preview “Night”').element)
+  })
+
+  it('says so when the theme cannot be read', async () => {
+    commands.themesGet.mockResolvedValue(fail('internal.database', 'Database error'))
+    await open()
+    await button('Preview “Night”').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(alerts()).toEqual(['The theme could not be opened. Database error'])
   })
 })
 
@@ -526,7 +561,7 @@ describe('import and export', () => {
     await button('Import…').trigger('click')
     await flushPromises()
     expect(button('Import…').attributes('disabled')).toBeDefined()
-    expect(button('Export… “Dark”').attributes('disabled')).toBeDefined()
+    expect(button('Export “Dark”').attributes('disabled')).toBeDefined()
     await button('Import…').trigger('click')
     expect(commands.themesImportViaPicker).toHaveBeenCalledTimes(1)
 
@@ -538,7 +573,7 @@ describe('import and export', () => {
   it('exports a theme by its id: the page sends no path and no file name', async () => {
     commands.themesExportViaPicker.mockResolvedValue(ok(true))
     await open()
-    await button('Export… “Night”').trigger('click')
+    await button('Export “Night”').trigger('click')
     await flushPromises()
     expect(commands.themesExportViaPicker).toHaveBeenCalledTimes(1)
     expect(commands.themesExportViaPicker).toHaveBeenCalledWith(CUSTOM_ID)
@@ -549,7 +584,7 @@ describe('import and export', () => {
   it('exports a built-in theme too', async () => {
     commands.themesExportViaPicker.mockResolvedValue(ok(true))
     await open()
-    await button('Export… “Light”').trigger('click')
+    await button('Export “Light”').trigger('click')
     await flushPromises()
     expect(commands.themesExportViaPicker).toHaveBeenCalledWith(LIGHT_ID)
     expect(text()).toContain('Exported “Light”.')
@@ -558,18 +593,18 @@ describe('import and export', () => {
   it('says nothing when the user cancels the export', async () => {
     commands.themesExportViaPicker.mockResolvedValue(ok(false))
     await open()
-    await button('Export… “Night”').trigger('click')
+    await button('Export “Night”').trigger('click')
     await flushPromises()
     expect(commands.themesExportViaPicker).toHaveBeenCalledTimes(1)
     expect(text()).not.toContain('Exported')
     expect(alerts()).toEqual([])
-    expect(button('Export… “Night”').attributes('disabled')).toBeUndefined()
+    expect(button('Export “Night”').attributes('disabled')).toBeUndefined()
   })
 
   it('shows a failed export inline', async () => {
     commands.themesExportViaPicker.mockResolvedValue(fail('internal.io', 'File system error'))
     await open()
-    await button('Export… “Night”').trigger('click')
+    await button('Export “Night”').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual(['The theme could not be exported. File system error'])
     expect(text()).not.toContain('Exported “Night”.')
@@ -581,20 +616,20 @@ describe('import and export', () => {
     )
     await open()
     commands.themesList.mockResolvedValue(ok(themeList()))
-    await button('Export… “Night”').trigger('click')
+    await button('Export “Night”').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual(['This theme no longer exists. It may have been deleted.'])
-    expect(hasButton('Export… “Night”')).toBe(false)
+    expect(hasButton('Export “Night”')).toBe(false)
   })
 
   it('clears an old message when the next action starts', async () => {
     commands.themesExportViaPicker.mockResolvedValueOnce(ok(true))
     commands.themesExportViaPicker.mockResolvedValueOnce(ok(false))
     await open()
-    await button('Export… “Night”').trigger('click')
+    await button('Export “Night”').trigger('click')
     await flushPromises()
     expect(text()).toContain('Exported “Night”.')
-    await button('Export… “Dark”').trigger('click')
+    await button('Export “Dark”').trigger('click')
     await flushPromises()
     expect(text()).not.toContain('Exported')
   })
@@ -650,7 +685,7 @@ describe('the editor in the page', () => {
 
     commands.themesList.mockResolvedValue(ok(themeList()))
     await button('Delete “Dusk”').trigger('click')
-    await button('Confirm delete').trigger('click')
+    await button('Delete theme').trigger('click')
     await flushPromises()
     expect(document.querySelector('.appearance h3')).toBeNull()
     expect(root.style.getPropertyValue('--color-background')).toBe('#14161f')

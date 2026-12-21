@@ -198,15 +198,16 @@ played time, the running state with the live clock, and the Play action (`usePla
 
 ## Settings page (desktop)
 
-The `settings` route is a stack of section components in `apps/desktop/src/settings/`, in this order. A section reads
-the stored values through `useSettings()` and changes them only through the core. A refused value shows as an error
+The `settings` route is a stack of section components in `apps/desktop/src/settings/`, in this order, under a section
+navigation ([§ Components](#components)). A section reads the stored values through `useSettings()` and changes them
+only through the core. A refused value shows as an error
 under the control ([desktop.md § Settings](desktop.md#settings) lists every setting).
 
 | Section        | What it holds                                                                                          |
 |----------------|--------------------------------------------------------------------------------------------------------|
 | General        | Toggles: keep running in the tray when the window closes (`window.close_to_tray`), start GTT at login (`startup.launch_on_login`), start hidden in the tray (`startup.start_minimized`), reduce motion (`ui.reduced_motion`) |
-| Appearance     | The theme picker (System, built-in and custom themes), **Import…**, and the theme editor for one custom theme at a time |
-| Layout         | A radio group for `ui.layout` ([§ Layouts](#layouts-desktop))                                           |
+| Appearance     | The theme picker (System, built-in and custom themes), **Import…**, and the theme editor for one custom theme at a time. A theme's actions are icon buttons: preview, edit, duplicate, rename, export and delete; delete asks in the confirmation modal |
+| Layout         | A radio group for `ui.layout` ([§ Layouts](#layouts-desktop)), each choice with a preview button        |
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
 | Stats          | A radio group for `stats.week_start` (Monday, Sunday or Saturday)                                      |
@@ -214,6 +215,11 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 | Cloud          | The connected server ([§ Cloud section](#cloud-section-desktop)) |
 | Save backups   | The backups root (`backups_root_get`: the folder, whether it is the default, whether it is available), **Change folder…** (`backups_root_change_via_picker`) and a line that database backups stay next to the database. The folder picker and the confirmation are native; progress comes from `backup-progress` with the operation `move`. The section shows the new folder after a move and how many old files could not be deleted, and says why a folder or a move was refused ([ADR 0030]) |
 | Updates        | A toggle for `updates.check_on_start`, with a line that says the check contacts GitHub, and **Check for updates** (`updates_check`). The page shows "You have the newest version", the progress of the download (`update-status`), "Installing the update", "The releases page opened in your web browser" (a deb install) or the error. `declined` shows nothing. The question to install is native ([ADR 0034]) |
+
+**Previews** ([ADR 0095]). The eye button of a theme or a layout opens a modal with a live library: three invented
+games in the real card components (`settings/preview/LibraryPreview.vue`). A theme preview writes that theme on the
+preview's own element with `applyTheme`, so the page keeps its theme; a layout preview uses the page's theme. The
+preview is `inert`, and opening it changes no setting.
 
 The theme picker and the radio groups (layout, week start) are controlled: they show the stored value, so a choice that
 the core refuses leaves them as they were.
@@ -249,8 +255,11 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
   preview can be smaller than the image, so the frame lives in preview pixels and **Save** scales it to image pixels
   for `pictures_upload(token, crop)` (`cropGeometry.ts`). The core uses a token for one upload only: after a failed
   upload the crop step closes, the section shows the error, and the user picks the file again. Only
-  `pictures.busy` (another picked file is decoded or rendered now) keeps the crop step open. **Remove** asks first, in the page. **Show history** loads
-  `pictures_history` (at most 5 thumbnails, the current one marked); a click on another one calls `pictures_pick`.
+  `pictures.busy` (another picked file is decoded or rendered now) keeps the crop step open. **Remove** (a trash icon button) asks first, in the
+  confirmation modal. The picture's buttons sit in a column beside it ([ADR 0093]). **Show history** loads
+  `pictures_history` (at most 5 thumbnails); the current one has a green outline and a tick (`.picture-thumb`, shared
+  with the web UI), and a click on another one calls `pictures_pick`. The crop step darkens everything outside the
+  square (`.crop-shade`).
   Without a connection the history says "The history needs a connection to the server." The section reloads on
   `profile-changed`. The `pictures.*` codes have plain sentences in `errors.ts`.
 - **Private session** (`PrivateSessionSwitch`; [ADR 0089] § 3, [ADR 0090] § Privacy). A switch that shows only while
@@ -697,6 +706,7 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0092]: ../decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md
 [ADR 0094]: ../decisions/0094-screenshot-pictures-stay-out-of-the-repositories.md
+[ADR 0095]: ../decisions/0095-theme-and-layout-previews-are-drawn-live.md
 [ADR 0093]: ../decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md
 [ADR 0009]: ../decisions/0009-legacy-import-v2-only-with-last-session.md
 [legacy-import.md]: ../legacy-import.md

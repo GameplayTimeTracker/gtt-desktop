@@ -74,7 +74,7 @@ async function loadLists(): Promise<void> {
     } else if (answer.outcome === 'needs_decision') {
       candidates.value = answer.candidates
     } else {
-      notice.value = 'The server could not suggest a game for this one. Pick one below.'
+      notice.value = 'The server could not suggest a game for this one. Choose one below.'
     }
   } else {
     error.value = describeCloudError(
@@ -169,10 +169,10 @@ onMounted(() => {
                   type="button"
                   class="btn btn--quiet"
                   :disabled="busy"
-                  :aria-label="`Choose ${g.display_name}`"
+                  :aria-label="`Use ${g.display_name}, suggested by the server`"
                   @click="pick({ kind: 'user_game', user_game_id: g.id })"
                 >
-                  Choose
+                  Use
                 </button>
               </li>
             </ul>
@@ -229,10 +229,10 @@ onMounted(() => {
                   type="button"
                   class="btn btn--quiet"
                   :disabled="busy"
-                  :aria-label="`Pick ${describeSgdb(r)}`"
+                  :aria-label="`Use ${describeSgdb(r)}`"
                   @click="pick({ kind: 'sgdb', sgdb_id: r.id })"
                 >
-                  Pick
+                  Use
                 </button>
               </li>
             </ul>

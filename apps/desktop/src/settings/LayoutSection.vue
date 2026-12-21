@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { IconButton } from '@gtt/ui/components'
+import EyeIcon from '@gtt/ui/icons/eye.svg?component'
 import { ref, useId } from 'vue'
 import { toIpcError } from '../ipc'
 import { LAYOUT_OPTIONS, useLayout, type Layout } from '../library/layout'
 import { useSettings } from '../stores'
+import PreviewDialog from './preview/PreviewDialog.vue'
 
 // The library layout (`ui.layout`, frontend.md § Layouts). The radios are controlled: a click does not check one.
 // They show the stored value, so a layout that the core refuses leaves them as they were, and the new choice shows
@@ -14,6 +17,8 @@ const idBase = useId()
 const ids = { legend: `${idBase}-legend` }
 const busy = ref(false)
 const error = ref<string | null>(null)
+/** The layout whose preview is open (ADR 0093). */
+const previewing = ref<(typeof LAYOUT_OPTIONS)[number] | null>(null)
 
 async function choose(event: Event, value: Layout): Promise<void> {
   event.preventDefault()
@@ -54,10 +59,22 @@ async function choose(event: Event, value: Layout): Promise<void> {
             </label>
             <p :id="`${idBase}-${option.value}-help`" class="muted">{{ option.help }}</p>
           </div>
+          <IconButton
+            :label="`Preview the ${option.label} layout`"
+            :icon="EyeIcon"
+            @click="previewing = option"
+          />
         </li>
       </ul>
     </div>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <PreviewDialog
+      v-if="previewing"
+      :title="`The ${previewing.label} layout`"
+      :layout="previewing.value"
+      :theme="null"
+      @close="previewing = null"
+    />
   </section>
 </template>
 

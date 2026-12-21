@@ -49,6 +49,24 @@ const link = (page: Page, name: string) =>
 /** A game's card link, whose name holds more than the game's name. */
 const openGame = (page: Page, name: string) => page.getByRole('link', { name }).first().click()
 
+/** Opens Settings, then a button by its name, and shoots the window (a dialog) or the page. */
+function settingsWith(
+  scheme: Scheme,
+  title: string,
+  name: string | RegExp,
+  shot: string,
+  full = false,
+): void {
+  test(title, async ({ page }) => {
+    const errors = await openApp(page, scheme)
+    await link(page, 'Settings')
+    await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
+    await page.getByRole('button', { name }).first().click()
+    if (!full) await page.getByRole('dialog').waitFor()
+    await shoot(page, errors, `${scheme}/${shot}`, full)
+  })
+}
+
 for (const scheme of ['dark', 'light'] as const) {
   test.describe(scheme, () => {
     for (const layout of ['horizontal', 'vertical', 'compact'] as const) {
@@ -94,6 +112,24 @@ for (const scheme of ['dark', 'light'] as const) {
       await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
       await shoot(page, errors, `${scheme}/settings`)
     })
+
+    settingsWith(scheme, 'settings, theme preview', 'Preview “Dusk”', 'settings-theme-preview')
+    settingsWith(
+      scheme,
+      'settings, layout preview',
+      'Preview the Vertical layout',
+      'settings-layout-preview',
+    )
+    settingsWith(scheme, 'settings, theme editor', 'Edit “Dusk”', 'settings-theme-editor', true)
+    settingsWith(
+      scheme,
+      'settings, picture history',
+      'Show history',
+      'settings-picture-history',
+      true,
+    )
+    settingsWith(scheme, 'settings, picture crop', 'Change…', 'settings-picture-crop')
+    settingsWith(scheme, 'settings, identify dialog', 'Identify…', 'settings-identify')
 
     test('settings, no server', async ({ page }) => {
       const errors = await openApp(page, scheme, { cloud: false })

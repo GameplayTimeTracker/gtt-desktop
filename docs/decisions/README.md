@@ -98,7 +98,8 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0090 | [D2 on the desktop: the pin to `gtt-common` v0.4.0, migration 0011, presence, the privacy state and the tray, the picture sync and its image pipeline, and SGDB images through the proxy](0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md) | Accepted, amended by 0091 |
 | 0091 | [The D2 security review: a privacy read before the first presence call, the start's privacy kept, a compare-and-set for an offline "off", one render at a time, safe picked and pending files; and the D2 implementation details](0091-d2-security-review-and-implementation-details.md) | Accepted |
 | 0092 | [A visual redesign of both UIs before the first releases: D3 and S4, an audit first, look and layout only, shared Dark and Light themes, and screenshot tests](0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md) | Accepted, amended by 0093 and 0094 |
-| 0093 | [The redesign list from the audit: what D3 and S4 build, and the features split into D4](0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md) | Accepted |
+| 0093 | [The redesign list from the audit: what D3 and S4 build, and the features split into D4](0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md) | Accepted, amended by 0095 |
 | 0094 | [Screenshot pictures stay out of the repositories: CI opens every page, and only a local run compares pictures](0094-screenshot-pictures-stay-out-of-the-repositories.md) | Accepted |
+| 0095 | [Theme and layout previews are drawn live by the build, not stored pictures](0095-theme-and-layout-previews-are-drawn-live.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

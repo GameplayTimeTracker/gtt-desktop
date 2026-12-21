@@ -1,15 +1,25 @@
 <script setup lang="ts">
+import { ConfirmDialog, IconButton } from '@gtt/ui/components'
 import CheckIcon from '@gtt/ui/icons/check.svg?component'
+import CopyIcon from '@gtt/ui/icons/copy.svg?component'
+import DownloadIcon from '@gtt/ui/icons/download.svg?component'
+import EyeIcon from '@gtt/ui/icons/eye.svg?component'
+import PaletteIcon from '@gtt/ui/icons/palette.svg?component'
+import PencilIcon from '@gtt/ui/icons/pencil.svg?component'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import XIcon from '@gtt/ui/icons/x.svg?component'
-import { nextTick, ref, useId } from 'vue'
-import type { ThemeSummary_Serialize as ThemeSummary } from '../../bindings'
-import { toIpcError, type IpcError } from '../../ipc'
+import { parseTheme, type Theme } from '@gtt/ui/theme'
+import { nextTick, ref, shallowRef, useId } from 'vue'
+import { commands, type ThemeSummary_Serialize as ThemeSummary } from '../../bindings'
+import { toIpcError, unwrap, type IpcError } from '../../ipc'
+import { useLayout } from '../../library/layout'
+import PreviewDialog from '../preview/PreviewDialog.vue'
 import { describeThemeError } from './errors'
 import type { ThemesApi } from './useThemes'
 
-// One theme in the picker: the radio that makes it the active theme, and what can be done with it. Built-in themes
-// are read-only: they can be picked, duplicated and exported, nothing else (ADR 0017).
+// One theme in the picker: the radio that makes it the active theme, and what can be done with it, as icon buttons
+// (ADR 0093). Built-in themes are read-only: they can be previewed, picked, duplicated and exported, nothing else
+// (ADR 0017).
 
 const props = defineProps<{
   theme: ThemeSummary
@@ -74,7 +84,9 @@ async function duplicate(): Promise<void> {
 // Rename
 const draft = ref('')
 const nameInput = ref<HTMLInputElement | null>(null)
-const renameButton = ref<HTMLButtonElement | null>(null)
+const root = ref<HTMLElement | null>(null)
+const renameButton = (): HTMLElement | null =>
+  root.value?.querySelector<HTMLElement>('[data-action="rename"]') ?? null
 
 async function startRename(): Promise<void> {
   clear()
@@ -90,7 +102,7 @@ async function stopRename(): Promise<void> {
   renaming.value = false
   clear()
   await nextTick()
-  renameButton.value?.focus()
+  renameButton()?.focus()
 }
 
 async function saveRename(): Promise<void> {
@@ -108,15 +120,11 @@ async function saveRename(): Promise<void> {
   }
 }
 
-// Delete, with a confirm step in the page.
-const cancelDelete = ref<HTMLButtonElement | null>(null)
-
-async function askDelete(): Promise<void> {
+// Delete, after the confirmation modal (ADR 0093). The modal gives the focus back to Delete when it closes.
+function askDelete(): void {
   clear()
   renaming.value = false
   confirming.value = true
-  await nextTick()
-  cancelDelete.value?.focus() // The safe choice has the focus.
 }
 
 async function confirmDelete(): Promise<void> {
@@ -129,12 +137,27 @@ async function confirmDelete(): Promise<void> {
     fail(thrown, 'The theme could not be deleted.')
   } finally {
     busy.value = false
+    confirming.value = false
+  }
+}
+
+// Preview: the library drawn with this theme, in the chosen layout (ADR 0095).
+const layout = useLayout()
+const previewTheme = shallowRef<Readonly<Theme> | null>(null)
+
+async function preview(): Promise<void> {
+  clear()
+  try {
+    const profile = await unwrap(commands.themesGet(props.theme.id))
+    previewTheme.value = parseTheme(profile.document).theme
+  } catch (thrown) {
+    fail(thrown, 'The theme could not be opened.')
   }
 }
 </script>
 
 <template>
-  <li class="theme row">
+  <li ref="root" class="theme row">
     <div class="theme__line">
       <input
         :id="ids.radio"
@@ -149,46 +172,42 @@ async function confirmDelete(): Promise<void> {
       <span v-if="theme.is_builtin" :id="ids.tag" class="tag">Built-in</span>
       <span v-if="selected" class="tag">In use</span>
       <div class="theme__actions">
-        <button
+        <IconButton :label="`Preview “${theme.name}”`" :icon="EyeIcon" @click="preview" />
+        <IconButton
           v-if="!theme.is_builtin"
-          type="button"
-          class="btn btn--quiet"
+          :label="`Edit “${theme.name}”`"
+          :icon="PaletteIcon"
           :data-edit="theme.id"
           :disabled="editing"
           @click="emit('edit', theme.id)"
-        >
-          Edit<span class="visually-hidden"> “{{ theme.name }}”</span>
-        </button>
-        <button type="button" class="btn btn--quiet" :disabled="busy" @click="duplicate">
-          Duplicate<span class="visually-hidden"> “{{ theme.name }}”</span>
-        </button>
-        <button
+        />
+        <IconButton
+          :label="`Duplicate “${theme.name}”`"
+          :icon="CopyIcon"
+          :disabled="busy"
+          @click="duplicate"
+        />
+        <IconButton
           v-if="!theme.is_builtin"
-          ref="renameButton"
-          type="button"
-          class="btn btn--quiet"
+          :label="`Rename “${theme.name}”`"
+          :icon="PencilIcon"
+          data-action="rename"
           :disabled="busy"
           @click="startRename"
-        >
-          Rename<span class="visually-hidden"> “{{ theme.name }}”</span>
-        </button>
-        <button
-          type="button"
-          class="btn btn--quiet"
+        />
+        <IconButton
+          :label="`Export “${theme.name}”`"
+          :icon="DownloadIcon"
           :disabled="themes.files.busy"
           @click="themes.exportTheme(theme)"
-        >
-          Export…<span class="visually-hidden"> “{{ theme.name }}”</span>
-        </button>
-        <button
+        />
+        <IconButton
           v-if="!theme.is_builtin"
-          type="button"
-          class="btn btn--quiet"
+          :label="`Delete “${theme.name}”`"
+          :icon="TrashIcon"
           :disabled="busy"
           @click="askDelete"
-        >
-          Delete<span class="visually-hidden"> “{{ theme.name }}”</span>
-        </button>
+        />
       </div>
     </div>
 
@@ -218,20 +237,28 @@ async function confirmDelete(): Promise<void> {
       </button>
     </form>
 
-    <div v-if="confirming" class="theme__form" role="group" :aria-label="`Delete “${theme.name}”`">
+    <ConfirmDialog
+      v-if="confirming"
+      :title="`Delete “${theme.name}”?`"
+      confirm-label="Delete theme"
+      :icon="TrashIcon"
+      negative
+      :busy="busy"
+      @confirm="confirmDelete"
+      @cancel="confirming = false"
+    >
       <p>
-        Delete “{{ theme.name }}”?
+        You cannot undo this.
         <template v-if="selected">GTT then follows your system's light or dark setting.</template>
       </p>
-      <button type="button" class="btn btn--negative" :disabled="busy" @click="confirmDelete">
-        <TrashIcon class="icon" />
-        Confirm delete
-      </button>
-      <button ref="cancelDelete" type="button" class="btn btn--quiet" @click="confirming = false">
-        <XIcon class="icon" />
-        Cancel
-      </button>
-    </div>
+    </ConfirmDialog>
+    <PreviewDialog
+      v-if="previewTheme"
+      :title="`Preview of “${theme.name}”`"
+      :layout="layout"
+      :theme="previewTheme"
+      @close="previewTheme = null"
+    />
 
     <p v-if="message" :id="ids.error" class="alert theme__alert" role="alert">{{ message }}</p>
   </li>
@@ -259,13 +286,8 @@ async function confirmDelete(): Promise<void> {
 .theme__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.125rem;
   margin-left: auto;
-}
-
-.theme__actions .btn {
-  min-height: 2rem;
-  padding: 0 0.75rem;
 }
 
 .theme__form {

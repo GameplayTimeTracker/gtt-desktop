@@ -147,7 +147,7 @@ describe('ProfilePictureSection', () => {
     await mountSection()
     expect(text()).toContain('You have no picture')
     expect(document.querySelector('.picture__initial')?.textContent).toBe('A')
-    expect(hasButton('Remove')).toBe(false)
+    expect(hasButton('Remove picture')).toBe(false)
 
     commands.picturesStatus.mockResolvedValue(ok(status({ picture_file: '/img/p.png' })))
     emit('profile-changed')
@@ -155,7 +155,7 @@ describe('ProfilePictureSection', () => {
     expect(document.querySelector('img.picture__image')?.getAttribute('src')).toBe(
       'asset:///img/p.png',
     )
-    expect(hasButton('Remove')).toBe(true)
+    expect(hasButton('Remove picture')).toBe(true)
   })
 
   it('says when a change waits for the server', async () => {
@@ -250,13 +250,15 @@ describe('ProfilePictureSection', () => {
     commands.picturesStatus.mockResolvedValue(ok(status({ picture_file: '/img/p.png' })))
     commands.picturesRemove.mockResolvedValue(ok(null))
     await mountSection()
-    await button('Remove').trigger('click')
-    expect(commands.picturesRemove).not.toHaveBeenCalled()
-    commands.picturesStatus.mockResolvedValue(ok(status()))
     await button('Remove picture').trigger('click')
+    expect(commands.picturesRemove).not.toHaveBeenCalled()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Remove your picture?')
+    commands.picturesStatus.mockResolvedValue(ok(status()))
+    await button('Remove picture', dialog).trigger('click')
     await flushPromises()
     expect(commands.picturesRemove).toHaveBeenCalledTimes(1)
-    expect(hasButton('Remove')).toBe(false)
+    expect(hasButton('Remove picture')).toBe(false)
   })
 
   it('lists the history, marks the current picture and picks another one', async () => {
@@ -269,7 +271,11 @@ describe('ProfilePictureSection', () => {
     await button('Show history').trigger('click')
     await flushPromises()
     expect(document.querySelectorAll('.picture__history img')).toHaveLength(3)
-    expect(text()).toContain('Current')
+    // The current picture has the tick and the green outline, not a word (ADR 0093).
+    const current = button(/^Current picture 1,/)
+    expect(current.attributes('aria-pressed')).toBe('true')
+    expect(current.find('.picture-thumb__tick').exists()).toBe(true)
+    expect(document.querySelectorAll('.picture-thumb__tick')).toHaveLength(1)
     await button(/^Use picture 2,/).trigger('click')
     await flushPromises()
     expect(commands.picturesPick).toHaveBeenCalledWith('b')

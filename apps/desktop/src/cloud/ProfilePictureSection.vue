@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { ConfirmDialog, IconButton } from '@gtt/ui/components'
+import CheckIcon from '@gtt/ui/icons/check.svg?component'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import {
   commands,
@@ -110,12 +113,12 @@ async function remove(): Promise<void> {
   error.value = null
   try {
     await unwrap(commands.picturesRemove())
-    confirmingRemove.value = false
     await changed()
   } catch (thrown) {
     error.value = describeCloudError(toIpcError(thrown), 'The picture could not be removed.')
   } finally {
     busy.value = false
+    confirmingRemove.value = false
   }
 }
 
@@ -150,43 +153,48 @@ onScopeDispose(() => {
 <template>
   <div v-if="status?.available" class="picture" role="group" aria-labelledby="cloud-picture">
     <h3 id="cloud-picture">Profile picture</h3>
+    <!-- The picture, and its buttons in a column beside it (ADR 0093). -->
     <div class="picture__current">
       <img v-if="pictureUrl" class="picture__image" :src="pictureUrl" alt="Your profile picture" />
       <span v-else class="picture__image picture__initial" aria-hidden="true">{{
         initialOf(props.name)
       }}</span>
-      <p class="muted">
-        {{ pictureUrl ? 'This is your picture.' : 'You have no picture. Your initials show.' }}
-        <template v-if="status.pending"> Waiting to sync.</template>
-      </p>
+      <div class="picture__actions">
+        <button type="button" class="btn" :disabled="busy" @click="change">Change…</button>
+        <button
+          v-if="history === null && historyError === null"
+          type="button"
+          class="btn btn--quiet"
+          @click="loadHistory"
+        >
+          Show history
+        </button>
+        <IconButton
+          v-if="pictureUrl"
+          label="Remove picture"
+          :icon="TrashIcon"
+          variant="quiet"
+          :disabled="busy"
+          @click="confirmingRemove = true"
+        />
+      </div>
     </div>
-    <div class="form-actions">
-      <button type="button" class="btn" :disabled="busy" @click="change">Change…</button>
-      <button
-        v-if="pictureUrl && !confirmingRemove"
-        type="button"
-        class="btn btn--quiet"
-        :disabled="busy"
-        @click="confirmingRemove = true"
-      >
-        Remove
-      </button>
-      <button
-        v-if="history === null && historyError === null"
-        type="button"
-        class="btn btn--quiet"
-        @click="loadHistory"
-      >
-        Show history
-      </button>
-    </div>
-    <div v-if="confirmingRemove" class="form-actions" role="group" aria-label="Remove picture">
-      <span>Remove your picture?</span>
-      <button type="button" class="btn btn--negative" :disabled="busy" @click="remove">
-        Remove picture
-      </button>
-      <button type="button" class="btn btn--quiet" @click="confirmingRemove = false">Cancel</button>
-    </div>
+    <p v-if="!pictureUrl || status.pending" class="muted">
+      <template v-if="!pictureUrl">You have no picture. Your initials show.</template>
+      <template v-if="status.pending"> Waiting to sync.</template>
+    </p>
+    <ConfirmDialog
+      v-if="confirmingRemove"
+      title="Remove your picture?"
+      confirm-label="Remove picture"
+      :icon="TrashIcon"
+      negative
+      :busy="busy"
+      @confirm="remove"
+      @cancel="confirmingRemove = false"
+    >
+      <p>Your initials show instead. The picture stays in your history.</p>
+    </ConfirmDialog>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
     <PictureCropper
@@ -205,15 +213,17 @@ onScopeDispose(() => {
         <li v-for="(item, index) in items" :key="item.id">
           <button
             type="button"
-            class="picture__thumb"
+            class="picture-thumb"
             :disabled="busy || item.current"
             :aria-label="`${item.current ? 'Current picture' : 'Use picture'} ${index + 1}, ${formatDateTime(item.created_at)}`"
             :aria-pressed="item.current"
             @click="pick(item)"
           >
-            <img :src="item.preview" alt="" />
+            <img class="picture-thumb__image" :src="item.preview" alt="" />
+            <span v-if="item.current" class="picture-thumb__tick" aria-hidden="true">
+              <CheckIcon class="icon" />
+            </span>
           </button>
-          <span v-if="item.current" class="tag">Current</span>
         </li>
       </ul>
     </template>
@@ -235,9 +245,15 @@ onScopeDispose(() => {
   align-items: center;
   gap: 1rem;
 }
+.picture__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
 .picture__image {
-  width: 64px;
-  height: 64px;
+  width: 96px;
+  height: 96px;
   border-radius: 50%;
   object-fit: cover;
 }
@@ -255,31 +271,5 @@ onScopeDispose(() => {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-.picture__history li {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.25rem;
-}
-.picture__thumb {
-  padding: 0;
-  border: 2px solid var(--color-border);
-  border-radius: 50%;
-  overflow: hidden;
-  width: 56px;
-  height: 56px;
-  background: none;
-  cursor: pointer;
-}
-.picture__thumb[aria-pressed='true'] {
-  border-color: var(--color-focus-ring);
-  cursor: default;
-}
-.picture__thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
 }
 </style>
