@@ -579,7 +579,7 @@ async fn an_offset_mismatch_goes_on_from_the_servers_offset() {
     let data = bytes(len(kib(1536)), 11);
     let fx = fixture_with(
         &[("slot.sav", &data)],
-        timing_with(Duration::from_secs(600), Duration::from_millis(500)),
+        timing_with(Duration::from_secs(600), Duration::from_millis(1500)),
     )
     .await;
     // The first chunk is stored, but its answer comes too late: the worker sends from the same
@@ -588,7 +588,7 @@ async fn an_offset_mismatch_goes_on_from_the_servers_offset() {
         s.set_chunk_size(kib(512));
         s.saves
             .patch_answer_delays
-            .push_back(Duration::from_millis(2000));
+            .push_back(Duration::from_millis(5000));
     });
     let snap = fx.snapshot().await;
     let report = run(&fx.cloud).await;
