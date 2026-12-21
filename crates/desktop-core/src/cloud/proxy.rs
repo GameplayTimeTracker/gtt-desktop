@@ -1,19 +1,36 @@
-//! The server's SGDB proxy as an [`SgdbSource`] ([ADR 0046] § The desktop): search and game
-//! lookup through `GET /api/v1/sgdb/search?term=` and `GET /api/v1/sgdb/games/{id}`. Images are
-//! not served in M6: [`SgdbSource::assets`] and [`SgdbSource::download`] fail with
-//! [`SgdbError::Unsupported`], and the caller uses the user's own key for them.
+//! The server's SGDB proxy as an [`SgdbSource`] ([ADR 0046] § The desktop, [ADR 0090] § SGDB
+//! images through the proxy):
+//!
+//! - search and game lookup: `GET /api/v1/sgdb/search?term=` and `GET /api/v1/sgdb/games/{id}`;
+//! - the asset list of a kind: `GET /api/v1/sgdb/games/{id}/assets?kind=icon|hero`;
+//! - one asset's image: `GET /api/v1/sgdb/games/{id}/assets/{asset_id}/image`.
+//!
+//! The caller picks the best asset of the list with `sgdb::select`, as with the user's own key.
+//! The server's best-image route is not used.
 //!
 //! The server's answer is untrusted like SGDB's own: names lose control characters and are cut
-//! to 256 characters, and a list holds at most 50 games.
+//! to 256 characters, a search keeps at most 50 games, an asset list at most 500 assets (each a
+//! PNG, JPEG or WebP of the asked kind, with an ID and a size), and an image download has the
+//! limits of an SGDB download (20 MiB, 60 s), a `Content-Type` of PNG, JPEG or WebP, and a magic
+//! number that agrees with it.
+//!
+//! **Formats.** The proxy serves no ICO, and its icons can be PNG, JPEG or WebP (SGDB's own
+//! icon list with a key asks for PNG and ICO only). The desktop decodes all three, so an icon
+//! from the proxy may be any of [`PROXY_FORMATS`]; see [`proxy_formats`].
 //!
 //! [ADR 0046]: ../../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
+//! [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 
-use protocol::SgdbGame;
+use std::time::Duration;
+
+use protocol::{SgdbAsset, SgdbAssetKind, SgdbAssets, SgdbGame};
 use reqwest::Method;
-use sgdb::{Asset, AssetKind, DownloadedImage, Game, SgdbError, SgdbFuture, SgdbSource};
+use sgdb::{
+    Asset, AssetKind, DownloadedImage, Game, ImageFormat, SgdbError, SgdbFuture, SgdbSource,
+};
 
 use super::Cloud;
-use super::http::{HttpError, Request};
+use super::http::{Exchange, HttpError, Payload, Request};
 use super::sync::ApiError;
 
 /// The most games of a search answer that are kept.
@@ -21,6 +38,32 @@ const MAX_RESULTS: usize = 50;
 
 /// The longest name kept, as the `sgdb` crate keeps.
 const MAX_NAME_CHARS: usize = 256;
+
+/// The most assets of a list that are kept (as the `sgdb` crate keeps).
+const MAX_ASSETS: usize = 500;
+
+/// The largest asset list that is read.
+const MAX_ASSETS_BODY: usize = 1024 * 1024;
+
+/// The largest image that is read: the cap of an SGDB download (`sgdb::Limits`).
+pub(crate) const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// The time limit of one image download: the limit of an SGDB download (`sgdb::Limits`).
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The image formats of the proxy: PNG, JPEG and WebP, never ICO.
+pub(crate) const PROXY_FORMATS: &[ImageFormat] =
+    &[ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp];
+
+/// The formats an image of `kind` from the proxy may have: [`PROXY_FORMATS`] for both kinds. A
+/// hero has exactly the formats of SGDB's own list. An icon also takes JPEG and WebP (and no ICO):
+/// the proxy lists every PNG, JPEG and WebP icon, and the desktop decodes all three.
+#[must_use]
+pub(crate) const fn proxy_formats(kind: AssetKind) -> &'static [ImageFormat] {
+    match kind {
+        AssetKind::Icon | AssetKind::Hero => PROXY_FORMATS,
+    }
+}
 
 /// The cloud proxy of the account's server. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -123,6 +166,71 @@ fn to_game(game: SgdbGame) -> Option<Game> {
     })
 }
 
+fn wire_kind(kind: AssetKind) -> SgdbAssetKind {
+    match kind {
+        AssetKind::Icon => SgdbAssetKind::Icon,
+        AssetKind::Hero => SgdbAssetKind::Hero,
+    }
+}
+
+/// A PNG, JPEG or WebP format of a MIME type; ICO and anything else are `None`.
+fn proxy_format(mime: &str) -> Option<ImageFormat> {
+    ImageFormat::from_mime(mime).filter(|format| PROXY_FORMATS.contains(format))
+}
+
+/// An asset of the list as the `sgdb` crate's [`Asset`], or `None` for one that is dropped: an ID
+/// of 0 or above `MAX_SGDB_ID`, another kind than asked, a width or height of 0, or a MIME type
+/// other than PNG, JPEG or WebP. It has no URL and a score of 0.
+fn to_asset(asset: SgdbAsset, game_id: u64, kind: AssetKind) -> Option<Asset> {
+    if asset.id == 0 || asset.id > protocol::MAX_SGDB_ID {
+        return None;
+    }
+    if asset.kind != wire_kind(kind) || asset.width == 0 || asset.height == 0 {
+        return None;
+    }
+    let format = proxy_format(&asset.mime)?;
+    Some(Asset {
+        id: asset.id,
+        game_id,
+        kind,
+        width: asset.width,
+        height: asset.height,
+        format,
+        score: 0,
+        url: String::new(),
+    })
+}
+
+fn check_id(id: u64) -> Result<u64, SgdbError> {
+    if id == 0 || id > protocol::MAX_SGDB_ID {
+        return Err(SgdbError::InvalidInput {
+            reason: "The SteamGridDB ID is not valid",
+        });
+    }
+    Ok(id)
+}
+
+/// The checked image of a download: the `Content-Type` and the magic number must both be one of
+/// `allowed`, and the same format.
+fn check_image(
+    content_type: Option<&str>,
+    bytes: Vec<u8>,
+    allowed: &[ImageFormat],
+) -> Result<DownloadedImage, SgdbError> {
+    let declared = content_type
+        .and_then(proxy_format)
+        .filter(|format| allowed.contains(format))
+        .ok_or(SgdbError::BadResponse {
+            reason: "the cloud proxy's image type",
+        })?;
+    match ImageFormat::sniff(&bytes) {
+        Some(format) if format == declared => Ok(DownloadedImage { format, bytes }),
+        _ => Err(SgdbError::BadResponse {
+            reason: "the cloud proxy's image is not the declared type",
+        }),
+    }
+}
+
 impl SgdbSource for CloudSgdb {
     fn search<'a>(&'a self, term: &'a str) -> SgdbFuture<'a, Vec<Game>> {
         Box::pin(async move {
@@ -149,11 +257,7 @@ impl SgdbSource for CloudSgdb {
 
     fn game(&self, id: u64) -> SgdbFuture<'_, Game> {
         Box::pin(async move {
-            if id == 0 || id > protocol::MAX_SGDB_ID {
-                return Err(SgdbError::InvalidInput {
-                    reason: "The SteamGridDB ID is not valid",
-                });
-            }
+            let id = check_id(id)?;
             let path = format!("/api/v1/sgdb/games/{id}");
             let request = Request {
                 method: Method::GET,
@@ -177,18 +281,134 @@ impl SgdbSource for CloudSgdb {
         })
     }
 
-    fn assets(&self, _game_id: u64, _kind: AssetKind) -> SgdbFuture<'_, Vec<Asset>> {
-        Box::pin(async { Err(SgdbError::Unsupported) })
+    fn assets(&self, game_id: u64, kind: AssetKind) -> SgdbFuture<'_, Vec<Asset>> {
+        Box::pin(async move {
+            let game_id = check_id(game_id)?;
+            let path = format!("/api/v1/sgdb/games/{game_id}/assets");
+            let query = [("kind", wire_kind(kind).as_str())];
+            let request = Request {
+                method: Method::GET,
+                path: &path,
+                query: &query,
+                max_body: Some(MAX_ASSETS_BODY),
+            };
+            let list: SgdbAssets = self
+                .cloud
+                .api(&request, None::<&()>)
+                .await
+                .map_err(|e| self.error(e))?;
+            Ok(list
+                .assets
+                .into_iter()
+                .take(MAX_ASSETS)
+                .filter_map(|asset| to_asset(asset, game_id, kind))
+                .collect())
+        })
     }
 
-    fn download<'a>(&'a self, _asset: &'a Asset) -> SgdbFuture<'a, DownloadedImage> {
-        Box::pin(async { Err(SgdbError::Unsupported) })
+    fn download<'a>(&'a self, asset: &'a Asset) -> SgdbFuture<'a, DownloadedImage> {
+        Box::pin(async move {
+            let game_id = check_id(asset.game_id)?;
+            let asset_id = check_id(asset.id)?;
+            let path = format!("/api/v1/sgdb/games/{game_id}/assets/{asset_id}/image");
+            let exchange = Exchange {
+                method: Method::GET,
+                path: &path,
+                query: &[],
+                headers: &[],
+                body: Payload::Empty,
+                max_body: Some(MAX_IMAGE_BYTES),
+                timeout: Some(IMAGE_TIMEOUT),
+            };
+            // A `Content-Length` above the cap fails before the body; a redirect is refused.
+            let answer = self
+                .cloud
+                .exchange(&exchange)
+                .await
+                .map_err(|e| self.error(e))?;
+            check_image(
+                answer.content_type.as_deref(),
+                answer.body,
+                proxy_formats(asset.kind),
+            )
+        })
     }
 }
 
 #[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod fake_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wire(id: u64, kind: SgdbAssetKind, width: u32, height: u32, mime: &str) -> SgdbAsset {
+        SgdbAsset {
+            id,
+            kind,
+            width,
+            height,
+            mime: mime.to_owned(),
+        }
+    }
+
+    #[test]
+    fn assets_of_another_kind_or_format_are_dropped() {
+        let icon = to_asset(
+            wire(3, SgdbAssetKind::Icon, 8, 9, "image/png"),
+            7,
+            AssetKind::Icon,
+        )
+        .expect("icon");
+        assert_eq!(
+            icon,
+            Asset {
+                id: 3,
+                game_id: 7,
+                kind: AssetKind::Icon,
+                width: 8,
+                height: 9,
+                format: ImageFormat::Png,
+                score: 0,
+                url: String::new(),
+            }
+        );
+        let dropped = [
+            wire(3, SgdbAssetKind::Hero, 8, 8, "image/png"),
+            wire(3, SgdbAssetKind::Icon, 8, 8, "image/x-icon"),
+            wire(3, SgdbAssetKind::Icon, 8, 8, "image/svg+xml"),
+            wire(3, SgdbAssetKind::Icon, 8, 8, ""),
+            wire(3, SgdbAssetKind::Icon, 0, 8, "image/png"),
+            wire(3, SgdbAssetKind::Icon, 8, 0, "image/png"),
+            wire(0, SgdbAssetKind::Icon, 8, 8, "image/png"),
+            wire(
+                protocol::MAX_SGDB_ID + 1,
+                SgdbAssetKind::Icon,
+                8,
+                8,
+                "image/png",
+            ),
+        ];
+        for asset in dropped {
+            assert!(
+                to_asset(asset.clone(), 7, AssetKind::Icon).is_none(),
+                "{asset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_image_must_match_its_type_and_the_kind() {
+        let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0];
+        let image = check_image(Some("image/png"), png.clone(), PROXY_FORMATS).expect("png");
+        assert_eq!(image.format, ImageFormat::Png);
+        assert!(check_image(None, png.clone(), PROXY_FORMATS).is_err());
+        assert!(check_image(Some("image/jpeg"), png.clone(), PROXY_FORMATS).is_err());
+        assert!(check_image(Some("image/png"), png, &[ImageFormat::Jpeg]).is_err());
+        assert_eq!(proxy_formats(AssetKind::Icon), PROXY_FORMATS);
+        assert_eq!(proxy_formats(AssetKind::Hero), PROXY_FORMATS);
+    }
 
     #[test]
     fn years_become_the_first_of_january() {

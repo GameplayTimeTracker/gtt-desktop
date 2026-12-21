@@ -309,6 +309,11 @@ impl CloudClient {
             let status = response.status();
             let retry_after = retry_after(response.headers());
             let upload_offset = upload_offset(response.headers());
+            let content_type = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             if status.is_redirection() {
                 tracing::warn!(status = status.as_u16(), "the server sent a redirect");
                 return Err(HttpError::BadResponse);
@@ -326,16 +331,18 @@ impl CloudClient {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            Ok((status, retry_after, upload_offset, bytes))
+            Ok((status, retry_after, upload_offset, content_type, bytes))
         };
         let timeout = spec.timeout.unwrap_or(self.limits.timeout);
-        let (status, retry_after, upload_offset, bytes) = tokio::time::timeout(timeout, exchange)
-            .await
-            .map_err(|_| HttpError::Network)??;
+        let (status, retry_after, upload_offset, content_type, bytes) =
+            tokio::time::timeout(timeout, exchange)
+                .await
+                .map_err(|_| HttpError::Network)??;
         if status.is_success() {
             return Ok(Answer {
                 status: status.as_u16(),
                 upload_offset,
+                content_type,
                 body: bytes,
             });
         }
@@ -536,6 +543,8 @@ pub(crate) struct Answer {
     pub(crate) status: u16,
     /// The `Upload-Offset` header, when it is a number.
     pub(crate) upload_offset: Option<u64>,
+    /// The `Content-Type` header, when it is visible ASCII; untrusted.
+    pub(crate) content_type: Option<String>,
     pub(crate) body: Vec<u8>,
 }
 

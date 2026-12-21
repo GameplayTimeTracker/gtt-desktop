@@ -17,13 +17,17 @@ import SgdbMatchSection from './SgdbMatchSection.vue'
 const props = defineProps<{ game: GameDetail }>()
 const emit = defineEmits<{ changed: [] }>()
 
-/** Whether an SGDB API key is saved. `null` until the status is known; the SGDB parts stay hidden until it is `true`. */
-const hasKey = ref<boolean | null>(null)
+/**
+ * Whether SteamGridDB can be asked: an API key is saved, or the cloud account's server has the SGDB proxy on.
+ * `null` until it is known; the SGDB parts stay hidden until it is `true`.
+ */
+const hasSgdb = ref<boolean | null>(null)
 onMounted(async () => {
   try {
-    hasKey.value = (await unwrap(commands.secretsSgdbKeyStatus())).set
+    const { key, proxy } = await unwrap(commands.assetsSgdbAvailable())
+    hasSgdb.value = key || proxy
   } catch {
-    hasKey.value = false // A status that cannot be read is no key: the Settings page shows the reason.
+    hasSgdb.value = false // A status that cannot be read is no source: the Settings page shows the reason.
   }
 })
 
@@ -82,7 +86,7 @@ const menuItems = computed(() => [
       : 'Hero image from the icon (needs an icon)',
     disabled: !props.game.icon_file,
   },
-  ...(hasKey.value === true
+  ...(hasSgdb.value === true
     ? [{ id: 'sgdb_full', label: 'Icon and hero image from SteamGridDB' }]
     : []),
 ])
@@ -202,7 +206,7 @@ const heroLabel = computed(() =>
         @select="refresh"
       />
     </div>
-    <p v-if="hasKey === false" class="muted">
+    <p v-if="hasSgdb === false" class="muted">
       To download images from SteamGridDB, save an API key in
       <RouterLink to="settings">Settings</RouterLink>.
     </p>
@@ -211,7 +215,7 @@ const heroLabel = computed(() =>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
-    <SgdbMatchSection v-if="hasKey === true" :game="game" @changed="emit('changed')" />
+    <SgdbMatchSection v-if="hasSgdb === true" :game="game" @changed="emit('changed')" />
   </section>
 </template>
 

@@ -25,11 +25,9 @@ afterEach(() => {
   resetStores()
 })
 
-async function open(game = detail({ name: 'Hades' }), key = true): Promise<void> {
+async function open(game = detail({ name: 'Hades' }), key = true, proxy = false): Promise<void> {
   commands.gamesGet.mockResolvedValue(ok(game))
-  commands.secretsSgdbKeyStatus.mockResolvedValue(
-    ok({ set: key, storage: key ? ('keyring' as const) : null }),
-  )
+  commands.assetsSgdbAvailable.mockResolvedValue(ok({ key, proxy }))
   app = await mountApp('/games/g1')
 }
 
@@ -53,11 +51,16 @@ describe('without an API key', () => {
     expect(commands.assetsSgdbSearch).not.toHaveBeenCalled()
   })
 
-  it('stays hidden when the key status cannot be read', async () => {
+  it('stays hidden when the sources cannot be read', async () => {
     commands.gamesGet.mockResolvedValue(ok(detail()))
-    commands.secretsSgdbKeyStatus.mockResolvedValue(fail('secrets.unavailable', 'No keyring'))
+    commands.assetsSgdbAvailable.mockResolvedValue(fail('secrets.unavailable', 'No keyring'))
     app = await mountApp('/games/g1')
     expect(match()).toBeNull()
+  })
+
+  it('is on the page when the cloud proxy is on', async () => {
+    await open(detail({ sgdb_id: null }), false, true)
+    expect(matchText()).toContain('This game has no SteamGridDB match.')
   })
 })
 

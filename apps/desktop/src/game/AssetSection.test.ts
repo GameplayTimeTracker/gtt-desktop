@@ -25,11 +25,9 @@ afterEach(() => {
   resetStores()
 })
 
-async function open(game = detail({ name: 'Hades' }), key = false): Promise<void> {
+async function open(game = detail({ name: 'Hades' }), key = false, proxy = false): Promise<void> {
   commands.gamesGet.mockResolvedValue(ok(game))
-  commands.secretsSgdbKeyStatus.mockResolvedValue(
-    ok({ set: key, storage: key ? ('keyring' as const) : null }),
-  )
+  commands.assetsSgdbAvailable.mockResolvedValue(ok({ key, proxy }))
   app = await mountApp('/games/g1')
 }
 
@@ -115,7 +113,7 @@ describe('refreshing', () => {
 
   it('offers SteamGridDB only when an API key is saved', async () => {
     await open(detail(), false)
-    expect(commands.secretsSgdbKeyStatus).toHaveBeenCalled()
+    expect(commands.assetsSgdbAvailable).toHaveBeenCalled()
     await button('Refresh images').trigger('click')
     expect(hasButton(/SteamGridDB/)).toBe(false)
     expect(text(section())).toContain(
@@ -131,6 +129,22 @@ describe('refreshing', () => {
     await refreshWith('Icon and hero image from SteamGridDB')
     expect(commands.assetsRefresh).toHaveBeenCalledWith('g1', 'sgdb_full')
     expect(text(section())).toContain('Updated the icon and the hero image.')
+  })
+
+  it('offers SteamGridDB through the cloud proxy without an API key', async () => {
+    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: true, hero_updated: true }))
+    await open(detail(), false, true)
+    expect(text(section())).not.toContain('save an API key')
+    await refreshWith('Icon and hero image from SteamGridDB')
+    expect(commands.assetsRefresh).toHaveBeenCalledWith('g1', 'sgdb_full')
+  })
+
+  it('hides SteamGridDB when the sources cannot be read', async () => {
+    commands.gamesGet.mockResolvedValue(ok(detail()))
+    commands.assetsSgdbAvailable.mockResolvedValue(fail('internal.database', 'Database error'))
+    app = await mountApp('/games/g1')
+    await button('Refresh images').trigger('click')
+    expect(hasButton(/SteamGridDB/)).toBe(false)
   })
 
   it('says when nothing changed', async () => {

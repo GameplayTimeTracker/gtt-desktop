@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The SteamGridDB match picker (ADR 0005, ADR 0020). The match is the game's identity for shared stats later, so
 // the page never sets it by itself: the user searches, picks one result, and reads the wrong-pick warning before
-// the page calls `assets_set_sgdb_id`. A refresh by name never stores an ID. Shown only when an API key is saved.
+// the page calls `assets_set_sgdb_id`. A refresh by name never stores an ID. Shown only when an API key is saved or
+// the cloud account's server has the SGDB proxy on.
 import CheckIcon from '@gtt/ui/icons/check.svg?component'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import XIcon from '@gtt/ui/icons/x.svg?component'

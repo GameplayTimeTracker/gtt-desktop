@@ -47,7 +47,7 @@
 use std::collections::BTreeMap;
 
 use desktop_core::Core;
-use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbCandidate};
+use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbAvailable, SgdbCandidate};
 use desktop_core::backups::{
     BackupConfig, BackupConfigPatch, BackupsRootInfo, ConfigUpdateOutcome, RestoreOutcome,
     RestorePreview, RootChangeOutcome, Snapshot, SnapshotCreated, SnapshotDeleteOutcome,
@@ -129,6 +129,7 @@ pub(crate) fn collect() -> Commands<Wry> {
         assets_clear,
         assets_sgdb_search,
         assets_set_sgdb_id,
+        assets_sgdb_available,
         stats_daily,
         stats_totals,
         sessions_list,
@@ -611,6 +612,13 @@ pub(crate) async fn assets_sgdb_search(
     query: String,
 ) -> IpcResult<Vec<SgdbCandidate>> {
     ipc(core.assets().sgdb_search(&query).await)
+}
+
+/// Which SteamGridDB sources there are: a stored API key, and the cloud account's SGDB proxy. The
+/// game page shows its SteamGridDB refresh and match section when either is there. Never the key.
+#[tauri::command]
+pub(crate) async fn assets_sgdb_available(core: State<'_, Core>) -> IpcResult<SgdbAvailable> {
+    ipc(Ok(core.assets().sgdb_available().await))
 }
 
 /// Sets the game's SteamGridDB ID from the user's explicit pick, or removes it with `null`. It is

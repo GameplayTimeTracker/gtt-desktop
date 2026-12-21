@@ -51,6 +51,7 @@ pub const COMMANDS: &[&str] = &[
     "assets_clear",
     "assets_sgdb_search",
     "assets_set_sgdb_id",
+    "assets_sgdb_available",
     "stats_daily",
     "stats_totals",
     "sessions_list",

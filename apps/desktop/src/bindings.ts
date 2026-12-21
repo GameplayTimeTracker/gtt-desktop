@@ -140,6 +140,11 @@ export const commands = {
 	 */
 	assetsSetSgdbId: (gameId: GameId, sgdbId: number | null, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_set_sgdb_id", { gameId, sgdbId }, options)),
 	/**
+	 * Which SteamGridDB sources there are: a stored API key, and the cloud account's SGDB proxy. The
+	 * game page shows its SteamGridDB refresh and match section when either is there. Never the key.
+	 */
+	assetsSgdbAvailable: (options?: InvokeOptions) => typedError<SgdbAvailable, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_available", undefined, options)),
+	/**
 	 * Playtime per local day from `from` to `to` (`YYYY-MM-DD`, both included, at most 366 days) in
 	 * the IANA zone `time_zone`, for every game or for `game_id` only (ADR 0022). A running session
 	 * counts up to the returned `as_of`.
@@ -2570,7 +2575,7 @@ export type PurgeOutcome = "purged" |
 export type RefreshMode = 
 /**
  *  Icon and hero from SteamGridDB: by `game.sgdb_id` if set, else the top search result for
- *  the game's name. Needs the user's API key.
+ *  the game's name. Needs the cloud proxy or the user's API key.
  */
 "sgdb_full" | 
 /**  A hero made from the game's current icon. */
@@ -2809,6 +2814,17 @@ export type SettingsStatus =
 "too_large" | 
 /**  Not a regular file, or it could not be read. */
 "unreadable";
+
+/**
+ *  Which SteamGridDB sources the desktop has (`assets_sgdb_available`): the game page shows its
+ *  SGDB refresh and match section when either is `true`.
+ */
+export type SgdbAvailable = {
+	/**  The user stored an API key. */
+	key: boolean,
+	/**  The cloud account is `active` and its server has the SGDB proxy on. */
+	proxy: boolean,
+};
 
 /**
  *  A SteamGridDB search result, for the user to pick the game's identity from. Never holds the

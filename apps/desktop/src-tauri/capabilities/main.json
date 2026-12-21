@@ -45,6 +45,7 @@
     "allow-assets-clear",
     "allow-assets-sgdb-search",
     "allow-assets-set-sgdb-id",
+    "allow-assets-sgdb-available",
     "allow-stats-daily",
     "allow-stats-totals",
     "allow-sessions-list",

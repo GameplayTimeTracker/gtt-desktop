@@ -773,10 +773,14 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
 
 1. **SteamGridDB** (`assets_refresh` with the mode `sgdb_full`). The core uses `game.sgdb_id` if one is set; otherwise it
    searches by the game's name and takes the top result. It downloads the best icon and the best hero; each one that
-   fails leaves the other. It asks SGDB only when the user's API key is stored (`sgdb.no_key` otherwise); the cloud
-   proxy serves images since S3 (the desktop uses it in D2) ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). From M6, `assets_sgdb_search`
-   and the game lookup go through the connected cloud proxy first when `server-info.sgdb_proxy` is `true`, then the
-   user's key ([ADR 0046]). **A name search never stores
+   fails leaves the other. The sources are the connected cloud proxy when `server-info.sgdb_proxy` is `true`, then the
+   user's API key, then none (`sgdb.no_key`) ([ADR 0046], [ADR 0090], [cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)).
+   `assets_sgdb_search`, the game lookup, the asset lists and the image downloads all take this order. A proxy failure
+   other than `sgdb.not_found` or `sgdb.invalid_input` falls back to the key, for the images the proxy did not
+   deliver. Through the proxy, the core reads the list of each kind (at most 500 assets, at most 1 MiB), picks the
+   best with `sgdb::select` as with the key, and downloads it (at most 20 MiB in 60 s; the `Content-Type` and the magic
+   number must both be PNG, JPEG or WebP and agree). The proxy serves no ICO; an icon from it may be PNG, JPEG or
+   WebP. `assets_sgdb_available()` returns `{ key, proxy }`. **A name search never stores
    `sgdb_id`**: only the user's explicit pick does (`assets_sgdb_search`, then `assets_set_sgdb_id`), because the ID
    is the game's identity for shared stats ([ADR 0005], [ADR 0020]). The UI warns that a wrong pick attaches the game
    to the wrong shared stats.
@@ -830,9 +834,9 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
 
 **After a game is added** (`Games::create_from_picked`, for an executable or a shortcut), the core runs the automatic
 choice in the background, `Assets::populate_new_game(game_id, hint)`. It first stores the shortcut's icon hint, if
-there is one and it passes the checks. Then, with `assets.prefer_sgdb` on and a key stored: SGDB, then the local icon
-and the generated hero for what SGDB did not have. Otherwise: the local icon and the generated hero, then SGDB (with a
-key) for what is still missing, so a game that starts through a URI or a wrapper still gets SGDB images. A source that
+there is one and it passes the checks. Then, with `assets.prefer_sgdb` on and an SGDB source (the cloud proxy or a
+stored key): SGDB, then the local icon and the generated hero for what SGDB did not have. Otherwise: the local icon and
+the generated hero, then SGDB (with a source) for what is still missing, so a game that starts through a URI or a wrapper still gets SGDB images. A source that
 fails is logged and skipped.
 
 The refresh options from v2 (`Full SGDB`, `Hero Local`, `Icon Local`) map to `assets_refresh(mode)`. The user can
@@ -843,11 +847,11 @@ WebP, ICO) and takes no path from the page ([ADR 0014]). `assets_clear(game_id, 
 its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
 
 - **Refresh images** (a menu): *Icon from the program* (`icon_from_exe`), *Hero image from the icon*
-  (`hero_from_icon`, needs an icon) and, only when an API key is stored, *Icon and hero image from SteamGridDB*
-  (`sgdb_full`). The page learns whether a key is stored from `secrets_sgdb_key_status`. Without a key, it points to
+  (`hero_from_icon`, needs an icon) and, only when an API key is stored or the cloud proxy is on, *Icon and hero image
+  from SteamGridDB* (`sgdb_full`). The page learns both from `assets_sgdb_available`. Without either, it points to
   Settings.
 - **Choose icon… / Choose hero image…** (`assets_set_custom_via_picker`) and **Remove** (`assets_clear`).
-- **SteamGridDB match**, shown only with a key: the user searches (`assets_sgdb_search`, by default for the game's
+- **SteamGridDB match**, shown only with a key or the cloud proxy: the user searches (`assets_sgdb_search`, by default for the game's
   name), chooses a result, and **reads the wrong-pick warning before** the page calls `assets_set_sgdb_id`
   ([ADR 0005], [ADR 0020]). The same step offers to download the match's images (a checkbox, checked), because setting
   the ID fetches none. A match can also be removed. The page never sets an ID on its own.

@@ -1228,14 +1228,14 @@ async fn sgdb_search_uses_the_cloud_proxy_then_the_own_key_then_none() {
             .code(),
         "sgdb.not_found"
     );
-    // Proxy images are not served: the source says so.
+    // Proxy images: an unknown game has none (proxy_tests.rs has the rest).
     let proxy = super::CloudSgdb::new(core.cloud().clone());
     assert_eq!(
         sgdb::SgdbSource::assets(&proxy, 1, sgdb::AssetKind::Icon)
             .await
-            .expect_err("unsupported")
+            .expect_err("unknown")
             .code(),
-        "sgdb.unsupported"
+        "sgdb.not_found"
     );
 
     // The admin turned the proxy off: back to the own key.

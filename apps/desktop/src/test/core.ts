@@ -88,6 +88,7 @@ const COMMAND_NAMES = [
   'assetsClear',
   'assetsSgdbSearch',
   'assetsSetSgdbId',
+  'assetsSgdbAvailable',
   'statsDaily',
   'statsTotals',
   'sessionsList',
@@ -201,6 +202,7 @@ export function resetCore(): void {
   commands.cloudRestorableUserGames.mockResolvedValue(ok([]))
   commands.cloudConnectCancel.mockResolvedValue(undefined)
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
+  commands.assetsSgdbAvailable.mockResolvedValue(ok({ key: false, proxy: false }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))
   commands.themesList.mockResolvedValue(ok(builtinThemes()))
 }
