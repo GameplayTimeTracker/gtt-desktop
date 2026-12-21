@@ -6,8 +6,8 @@ import CardPlayButton from './CardPlayButton.vue'
 import CardStats from './CardStats.vue'
 import { useGameCard, type GameCardProps } from './useGameCard'
 
-// The wide row (v2's horizontal card): the icon and the text on the left, the hero fading in on the right, with the
-// Play button on top of it. The text never reaches the hero, so its contrast never depends on an image.
+// The wide row (v2's horizontal card): the icon and the text on the left, the hero fading in over the right half, with
+// the Play button on top of it (ADR 0093). The text never reaches the hero, so its contrast never depends on an image.
 const props = defineProps<GameCardProps>()
 const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, play } =
   useGameCard(props)
@@ -41,7 +41,7 @@ const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, pla
 
 <style scoped>
 .card {
-  --hero-width: min(14rem, 38%);
+  --hero-width: min(30rem, 50%);
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--hero-width);

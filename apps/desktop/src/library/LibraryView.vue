@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import ChartIcon from '@gtt/ui/icons/chart.svg?component'
 import PlusIcon from '@gtt/ui/icons/plus.svg?component'
+import SettingsIcon from '@gtt/ui/icons/settings.svg?component'
 import { computed, ref } from 'vue'
 import { useGames } from '../stores'
 import { useCoarseNow } from '../stores/now'
@@ -25,8 +27,15 @@ const heading = ref<HTMLElement | null>(null)
       <h1 ref="heading" tabindex="-1">Library</h1>
       <div class="page-header__actions">
         <CloudIndicator />
-        <RouterLink to="stats">Stats</RouterLink>
-        <RouterLink to="settings">Settings</RouterLink>
+        <!-- Places to go, so links; they look like buttons, because they stand beside one (ADR 0093). -->
+        <RouterLink class="btn btn--quiet" to="stats">
+          <ChartIcon class="icon" aria-hidden="true" />
+          Stats
+        </RouterLink>
+        <RouterLink class="btn btn--quiet" to="settings">
+          <SettingsIcon class="icon" aria-hidden="true" />
+          Settings
+        </RouterLink>
         <button type="button" class="btn" :disabled="add.state.busy" @click="add.pick">
           <PlusIcon class="icon" />
           Add game
@@ -114,7 +123,7 @@ const heading = ref<HTMLElement | null>(null)
 .page-header__actions {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 0.5rem;
 }
 
 .empty {

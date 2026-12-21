@@ -159,13 +159,19 @@ Settings → Layout is a radio group that writes the setting through the core.
 
 | Layout       | Card                                                          | Grid                       | Hero                                              |
 |--------------|---------------------------------------------------------------|----------------------------|---------------------------------------------------|
-| `horizontal` | A wide row: icon, text, and the Play button on the right      | One column                 | Fades in on the right of the row                  |
+| `horizontal` | A wide row: icon, text, and the Play button on the right      | One column                 | Fades in over the right half of the row           |
 | `vertical`   | A tall tile: hero on top, the icon on its lower edge, text, Play | Tiles side by side       | Fades out toward the bottom of its band           |
 | `compact`    | One dense line: small icon, name, playtime, Play              | One column, small gap      | None                                              |
 
 Every card shows the icon (`GameIcon`, with the initial of the name as fallback), the name, the playtime and the last
 played time, the running state with the live clock, and the Play action (`usePlay`: the page sends only the game's id,
-[ADR 0018]). A failed launch shows as a message on the card.
+[ADR 0018]). A failed launch shows as a message on the card. Play is a primary button ([ADR 0093]).
+
+- **Columns that line up** ([ADR 0093]). `CardStats` shows Playtime and Last played as two columns of a fixed width,
+  each a small label over its value, so that the values line up from card to card whatever their length. The vertical
+  tile is too narrow for two columns: there each stat is a row, the label on the left and the value on the right. The
+  compact row puts the Playing badge under the name, so that it does not push the columns.
+- **A game without an icon** has one tile in every layout and theme: its initial in `buttonText` on a `button` tile.
 
 - **Structure.** A card is a `div` with a link to the game page and a separate Play button, because a button must not
   sit inside a link. The link's stretched `::after` makes the whole card its click target, and the button stays above
@@ -249,9 +255,10 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
 - **Games that need identifying** (`cloud_games_unidentified`): each opens the Identify game dialog.
 - **Sync details** (`cloud_rejections`): the rows the server refused, with their code in words and the time.
 
-**The header indicator** (`CloudIndicator`) is a link in the header of the library page. It says "N changes waiting"
-while N is above 0, and "Re-pair needed" while the status is `needs_reauth`. It shows nothing otherwise, and links to
-this section. It reads `cloud_status` and updates on `cloud-sync-changed`.
+**The header indicator** (`CloudIndicator`) is an icon link in the header of the library page ([ADR 0093]). While N is
+above 0 it shows a cloud icon named "N changes waiting"; while the status is `needs_reauth` it shows an alert icon in
+`buttonNegative`, named "Re-pair needed". The name is also its tooltip. It shows nothing otherwise, and links to this
+section. It reads `cloud_status` and updates on `cloud-sync-changed`.
 
 **The Identify game dialog** is a modal dialog in the page, with the keyboard rules of the missing program dialog
 ([ADR 0045]). Before any pick it says plainly that a wrong or missing identification attaches the game to the wrong

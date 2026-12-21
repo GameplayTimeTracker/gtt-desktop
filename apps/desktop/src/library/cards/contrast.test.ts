@@ -41,8 +41,11 @@ const DRAWN: readonly Pair[] = [
   ['colors.focusRing', 'colors.cardStart', 'the focus ring of the Play button, on the card'],
   ['colors.focusRing', 'colors.cardEnd', 'the focus ring of the Play button, on the card'],
   ['colors.focusRing', 'colors.background', 'the focus ring around a card, on the page'],
-  ['colors.buttonText', 'colors.buttonPositive', 'the Play button'],
-  ['colors.textMuted', 'colors.surface', 'the first letter of a game without an icon'],
+  [
+    'colors.buttonText',
+    'colors.button',
+    'the Play button, and the letter tile of a game without an icon',
+  ],
   ['colors.text', 'colors.background', 'the message that a launch failed'],
 ]
 

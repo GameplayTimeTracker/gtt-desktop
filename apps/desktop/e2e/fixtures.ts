@@ -273,6 +273,8 @@ export interface Scenario {
   cloud?: boolean
   legacy?: boolean
   running?: boolean
+  /** The server refuses this computer: the library shows Re-pair needed. */
+  reauth?: boolean
 }
 
 /** The fixture table for one scenario. */
@@ -283,6 +285,7 @@ export function fixturesFor({
   cloud = true,
   legacy = false,
   running: run = true,
+  reauth = false,
 }: Scenario = {}): FakeCore {
   const themeId = scheme === 'dark' ? DARK_ID : LIGHT_ID
   const list = empty ? [] : games
@@ -339,7 +342,7 @@ export function fixturesFor({
               snapshot_count: 2,
             },
           ],
-      cloud_status: cloud ? cloudStatus : null,
+      cloud_status: cloud ? { ...cloudStatus, status: reauth ? 'needs_reauth' : 'active' } : null,
       cloud_games_unidentified:
         cloud && !empty ? [{ game_id: games[8]!.id, name: games[8]!.name }] : [],
       cloud_rejections: [],

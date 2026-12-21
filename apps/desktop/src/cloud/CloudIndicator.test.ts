@@ -26,11 +26,11 @@ describe('the header indicator', () => {
   it('shows the waiting changes at start and follows cloud-sync-changed', async () => {
     commands.cloudStatus.mockResolvedValue(ok(cloudStatus({ pending_changes: 1 })))
     app = await mountApp('/')
-    expect(indicator()?.textContent).toBe('1 change waiting')
+    expect(indicator()?.getAttribute('aria-label')).toBe('1 change waiting')
     commands.cloudStatus.mockResolvedValue(ok(cloudStatus({ pending_changes: 5 })))
     emit('cloud-sync-changed', { pending: 5 })
     await flushPromises()
-    expect(indicator()?.textContent).toBe('5 changes waiting')
+    expect(indicator()?.getAttribute('aria-label')).toBe('5 changes waiting')
     commands.cloudStatus.mockResolvedValue(ok(cloudStatus({ pending_changes: 0 })))
     emit('cloud-sync-changed', { pending: 0 })
     await flushPromises()
@@ -42,7 +42,7 @@ describe('the header indicator', () => {
       ok(cloudStatus({ status: 'needs_reauth', pending_changes: 2 })),
     )
     app = await mountApp('/')
-    expect(indicator()?.textContent).toBe('Re-pair needed')
+    expect(indicator()?.getAttribute('aria-label')).toBe('Re-pair needed')
     await link('Re-pair needed').trigger('click')
     await flushPromises()
     expect(app.router.route.name).toBe('settings')

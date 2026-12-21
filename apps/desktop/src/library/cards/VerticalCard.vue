@@ -69,7 +69,7 @@ const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, pla
 
 .card__hero {
   flex: none;
-  height: 8rem;
+  height: 10rem;
 }
 
 .card__link {
@@ -130,10 +130,26 @@ const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, pla
   overflow-wrap: anywhere;
 }
 
+/*
+ * The tile is too narrow for two columns: each stat is a row, the label on the left and the value on the right, so
+ * the values line up from tile to tile.
+ */
+.card__body {
+  align-self: stretch;
+}
+
 .card__body :deep(.stats) {
   flex-direction: column;
-  align-items: center;
-  gap: 0.125rem;
+  align-self: stretch;
+  gap: 0.25rem;
+}
+
+.card__body :deep(.stats__item) {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: auto;
 }
 
 .card__play {

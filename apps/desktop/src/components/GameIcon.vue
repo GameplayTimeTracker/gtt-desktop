@@ -16,7 +16,7 @@ const initial = computed(() => initialOf(props.name))
 </script>
 
 <template>
-  <span class="game-icon" aria-hidden="true">
+  <span class="game-icon" :class="{ 'game-icon--initial': !url || failed }" aria-hidden="true">
     <img v-if="url && !failed" class="game-icon__image" :src="url" alt="" @error="failed = true" />
     <span v-else class="game-icon__initial">{{ initial }}</span>
   </span>
@@ -30,7 +30,14 @@ const initial = computed(() => initialOf(props.name))
   justify-content: center;
   overflow: hidden;
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+}
+
+/*
+ * A game without an icon: the first letter on a tile of the primary button color, the same in every layout and
+ * theme (ADR 0093). `buttonText` on `button` is in the contrast table, and the tile stands out from any card.
+ */
+.game-icon--initial {
+  background: var(--color-button);
 }
 
 .game-icon__image {
@@ -40,8 +47,7 @@ const initial = computed(() => initialOf(props.name))
 }
 
 .game-icon__initial {
-  /* The tile has its own surface background: `textMuted` on `surface` is in the contrast table. */
-  color: var(--color-text-muted);
+  color: var(--color-button-text);
   font-size: 1.5rem;
   font-weight: 700;
 }

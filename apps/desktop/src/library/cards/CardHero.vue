@@ -47,21 +47,26 @@ watch(url, () => (failed.value = false))
  * token. The card's own gradient shows through where the mask is transparent.
  */
 .hero {
+  position: relative;
   display: block;
   overflow: hidden;
   /* The default hero, behind the image. `--hero-default` is set from `DEFAULT_HERO`. */
   background: var(--hero-default);
 }
 
+/* Long fades (ADR 0093): the image shows over a large part of the card and melts into it. */
 .hero--left {
-  mask-image: linear-gradient(to right, transparent, black 60%);
+  mask-image: linear-gradient(to right, transparent 5%, black 90%);
 }
 
 .hero--bottom {
-  mask-image: linear-gradient(to bottom, black 35%, transparent);
+  mask-image: linear-gradient(to bottom, black 15%, transparent 95%);
 }
 
+/* Out of the flow: the card's text sets its height, never the image's own size. */
 .hero__image {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;

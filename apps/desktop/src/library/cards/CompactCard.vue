@@ -5,8 +5,8 @@ import CardPlayButton from './CardPlayButton.vue'
 import CardStats from './CardStats.vue'
 import { useGameCard, type GameCardProps } from './useGameCard'
 
-// The dense one-line row (v2's compact card): no hero, and a small icon. The text wraps under the name when the
-// window is narrow.
+// The dense one-line row (v2's compact card): no hero, and a small icon. The Playing badge sits under the name, so the
+// stats columns line up from row to row. They wrap under the name when the window is narrow.
 const props = defineProps<GameCardProps>()
 const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, play } =
   useGameCard(props)
@@ -17,9 +17,11 @@ const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, pla
     <RouterLink class="card__link" to="game" :params="{ id: game.id }">
       <GameIcon class="card__tile" :name="game.name" :file="game.icon_file" />
       <span class="card__body">
-        <span class="card__name">{{ game.name }}</span>
+        <span class="card__title">
+          <span class="card__name">{{ game.name }}</span>
+          <RunningBadge v-if="running" :seconds="elapsedSeconds" />
+        </span>
         <CardStats :playtime="playtime" :last-played="lastPlayed" />
-        <RunningBadge v-if="running" :seconds="elapsedSeconds" />
       </span>
     </RouterLink>
     <CardPlayButton
@@ -108,12 +110,20 @@ const { running, elapsedSeconds, playtime, lastPlayed, playing, playErrorId, pla
   flex: 1;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.125rem 1.25rem;
+  gap: 0.25rem 1.5rem;
+  min-width: 0;
+}
+
+.card__title {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
   min-width: 0;
 }
 
 .card__name {
-  flex: 1 1 10rem;
   font-weight: 700;
   overflow-wrap: anywhere;
 }

@@ -17,7 +17,7 @@ const emit = defineEmits<{ play: [] }>()
 <template>
   <button
     type="button"
-    class="btn btn--positive play"
+    class="btn play"
     :disabled="busy || running"
     :aria-label="`Play ${name}`"
     :aria-describedby="describedBy"

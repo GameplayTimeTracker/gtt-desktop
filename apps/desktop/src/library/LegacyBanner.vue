@@ -72,7 +72,7 @@ function close(): void {
         <button type="button" class="btn btn--quiet" @click="close">Close</button>
       </div>
     </section>
-    <section v-else class="notice legacy__offer" :aria-labelledby="textId">
+    <section v-else class="panel legacy__offer" :aria-labelledby="textId">
       <p :id="textId">{{ found }}</p>
       <p v-if="detection?.supported" class="muted">
         <template v-if="detection.has_settings">
@@ -104,10 +104,13 @@ function close(): void {
   gap: 0.75rem;
 }
 
+/* A rounded panel like the cards, with no stripe (ADR 0093). */
 .legacy__offer {
-  display: flex;
-  flex-direction: column;
   gap: 0.5rem;
+}
+
+.legacy__offer > p {
+  margin: 0;
 }
 
 .legacy__done {

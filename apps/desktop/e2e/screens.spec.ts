@@ -68,6 +68,12 @@ for (const scheme of ['dark', 'light'] as const) {
       await shoot(page, errors, `${scheme}/library-legacy-offer`)
     })
 
+    test('library, re-pair needed', async ({ page }) => {
+      const errors = await openApp(page, scheme, { reauth: true })
+      await page.getByRole('link', { name: 'Re-pair needed' }).hover()
+      await shoot(page, errors, `${scheme}/library-reauth`, false)
+    })
+
     test('game page', async ({ page }) => {
       const errors = await openApp(page, scheme)
       await openGame(page, games[0]!.name)
