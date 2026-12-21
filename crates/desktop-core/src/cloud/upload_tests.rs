@@ -616,16 +616,18 @@ async fn an_offset_mismatch_goes_on_from_the_servers_offset() {
 async fn a_chunk_that_times_out_halves_the_chunk_size_for_the_run() {
     assert_eq!(MIN_CHUNK, kib(256));
     let data = bytes(len(kib(256 * 9)), 12);
+    // The chunk limit leaves a wide margin over a quick answer of a debug build on a busy machine,
+    // so that only the delayed answer times out.
     let fx = fixture_with(
         &[("slot.sav", &data)],
-        timing_with(Duration::from_secs(600), Duration::from_millis(500)),
+        timing_with(Duration::from_secs(600), Duration::from_millis(1500)),
     )
     .await;
     fx.server.with(|s| {
         s.set_chunk_size(kib(1024));
         s.saves
             .patch_answer_delays
-            .push_back(Duration::from_millis(2000));
+            .push_back(Duration::from_millis(5000));
     });
     let snap = fx.snapshot().await;
     let report = run(&fx.cloud).await;
