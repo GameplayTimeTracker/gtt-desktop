@@ -83,7 +83,8 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0075 | [Presence: an idempotent PUT with a 3-minute staleness, an SSE feed with a snapshot and start and end events, NOTIFY sent in the write's transaction, and streams that end after 5 minutes](0075-presence-the-sse-feed-and-the-relay-between-replicas.md) | Accepted, amended by 0079 |
 | 0076 | [Public profiles, shared game stats and rankings: eligibility read fresh on every request, a per-replica cache of the sums with single-flight, the top 100 and the caller, and a source test that keeps `all_*` out](0076-public-profiles-shared-game-stats-and-rankings.md) | Accepted |
 | 0077 | [Disabling and deleting users as built: one lock for disable, delete and cancel, the self-delete under the login limits, an hourly purge in two steps, and tombstones that no route shows](0077-disabling-and-deleting-users-as-built.md) | Accepted, amended by 0079 |
-| 0078 | [The S2 web UI: privacy, the feed with one stream per browser and a lease where Web Locks are missing, public profiles, rankings, and account deletion](0078-the-s2-web-ui.md) | Accepted |
+| 0078 | [The S2 web UI: privacy, the feed with one stream per browser and a lease where Web Locks are missing, public profiles, rankings, and account deletion](0078-the-s2-web-ui.md) | Accepted, amended by 0080 |
 | 0079 | [The S2 security review: stale presence keeps its privacy, stream slots outside the body, periods for private users at the upgrade, no cancel once the purge is due; and the S2 implementation details](0079-s2-security-review-and-implementation-details.md) | Accepted |
+| 0080 | [The rolling window is called "Last 7 days", not "This week"](0080-the-rolling-window-is-called-last-7-days.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

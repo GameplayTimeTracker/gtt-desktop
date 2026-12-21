@@ -1,6 +1,6 @@
 # 0078: The S2 web UI: privacy, the feed with one stream per browser and a lease where Web Locks are missing, public profiles, rankings, and account deletion
 
-**Status:** Accepted (2026-12-20)
+**Status:** Accepted (2026-12-20). Amended by [ADR 0080](0080-the-rolling-window-is-called-last-7-days.md).
 
 ## Context
 

@@ -1235,7 +1235,7 @@ The SteamGridDB game ID is the identity anchor ([ADR 0005]).
 - `user_games` is one user's view of a game, with that user's own display name. `user_games.game_id` is `NULL` while
   the game is not identified.
 - `device_game_mappings` maps `(device_id, local_game_id)` to `user_games.id`.
-- **Shared stats** ("others played this for X hours this week") count only `user_games` that have a `game_id` and
+- **Shared stats** ("others played this for X hours in the last 7 days") count only `user_games` that have a `game_id` and
   whose catalog row is verified. Unidentified games sync and back up normally, but they stay invisible to other users.
   The feed and public profiles also show identified games that are not verified, under the player's own display name
   ([ADR 0071]).
@@ -1380,10 +1380,11 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
 
 Rankings compare users on one server:
 
-- **Per game:** hours played this week and all time, for each verified catalog game.
-- **Overall:** total hours this week and all time, over all games.
+- **Per game:** hours played in the last 7 days and all time, for each verified catalog game.
+- **Overall:** total hours in the last 7 days and all time, over all games.
 
-"This week" is the last 7 UTC days: today and the 6 days before it ([ADR 0071]).
+The weekly window is the last 7 UTC days: today and the 6 days before it ([ADR 0071]). The web UI calls it
+**Last 7 days** ([ADR 0080]); the API calls it `week`.
 
 The routes are `GET /api/v1/rankings?window=week|all_time&game_id=&by=total|tracked`,
 `GET /api/v1/games/{game_id}/stats` (the number of players and their summed seconds by source, for a verified game,
@@ -1609,12 +1610,12 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   - **User profile** (`/users/:id`): the name, the time on the server, now playing, the totals of the week and of all
     time with the breakdown, and the games. An unknown or hidden user shows the not-found page. The own profile, when
     others cannot see it, says so and links to the privacy page.
-  - **Rankings** (`/rankings`, in the navigation): overall, with **This week** (the last 7 days) and **All time**, and
+  - **Rankings** (`/rankings`, in the navigation): overall, with **Last 7 days** ([ADR 0080]) and **All time**, and
     a **Tracked only** toggle (a row then shows its tracked time). The breakdown by source is in the row's tooltip and
     in text for screen readers. The caller's own entry is marked, and shown below the list when it is not in the first
     100.
   - **Game page** (`/games/:id`): for an identified game with a verified catalog row, the shared stats ("N players,
-    X h this week") and the game's ranking with the same toggles.
+    X h in the last 7 days") and the game's ranking with the same toggles.
   - **Delete account**: the profile page has it, behind the current password. It says that the account is disabled at
     once and removed after 30 days, and that an admin can stop it until then. After it, the page goes to the login
     page. The profile page also links to the user's public profile.
@@ -1858,3 +1859,4 @@ volumes:
 [ADR 0077]: ../decisions/0077-disabling-and-deleting-users-as-built.md
 [ADR 0078]: ../decisions/0078-the-s2-web-ui.md
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
+[ADR 0080]: ../decisions/0080-the-rolling-window-is-called-last-7-days.md
