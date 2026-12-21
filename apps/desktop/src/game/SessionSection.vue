@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // The sessions of a game (desktop.md § Manual sessions, ADR 0025): the form that adds a manual session, and the
-// list, newest first, with the running one on top. An ended session can be deleted after a confirmation in the
-// page. The list loads again on the events that change it (`useSessions`).
+// list, newest first, with the running one on top. The list shows 5 sessions until the "+" shows the rest
+// (ADR 0093). An ended session can be deleted after the confirmation modal. The list loads again on the events that
+// change it (`useSessions`).
+import { ConfirmDialog, IconButton, ShowMoreButton, useShortList } from '@gtt/ui/components'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
-import XIcon from '@gtt/ui/icons/x.svg?component'
 import { computed, nextTick, ref } from 'vue'
 import { commands } from '../bindings'
 import RunningBadge from '../components/RunningBadge.vue'
@@ -52,14 +53,12 @@ const elapsed = (row: Row): number => Math.max(0, Math.floor((now.value - row.st
 const heading = ref<HTMLElement | null>(null)
 const listElement = ref<HTMLElement | null>(null)
 
-// Delete, with a confirmation in the page. One confirmation is open at a time.
-const confirmingId = ref<string | null>(null)
+const short = useShortList(rows, listElement)
+
+// Delete, after the confirmation modal.
+const confirming = ref<Row | null>(null)
 const deleting = ref(false)
 const actionError = ref<string | null>(null)
-let cancelButton: HTMLButtonElement | null = null
-const setCancelButton = (element: unknown): void => {
-  cancelButton = element instanceof HTMLButtonElement ? element : null
-}
 
 /** The Delete button of a session, which is the way back to where the user was. */
 function deleteButtonOf(id: string): HTMLElement | null {
@@ -78,35 +77,33 @@ async function restoreFocus(id: string): Promise<void> {
   target?.focus()
 }
 
-async function askDelete(row: Row): Promise<void> {
+function askDelete(row: Row): void {
   actionError.value = null
-  confirmingId.value = row.id
-  await nextTick()
-  cancelButton?.focus() // The safe choice has the focus.
+  confirming.value = row
 }
 
 async function cancelDelete(): Promise<void> {
-  const id = confirmingId.value
-  confirmingId.value = null
-  if (id !== null) await restoreFocus(id)
+  const row = confirming.value
+  confirming.value = null
+  if (row !== null) await restoreFocus(row.id)
 }
 
-async function confirmDelete(row: Row): Promise<void> {
-  if (deleting.value) return
+async function confirmDelete(): Promise<void> {
+  const row = confirming.value
+  if (row === null || deleting.value) return
   deleting.value = true
   actionError.value = null
   try {
     await unwrap(commands.sessionsDelete(row.id))
-    confirmingId.value = null
     await list.reload()
   } catch (thrown) {
     const error = toIpcError(thrown)
     actionError.value = describeError(error, 'The session could not be deleted.')
-    confirmingId.value = null
     // The list was out of date: the session is gone, or it is running now.
     if (error.code === 'session.not_found' || error.code === 'session.running') await list.reload()
   } finally {
     deleting.value = false
+    confirming.value = null
   }
   await restoreFocus(row.id)
 }
@@ -132,71 +129,48 @@ async function confirmDelete(row: Row): Promise<void> {
     </p>
     <p v-else-if="rows.length === 0" class="notice">This game has no sessions yet.</p>
     <ul v-else ref="listElement" class="rows">
-      <li v-for="row in rows" :key="row.id" class="row" :data-session-id="row.id">
+      <li
+        v-for="(row, index) in short.visible.value"
+        :key="row.id"
+        class="row"
+        :class="{ 'short-list__faded': index === short.fadedIndex.value }"
+        :data-session-id="row.id"
+      >
         <div class="row__main">
           <span class="session__head">
             <RunningBadge v-if="row.running" :seconds="elapsed(row)" />
             <strong v-else>{{ formatDuration(row.lengthS) }}</strong>
             <span class="tag">{{ row.source }}</span>
           </span>
-          <span>
-            <span class="muted">Start: </span>
-            <time :datetime="row.startIso ?? undefined">{{ row.start }}</time>
+          <span class="session__times">
+            <span>
+              <span class="muted">Start: </span>
+              <time :datetime="row.startIso ?? undefined">{{ row.start }}</time>
+            </span>
+            <span>
+              <span class="muted">End: </span>
+              <time v-if="row.end !== null" :datetime="row.endIso ?? undefined">{{ row.end }}</time>
+              <template v-else>Still running</template>
+            </span>
           </span>
-          <span>
-            <span class="muted">End: </span>
-            <time v-if="row.end !== null" :datetime="row.endIso ?? undefined">{{ row.end }}</time>
-            <template v-else>Still running</template>
-          </span>
-
-          <div
-            v-if="confirmingId === row.id"
-            class="panel"
-            role="group"
-            :aria-label="`Confirm deleting the session from ${row.start}`"
-            @keydown.esc="cancelDelete"
-          >
-            <p>
-              Delete this session? Its time leaves the playtime of this game. You cannot undo this.
-            </p>
-            <div class="form-actions">
-              <button
-                type="button"
-                class="btn btn--negative"
-                :disabled="deleting"
-                @click="confirmDelete(row)"
-              >
-                <TrashIcon class="icon" />
-                Confirm delete
-              </button>
-              <button
-                :ref="setCancelButton"
-                type="button"
-                class="btn btn--quiet"
-                :disabled="deleting"
-                @click="cancelDelete"
-              >
-                <XIcon class="icon" />
-                Cancel
-              </button>
-            </div>
-          </div>
         </div>
-        <button
+        <IconButton
           v-if="!row.running"
-          type="button"
-          class="icon-btn"
-          :aria-label="`Delete session from ${row.start}`"
-          :disabled="confirmingId === row.id"
+          :label="`Delete session from ${row.start}`"
+          :icon="TrashIcon"
           @click="askDelete(row)"
-        >
-          <TrashIcon class="icon" />
-        </button>
+        />
       </li>
     </ul>
+    <ShowMoreButton
+      v-if="short.hiddenCount.value > 0"
+      :hidden="short.hiddenCount.value"
+      @expand="short.expand"
+    />
     <p v-if="actionError" class="alert" role="alert">{{ actionError }}</p>
 
-    <template v-if="list.state.status === 'ready' && list.state.hasMore">
+    <!-- Older pages load once the short list is open. -->
+    <template v-if="list.state.status === 'ready' && list.state.hasMore && !short.collapsed.value">
       <p v-if="list.state.moreError" class="alert" role="alert">
         {{ describeError(list.state.moreError, 'Older sessions could not be loaded.') }}
       </p>
@@ -211,6 +185,22 @@ async function confirmDelete(row: Row): Promise<void> {
         </button>
       </div>
     </template>
+
+    <ConfirmDialog
+      v-if="confirming"
+      title="Delete this session?"
+      confirm-label="Delete session"
+      :icon="TrashIcon"
+      negative
+      :busy="deleting"
+      @confirm="confirmDelete"
+      @cancel="cancelDelete"
+    >
+      <p>
+        The session from {{ confirming.start }} leaves the playtime of this game. You cannot undo
+        this.
+      </p>
+    </ConfirmDialog>
   </section>
 </template>
 
@@ -224,5 +214,11 @@ async function confirmDelete(row: Row): Promise<void> {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+}
+
+.session__times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.5rem;
 }
 </style>

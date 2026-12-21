@@ -58,7 +58,7 @@ async function open(config: BackupConfig | null = backupConfig()): Promise<void>
   app = await openGame(config, [])
 }
 async function openRestore(id: string): Promise<void> {
-  await button(/^Restore…/, rowOf(id)).trigger('click')
+  await button(/^Restore the cloud backup/, rowOf(id)).trigger('click')
   await flushPromises()
 }
 
@@ -323,7 +323,7 @@ describe('restoring a server snapshot', () => {
     expect(text(dialog()!)).toContain('4 of 10 files')
     expect(button('Cancel', dialog()!).attributes('disabled')).toBeDefined()
     // The Restore buttons of the page wait too.
-    expect(button(/^Restore…/, rowOf('r2')).attributes('disabled')).toBeDefined()
+    expect(button(/^Restore the cloud backup/, rowOf('r2')).attributes('disabled')).toBeDefined()
     emit('backup-progress', progressEvent({ operation: 'cloud_download', finished: true }))
     emit('backup-progress', progressEvent({ operation: 'restore', done_files: 7 }))
     await flushPromises()

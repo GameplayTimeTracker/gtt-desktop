@@ -39,6 +39,8 @@ async function toggle(event: Event): Promise<void> {
       <input
         :id="id"
         type="checkbox"
+        role="switch"
+        class="switch"
         :checked="status.cloud_backups === 'on'"
         :disabled="busy"
         :aria-describedby="`${id}-help`"

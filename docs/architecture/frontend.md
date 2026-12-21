@@ -71,12 +71,21 @@ The shared components are in `@gtt/ui/components`, and their styles in `@gtt/ui/
 - **`IconButton`.** An action whose icon says it all, such as download, delete, restore and rename. Its `label` is its
   accessible name and its tooltip.
 - **`InfoTip`.** An (i) icon next to a label. It shows a help text on hover, on keyboard focus and on a tap, instead of
-  a help paragraph on the page.
+  a help paragraph on the page. Beside a field's label, the two sit in a `.label-row`.
 - **`ModalDialog` and `ConfirmDialog`.** Every dialog and every confirmation of the webview. A confirmation starts on
   Cancel. The desktop's core still asks in a system dialog where the webview must not be able to confirm
   ([ADR 0018], [ADR 0028], [ADR 0030]).
 - **Switches.** Every on/off setting is `<input type="checkbox" role="switch" class="switch">`, in a `.switch-row`
-  with its label and hint. It stays a native checkbox for the keyboard and screen readers.
+  with its label and hint. It stays a native checkbox for the keyboard and screen readers. A checkbox that picks items
+  for one action, such as the matchers to update in the missing program dialog, stays a checkbox.
+- **Short lists** (`useShortList` and `ShowMoreButton`). A long list shows 5 items. The 5th fades out
+  (`.short-list__faded`), which tells that there are more, and a "+" button, named "Show N more", shows the rest and
+  moves the focus to the first item that was hidden. A list of 5 items or fewer shows in full. A list that also loads
+  older pages offers that only once it is open. The session history and the local and cloud snapshots use it.
+- **`SectionNav`.** The section navigation of a long page (the game page and Settings): a bar of links that sticks to
+  the top of the window. A link scrolls to its section (a `.nav-section` wrapper with an id) and moves the focus to the
+  section's heading; the page stays one page. The link of the section at the top of the window is marked with
+  `aria-current`.
 - **`SegmentedControl`.** A choice of one among a few, such as Week / Month / Year. It is a group of toggle buttons,
   so it does not look like a row of actions.
 - **`EmptyState`.** An empty list or chart: an icon, one line, and the action that fills it, when there is one.
@@ -298,12 +307,13 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
   the history. Times are in the user's local time zone and locale (`Intl`), so the page needs no zone setting.
   - **The history** (`sessions_list`). Newest first, the running session on top with its live clock (the shared
     `useNow()` clock) and *Still running* in place of an end. Each row shows the length, the source (*Tracked*,
-    *Manual* or *Imported*), the start and the end. A page holds up to 200 sessions. **Show older** asks for the
+    *Manual* or *Imported*), the start and the end. It is a short list ([§ Components](#components)): 5 sessions
+    until the "+". A page holds up to 200 sessions. **Show older**, once the list is open, asks for the
     sessions before the oldest one shown (`before`), and a reload fetches every page again, so older pages stay.
     The list reloads on `games-changed` for this game (or with no game ids), on `session-started` and
     `session-ended` of this game, and on `core-resync`.
-  - **Delete** is an icon button on each ended session, named with its start time. It opens a confirmation in the
-    row, not a modal: the focus moves to **Cancel**, Escape cancels, and **Confirm delete** calls `sessions_delete`
+  - **Delete** is an icon button on each ended session, named with its start time. It opens the confirmation modal
+    ([ADR 0093]): the focus moves to **Cancel**, Escape cancels, and **Delete session** calls `sessions_delete`
     ([ADR 0025]). A running session has no Delete. After a delete the focus goes to the section heading, and after
     a cancel or an error back to the button. `session.running` and `session.not_found` get a message and a reload.
   - **Add session** takes *Start date* and *Start time* (whole minutes, local time) and *Hours* and *Minutes*. The

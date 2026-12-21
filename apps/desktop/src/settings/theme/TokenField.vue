@@ -31,6 +31,8 @@ const checkId = useId()
     <input
       :id="checkId"
       type="checkbox"
+      role="switch"
+      class="switch"
       :checked="value === true"
       @change="emit('update', ($event.target as HTMLInputElement).checked)"
     />

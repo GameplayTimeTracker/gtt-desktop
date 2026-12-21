@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloudDownloadIcon from '@gtt/ui/icons/cloud-download.svg?component'
 // The dialog of a cloud restore (ADR 0068 § Cloud restore). Like the local restore dialog it decides nothing:
 // **Restore…** calls `cloud_restore`, which downloads the snapshot into a local "From the cloud" snapshot and then runs
 // the normal restore, and Rust asks in its own native dialog before any file is written. The dialog lets the user
@@ -127,16 +128,19 @@ const failedBefore = computed(() => {
 </script>
 
 <template>
-  <div class="backdrop">
+  <div class="modal-backdrop">
     <section
       ref="dialog"
-      class="panel dialog"
+      class="modal modal--wide"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
       :aria-describedby="introId"
     >
-      <h2 :id="titleId">Restore a cloud backup</h2>
+      <header class="modal__header">
+        <CloudDownloadIcon class="icon" aria-hidden="true" />
+        <h2 :id="titleId">Restore a cloud backup</h2>
+      </header>
       <p :id="introId">
         Backup from
         <time :datetime="isoText(snapshot.created_at) ?? undefined">{{ time }}</time> ({{
@@ -302,25 +306,6 @@ const failedBefore = computed(() => {
 </template>
 
 <style scoped>
-/* A scrim made of the page's own background token, so every theme gets one that fits. */
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: color-mix(in srgb, var(--color-background) 70%, transparent);
-}
-
-.dialog {
-  width: 100%;
-  max-width: 40rem;
-  max-height: 100%;
-  overflow-y: auto;
-  box-shadow: var(--shadow-raised);
-}
-
 .modes {
   min-width: 0;
   margin: 0;

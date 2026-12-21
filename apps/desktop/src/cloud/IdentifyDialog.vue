@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GamepadIcon from '@gtt/ui/icons/gamepad.svg?component'
 import XIcon from '@gtt/ui/icons/x.svg?component'
 import { computed, onMounted, ref, useId } from 'vue'
 import {
@@ -131,17 +132,20 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="backdrop">
+  <div class="modal-backdrop">
     <section
       ref="dialog"
-      class="panel dialog"
+      class="modal modal--wide"
       role="dialog"
       aria-modal="true"
       tabindex="-1"
       :aria-labelledby="titleId"
       :aria-describedby="bodyId"
     >
-      <h2 :id="titleId">Identify “{{ gameName }}”</h2>
+      <header class="modal__header">
+        <GamepadIcon class="icon" aria-hidden="true" />
+        <h2 :id="titleId">Identify “{{ gameName }}”</h2>
+      </header>
       <div :id="bodyId" class="dialog__body">
         <p class="notice">
           A wrong or missing identification attaches this game to the wrong shared stats and save
@@ -256,22 +260,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: color-mix(in srgb, var(--color-background) 70%, transparent);
-}
-.dialog {
-  width: 100%;
-  max-width: 40rem;
-  max-height: 100%;
-  overflow-y: auto;
-  box-shadow: var(--shadow-raised);
-}
 .dialog__body {
   display: flex;
   flex-direction: column;

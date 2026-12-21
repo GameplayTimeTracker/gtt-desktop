@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { IconButton, InfoTip } from '@gtt/ui/components'
 import PencilIcon from '@gtt/ui/icons/pencil.svg?component'
 import StarIcon from '@gtt/ui/icons/star.svg?component'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
@@ -45,11 +46,13 @@ const remove = (config: LaunchConfig) =>
 <template>
   <section class="panel" aria-labelledby="configs-title">
     <h2 id="configs-title">Launch configs</h2>
-    <p>
-      A launch config says how to start the game: a program with its arguments, or a link that a
-      game launcher opens. Play starts the default one. A program you typed here, and a link to
-      something other than a known game launcher, start only after you confirm them in a system
-      dialog.
+    <p class="intro">
+      Play starts the game with the default launch config.
+      <InfoTip label="About launch configs">
+        A launch config is a program with its arguments, or a link that a game launcher opens. A
+        program you typed here, and a link to something other than a known game launcher, start only
+        after you confirm them in a system dialog.
+      </InfoTip>
     </p>
 
     <p v-if="configs.length === 0" class="notice">This game has no launch config yet.</p>
@@ -84,31 +87,22 @@ const remove = (config: LaunchConfig) =>
               <code>{{ config.working_directory }}</code>
             </span>
           </div>
-          <button
+          <IconButton
             v-if="!config.is_default"
-            type="button"
-            class="btn btn--quiet"
+            :label="`Make ${config.name} the default`"
+            :icon="StarIcon"
             @click="makeDefault(config)"
-          >
-            <StarIcon class="icon" />
-            Make default<span class="visually-hidden"> launch config {{ config.name }}</span>
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            :aria-label="`Edit launch config ${config.name}`"
+          />
+          <IconButton
+            :label="`Edit launch config ${config.name}`"
+            :icon="PencilIcon"
             @click="editingId = config.id"
-          >
-            <PencilIcon class="icon" />
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            :aria-label="`Delete launch config ${config.name}`"
+          />
+          <IconButton
+            :label="`Delete launch config ${config.name}`"
+            :icon="TrashIcon"
             @click="remove(config)"
-          >
-            <TrashIcon class="icon" />
-          </button>
+          />
         </template>
       </li>
     </ul>
@@ -120,6 +114,13 @@ const remove = (config: LaunchConfig) =>
 </template>
 
 <style scoped>
+.intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
 .name {
   display: flex;
   flex-wrap: wrap;

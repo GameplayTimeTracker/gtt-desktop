@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ConfirmDialog } from '@gtt/ui/components'
 import CheckIcon from '@gtt/ui/icons/check.svg?component'
 import PencilIcon from '@gtt/ui/icons/pencil.svg?component'
 import PlayIcon from '@gtt/ui/icons/play.svg?component'
@@ -106,16 +107,13 @@ async function saveRename(): Promise<void> {
   }
 }
 
-// Delete, with a confirm step in the page.
+// Delete, after the confirmation modal (ADR 0093). The modal gives the focus back to Delete game when it closes.
 const confirming = ref(false)
 const deleteError = ref<IpcError | null>(null)
-const cancelDelete = ref<HTMLButtonElement | null>(null)
 
-async function askDelete(): Promise<void> {
+function askDelete(): void {
   deleteError.value = null
   confirming.value = true
-  await nextTick()
-  cancelDelete.value?.focus() // The safe choice has the focus.
 }
 
 async function confirmDelete(): Promise<void> {
@@ -176,17 +174,23 @@ async function confirmDelete(): Promise<void> {
       {{ describeError(renameError, 'The game could not be renamed.') }}
     </p>
 
-    <button
-      ref="playButton"
-      type="button"
-      class="btn btn--positive"
-      :disabled="playing.state.busy || running"
-      :aria-describedby="playing.state.message ? playErrorId : undefined"
-      @click="play()"
-    >
-      <PlayIcon class="icon" />
-      {{ running ? 'Running' : 'Play' }}
-    </button>
+    <div class="header__actions">
+      <button
+        ref="playButton"
+        type="button"
+        class="btn"
+        :disabled="playing.state.busy || running"
+        :aria-describedby="playing.state.message ? playErrorId : undefined"
+        @click="play()"
+      >
+        <PlayIcon class="icon" />
+        {{ running ? 'Running' : 'Play' }}
+      </button>
+      <button type="button" class="btn btn--quiet" @click="askDelete">
+        <TrashIcon class="icon" />
+        Delete game
+      </button>
+    </div>
     <p v-if="playing.state.message" :id="playErrorId" class="alert" role="alert">
       {{ playing.state.message }}
     </p>
@@ -206,31 +210,21 @@ async function confirmDelete(): Promise<void> {
       <RunningBadge v-if="running" :seconds="elapsedSeconds" />
     </p>
 
-    <div v-if="!confirming">
-      <button type="button" class="btn btn--quiet" @click="askDelete">
-        <TrashIcon class="icon" />
-        Delete game
-      </button>
-    </div>
-    <div v-else class="panel confirm" role="group" aria-label="Confirm deleting the game">
+    <ConfirmDialog
+      v-if="confirming"
+      :title="`Delete “${game.name}”?`"
+      confirm-label="Delete game"
+      :icon="TrashIcon"
+      negative
+      :busy="busy"
+      :error="deleteError ? describeError(deleteError, 'The game could not be deleted.') : null"
+      @confirm="confirmDelete"
+      @cancel="confirming = false"
+    >
       <p>
-        Delete “{{ game.name }}”? GTT stops tracking it and a running session ends. Its past
-        sessions stay in your history.
+        GTT stops tracking it and a running session ends. Its past sessions stay in your history.
       </p>
-      <p v-if="deleteError" class="alert" role="alert">
-        {{ describeError(deleteError, 'The game could not be deleted.') }}
-      </p>
-      <div class="form-actions">
-        <button type="button" class="btn btn--negative" :disabled="busy" @click="confirmDelete">
-          <TrashIcon class="icon" />
-          Confirm delete
-        </button>
-        <button ref="cancelDelete" type="button" class="btn btn--quiet" @click="confirming = false">
-          <XIcon class="icon" />
-          Cancel
-        </button>
-      </div>
-    </div>
+    </ConfirmDialog>
   </header>
 </template>
 
@@ -276,7 +270,9 @@ h1 {
   font-size: 1.25rem;
 }
 
-.confirm {
-  max-width: 40rem;
+.header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 </style>

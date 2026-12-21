@@ -1,9 +1,13 @@
 <script setup lang="ts">
 // A game's snapshots, newest first (`backups_snapshots_list`, ADR 0028): the time in the user's zone, what made the
-// snapshot, how many files and how big, the note, and how many files were skipped. Each snapshot has **Files**
-// (the list of its files, in pages), **Restore…** (the dialog that explains the restore) and **Delete…** (Rust asks
-// in a native dialog, because a script in the page could otherwise delete every backup). The page shows the dialogs'
-// outcome only: `declined` shows nothing.
+// snapshot, how many files and how big, the note, and how many files were skipped. Each snapshot has three icon
+// buttons (ADR 0093): **Files** (the list of its files, in pages), **Restore** (the dialog that explains the restore)
+// and **Delete** (Rust asks in a native dialog, because a script in the page could otherwise delete every backup). The
+// page shows the dialogs' outcome only: `declined` shows nothing. The list shows 5 snapshots until the "+".
+import { IconButton, ShowMoreButton, useShortList } from '@gtt/ui/components'
+import FileIcon from '@gtt/ui/icons/file.svg?component'
+import RestoreIcon from '@gtt/ui/icons/restore.svg?component'
+import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { computed, nextTick, ref } from 'vue'
 import { commands } from '../bindings'
 import { formatBytes } from '../format'
@@ -41,6 +45,7 @@ const rows = computed(() => {
 type Row = (typeof rows.value)[number]
 
 const list = ref<HTMLElement | null>(null)
+const short = useShortList(rows, list)
 /** The snapshots whose file list is open. */
 const opened = ref(new Set<string>())
 const restoring = ref<Snapshot | null>(null)
@@ -108,9 +113,10 @@ async function remove(row: Row): Promise<void> {
     </p>
     <ul v-else ref="list" class="rows">
       <li
-        v-for="row in rows"
+        v-for="(row, index) in short.visible.value"
         :key="row.snapshot.id"
         class="row snapshot"
+        :class="{ 'short-list__faded': index === short.fadedIndex.value }"
         :data-snapshot-id="row.snapshot.id"
       >
         <div class="row__main">
@@ -129,33 +135,27 @@ async function remove(row: Row): Promise<void> {
           </span>
         </div>
         <div class="snapshot__actions">
-          <button
-            type="button"
-            class="btn btn--quiet"
+          <IconButton
+            :label="`Files of the snapshot from ${row.time}`"
+            :icon="FileIcon"
             :aria-expanded="opened.has(row.snapshot.id)"
             @click="toggleFiles(row.snapshot.id)"
-          >
-            Files<span class="visually-hidden"> of the snapshot from {{ row.time }}</span>
-          </button>
-          <button
+          />
+          <IconButton
             v-if="canRestore"
-            type="button"
-            class="btn btn--quiet"
+            :label="`Restore the snapshot from ${row.time}`"
+            :icon="RestoreIcon"
             data-action="restore"
             :disabled="backups.busy"
             @click="openRestore(row)"
-          >
-            Restore…<span class="visually-hidden"> the snapshot from {{ row.time }}</span>
-          </button>
-          <button
-            type="button"
-            class="btn btn--quiet"
+          />
+          <IconButton
+            :label="`Delete the snapshot from ${row.time}`"
+            :icon="TrashIcon"
             data-action="delete"
             :disabled="backups.busy"
             @click="remove(row)"
-          >
-            Delete…<span class="visually-hidden"> the snapshot from {{ row.time }}</span>
-          </button>
+          />
         </div>
         <SnapshotFiles
           v-if="opened.has(row.snapshot.id)"
@@ -166,6 +166,11 @@ async function remove(row: Row): Promise<void> {
         />
       </li>
     </ul>
+    <ShowMoreButton
+      v-if="short.hiddenCount.value > 0"
+      :hidden="short.hiddenCount.value"
+      @expand="short.expand"
+    />
     <p v-if="rows.length > 0 && !canRestore" class="muted">
       This game has no save folder now. Choose one again to restore these snapshots.
     </p>
@@ -209,7 +214,6 @@ async function remove(row: Row): Promise<void> {
 
 .snapshot__actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.25rem;
 }
 </style>

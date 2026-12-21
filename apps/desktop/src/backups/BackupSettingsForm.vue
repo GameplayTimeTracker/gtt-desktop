@@ -139,7 +139,13 @@ async function save(): Promise<void> {
     @submit.prevent="save"
   >
     <label class="check">
-      <input v-model="draft.autoEnabled" type="checkbox" :disabled="saving" />
+      <input
+        v-model="draft.autoEnabled"
+        type="checkbox"
+        role="switch"
+        class="switch"
+        :disabled="saving"
+      />
       <span>Back up automatically when a play session ends</span>
     </label>
     <div class="field">

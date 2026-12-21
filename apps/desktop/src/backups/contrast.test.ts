@@ -85,9 +85,9 @@ const DRAWN: readonly Pair[] = [
 
 /**
  * Colors that carry no information that the text does not carry too: the outlines of panels, rows and file lists, and
- * the bar on the left of an alert, whose text and role say the same.
+ * the edge of an alert, whose text and role say the same, and the scrim behind a modal.
  */
-const DECORATIVE: readonly TokenPath[] = ['colors.border', 'colors.buttonNegative']
+const DECORATIVE: readonly TokenPath[] = ['colors.border', 'colors.buttonNegative', 'colors.shadow']
 
 /** The shared classes (the shared CSS) that the components may use. */
 const SHARED_CLASSES = new Set([
@@ -102,6 +102,10 @@ const SHARED_CLASSES = new Set([
   'form-row',
   'icon',
   'input',
+  'modal',
+  'modal--wide',
+  'modal-backdrop',
+  'modal__header',
   'muted',
   'notice',
   'panel',
@@ -109,13 +113,17 @@ const SHARED_CLASSES = new Set([
   'row__main',
   'rows',
   'select',
+  'short-list__faded',
+  'switch',
   'tag',
   'visually-hidden',
 ])
 
-const TOKEN_OF_VAR = new Map<string, TokenPath>(
-  TOKENS.flatMap((t) => (t.cssVar === null ? [] : [[t.cssVar, t.path] as const])),
-)
+const TOKEN_OF_VAR = new Map<string, TokenPath>([
+  ...TOKENS.flatMap((t) => (t.cssVar === null ? [] : [[t.cssVar, t.path] as const])),
+  // The scrim behind a modal is the shadow color, made translucent (css.ts).
+  ['--color-scrim', 'colors.shadow'],
+])
 const drawnTokens = new Set<TokenPath>([...DRAWN.flatMap(([fg, bg]) => [fg, bg]), ...DECORATIVE])
 
 /** The style blocks of a component, without their comments. */
@@ -133,6 +141,23 @@ const OWN_CLASSES = new Set(
   FILES.flatMap((file) => [...styleOf(read(file)).matchAll(/\.([a-z][\w-]*)/g)].map((m) => m[1]!)),
 )
 
+/**
+ * The classes of a template: the static ones, and the names of an object binding such as
+ * `:class="{ 'short-list__faded': index === faded }"`. Any other kind of binding fails, because its names are unknown.
+ */
+function classesOf(template: string): string[] {
+  const bound = [...template.matchAll(/:class="([^"]*)"/g)].map((m) => m[1]!.trim())
+  for (const binding of bound) {
+    expect(binding, 'a :class binding must be an object of quoted names').toMatch(
+      /^\{\s*'[\w-]+'\s*:[^,}]+(?:,\s*'[\w-]+'\s*:[^,}]+)*,?\s*\}$/,
+    )
+  }
+  return [
+    ...[...template.matchAll(/\sclass="([^"]+)"/g)].flatMap((m) => m[1]!.split(/\s+/)),
+    ...bound.flatMap((binding) => [...binding.matchAll(/'([\w-]+)'\s*:/g)].map((m) => m[1]!)),
+  ]
+}
+
 describe('the colors the save backup UI draws', () => {
   it.each(FILES)('%s uses only colors that a listed pair covers, and no literal color', (file) => {
     const style = styleOf(read(file))
@@ -148,9 +173,10 @@ describe('the colors the save backup UI draws', () => {
 
   it.each(FILES)('%s uses only listed shared classes and its own, with no inline style', (file) => {
     const template = templateOf(read(file))
-    // A class that Vue computes would escape this check, and so would an inline style.
-    expect(template).not.toMatch(/:class=|v-bind:class|\sstyle=|:style=/)
-    const used = [...template.matchAll(/\sclass="([^"]+)"/g)].flatMap((m) => m[1]!.split(/\s+/))
+    // A class that Vue computes from anything but an object of literal names would escape this check, and so would
+    // an inline style.
+    expect(template).not.toMatch(/v-bind:class|\sstyle=|:style=/)
+    const used = classesOf(template)
     for (const name of used) {
       expect(
         SHARED_CLASSES.has(name) || OWN_CLASSES.has(name),
@@ -177,7 +203,8 @@ describe('the colors the save backup UI draws', () => {
             true,
           )
         }
-        expect(block.body, `.${name} changes a filter`).not.toMatch(/filter\s*:/)
+        // The blur behind a modal (`backdrop-filter`) changes no color that the modal draws.
+        expect(block.body, `.${name} changes a filter`).not.toMatch(/(?<!backdrop-)filter\s*:/)
       }
     }
   })

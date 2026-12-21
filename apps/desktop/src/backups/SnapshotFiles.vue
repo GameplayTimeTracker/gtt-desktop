@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FileTypeIcon } from '@gtt/ui/components'
 // The files of one snapshot (`backups_snapshot_files`): 500 in a page, in the order of their paths. **Show more** asks
 // for the page after the last path that is shown (`after`). A path comes from a file name on disk, so it is shown as
 // text only.
@@ -68,7 +69,10 @@ onMounted(load)
     >
       <ul class="files__list">
         <li v-for="file in state.files" :key="file.relative_path" class="files__row">
-          <code>{{ file.relative_path }}</code>
+          <span class="files__name">
+            <FileTypeIcon :path="file.relative_path" />
+            <code>{{ file.relative_path }}</code>
+          </span>
           <span class="muted">{{ formatBytes(file.size) }}</span>
         </li>
       </ul>
@@ -109,6 +113,14 @@ onMounted(load)
   display: flex;
   justify-content: space-between;
   gap: 1rem;
+}
+
+.files__name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  --icon-size: 1rem;
 }
 
 .files__row code {

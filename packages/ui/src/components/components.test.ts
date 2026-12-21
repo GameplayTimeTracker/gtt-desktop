@@ -9,7 +9,10 @@ import FileTypeIcon from './FileTypeIcon.vue'
 import IconButton from './IconButton.vue'
 import InfoTip from './InfoTip.vue'
 import ModalDialog from './ModalDialog.vue'
+import SectionNav from './SectionNav.vue'
 import SegmentedControl from './SegmentedControl.vue'
+import ShowMoreButton from './ShowMoreButton.vue'
+import { useShortList } from './useShortList'
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -237,5 +240,98 @@ describe('EmptyState', () => {
     expect(wrapper.get('.empty-state__title').text()).toBe('The trash is empty')
     expect(wrapper.text()).toContain('Deleted snapshots wait here.')
     expect(wrapper.find('button').exists()).toBe(true)
+  })
+})
+
+describe('useShortList and ShowMoreButton', () => {
+  const List = defineComponent({
+    props: { count: { type: Number, required: true } },
+    setup(props) {
+      const list = ref<HTMLElement | null>(null)
+      const short = useShortList(() => Array.from({ length: props.count }, (_, i) => i), list)
+      return () => [
+        h(
+          'ul',
+          { ref: list },
+          short.visible.value.map((item, index) =>
+            h(
+              'li',
+              { key: item, class: { 'short-list__faded': index === short.fadedIndex.value } },
+              `${item}`,
+            ),
+          ),
+        ),
+        short.hiddenCount.value > 0
+          ? h(ShowMoreButton, { hidden: short.hiddenCount.value, onExpand: short.expand })
+          : null,
+      ]
+    },
+  })
+
+  it('shows 5 items, fades the 5th, and names the button with the hidden count', () => {
+    const w = mount(List, { props: { count: 8 } })
+    expect(w.findAll('li').map((li) => li.text())).toEqual(['0', '1', '2', '3', '4'])
+    expect(w.findAll('li.short-list__faded').map((li) => li.text())).toEqual(['4'])
+    const more = w.get('button')
+    expect(more.attributes('aria-label')).toBe('Show 3 more')
+    expect(more.attributes('aria-expanded')).toBe('false')
+  })
+
+  it('shows the rest on "+", with the focus on the first item that was hidden', async () => {
+    const w = mount(List, { props: { count: 8 }, attachTo: document.body })
+    await w.get('button').trigger('click')
+    await nextTick()
+    expect(w.findAll('li')).toHaveLength(8)
+    expect(w.find('li.short-list__faded').exists()).toBe(false)
+    expect(w.find('button').exists()).toBe(false)
+    expect(document.activeElement).toBe(w.findAll('li')[5]!.element)
+    // It stays open when the items change.
+    await w.setProps({ count: 12 })
+    expect(w.findAll('li')).toHaveLength(12)
+    w.unmount()
+  })
+
+  it('shows 5 items or fewer in full, with no button', () => {
+    const w = mount(List, { props: { count: 5 } })
+    expect(w.findAll('li')).toHaveLength(5)
+    expect(w.find('li.short-list__faded').exists()).toBe(false)
+    expect(w.find('button').exists()).toBe(false)
+  })
+})
+
+describe('SectionNav', () => {
+  const sections = [
+    { id: 'part-a', label: 'Part A' },
+    { id: 'part-b', label: 'Part B' },
+  ]
+  const Page = defineComponent(() => () => [
+    h(SectionNav, { sections, label: 'Sections of the page' }),
+    h('div', { id: 'part-a' }, [h('section', [h('h2', 'Part A')])]),
+    h('div', { id: 'part-b' }, [h('section', [h('h2', 'Part B')])]),
+  ])
+
+  it('is a named navigation with a link per section, the first marked as current', () => {
+    const w = mount(Page, { attachTo: document.body })
+    expect(w.get('nav').attributes('aria-label')).toBe('Sections of the page')
+    const links = w.findAll('a')
+    expect(links.map((a) => [a.text(), a.attributes('href')])).toEqual([
+      ['Part A', '#part-a'],
+      ['Part B', '#part-b'],
+    ])
+    expect(links[0]!.attributes('aria-current')).toBe('true')
+    expect(links[1]!.attributes('aria-current')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('moves the focus to the heading of the section, marks its link and keeps the address', async () => {
+    const w = mount(Page, { attachTo: document.body })
+    const before = window.location.href
+    await w.findAll('a')[1]!.trigger('click')
+    const heading = w.findAll('h2')[1]!.element
+    expect(document.activeElement).toBe(heading)
+    expect(heading.getAttribute('tabindex')).toBe('-1')
+    expect(w.findAll('a')[1]!.attributes('aria-current')).toBe('true')
+    expect(window.location.href).toBe(before)
+    w.unmount()
   })
 })

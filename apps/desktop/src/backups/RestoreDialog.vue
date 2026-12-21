@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HardDriveIcon from '@gtt/ui/icons/hard-drive.svg?component'
 // The dialog that explains a restore (ADR 0028 § Restore). It lives in the page, and it decides nothing: **Restore…**
 // calls `backups_restore`, and Rust asks in its own native dialog, built from its own plan under the backups lock.
 // The native dialog is the one that confirms. This dialog lets the user choose a normal or an exact restore, and for an
@@ -139,16 +140,19 @@ const moreDeletes = computed(() =>
 </script>
 
 <template>
-  <div class="backdrop">
+  <div class="modal-backdrop">
     <section
       ref="dialog"
-      class="panel dialog"
+      class="modal modal--wide"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
       :aria-describedby="introId"
     >
-      <h2 :id="titleId">Restore a snapshot</h2>
+      <header class="modal__header">
+        <HardDriveIcon class="icon" aria-hidden="true" />
+        <h2 :id="titleId">Restore a snapshot</h2>
+      </header>
       <p :id="introId">
         Snapshot from
         <time :datetime="isoText(snapshot.created_at) ?? undefined">{{ time }}</time> ({{
@@ -353,25 +357,6 @@ const moreDeletes = computed(() =>
 </template>
 
 <style scoped>
-/* A scrim made of the page's own background token, so every theme gets one that fits. */
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: color-mix(in srgb, var(--color-background) 70%, transparent);
-}
-
-.dialog {
-  width: 100%;
-  max-width: 40rem;
-  max-height: 100%;
-  overflow-y: auto;
-  box-shadow: var(--shadow-raised);
-}
-
 .modes {
   min-width: 0;
   margin: 0;

@@ -188,17 +188,49 @@ describe('the session list', () => {
   })
 })
 
+/** Opens the page and the whole short list: "Show older" shows only then. */
+const openAll = async () => {
+  await open()
+  await button(/^Show \d+ more$/).trigger('click')
+  await flushPromises()
+}
+
+describe('the short list (ADR 0093)', () => {
+  it('shows 5 sessions, fades the 5th, and the "+" shows the rest with the focus on the 6th', async () => {
+    commands.sessionsList.mockResolvedValue(ok(page(1, 8)))
+    await open()
+    expect(rows()).toHaveLength(5)
+    expect(rows()[4]?.classList.contains('short-list__faded')).toBe(true)
+    expect(rows()[3]?.classList.contains('short-list__faded')).toBe(false)
+    expect(hasButton('Show older')).toBe(false)
+    await button('Show 3 more').trigger('click')
+    await flushPromises()
+    expect(rows()).toHaveLength(8)
+    expect(rows().some((row) => row.classList.contains('short-list__faded'))).toBe(false)
+    expect(hasButton(/^Show \d+ more$/)).toBe(false)
+    expect(focused()).toBe(rows()[5])
+  })
+
+  it('shows 5 sessions or fewer in full, with no button', async () => {
+    commands.sessionsList.mockResolvedValue(ok(page(1, 5)))
+    await open()
+    expect(rows()).toHaveLength(5)
+    expect(rows().some((row) => row.classList.contains('short-list__faded'))).toBe(false)
+    expect(hasButton(/^Show \d+ more$/)).toBe(false)
+  })
+})
+
 describe('paging', () => {
   it('has no "Show older" when the page is not full', async () => {
     commands.sessionsList.mockResolvedValue(ok(page(1, SESSIONS_PAGE_SIZE - 1)))
-    await open()
+    await openAll()
     expect(hasButton('Show older')).toBe(false)
   })
 
   it('shows "Show older" after a full page and loads the sessions before the last one', async () => {
     const first = page(1)
     commands.sessionsList.mockResolvedValueOnce(ok(first)).mockResolvedValueOnce(ok(page(201, 3)))
-    await open()
+    await openAll()
     expect(rows()).toHaveLength(SESSIONS_PAGE_SIZE)
 
     await button('Show older').trigger('click')
@@ -215,7 +247,7 @@ describe('paging', () => {
       .mockResolvedValueOnce(ok(page(1)))
       .mockResolvedValueOnce(ok(page(201)))
       .mockResolvedValueOnce(ok([]))
-    await open()
+    await openAll()
     await button('Show older').trigger('click')
     await flushPromises()
     expect(rows()).toHaveLength(2 * SESSIONS_PAGE_SIZE)
@@ -228,7 +260,7 @@ describe('paging', () => {
 
   it('does not ask twice while a page loads', async () => {
     commands.sessionsList.mockResolvedValueOnce(ok(page(1)))
-    await open()
+    await openAll()
     const pending = deferred()
     commands.sessionsList.mockReturnValueOnce(pending.promise)
     await button('Show older').trigger('click')
@@ -242,7 +274,7 @@ describe('paging', () => {
 
   it('shows why an older page failed and keeps the list and the button', async () => {
     commands.sessionsList.mockResolvedValueOnce(ok(page(1)))
-    await open()
+    await openAll()
     commands.sessionsList.mockResolvedValueOnce(fail('internal.database', 'Database error'))
     await button('Show older').trigger('click')
     await flushPromises()
@@ -263,7 +295,7 @@ describe('paging', () => {
     commands.sessionsList.mockImplementation(async (_id, before) =>
       ok(before === null ? first : second),
     )
-    await open()
+    await openAll()
     await button('Show older').trigger('click')
     await flushPromises()
     expect(rows()).toHaveLength(SESSIONS_PAGE_SIZE + 5)
@@ -284,7 +316,7 @@ describe('paging', () => {
     commands.sessionsList.mockImplementation(async (_id, before) =>
       ok(before === null ? first : repeated),
     )
-    await open()
+    await openAll()
     await button('Show older').trigger('click')
     await flushPromises()
     expect(rows()).toHaveLength(SESSIONS_PAGE_SIZE + 1)
@@ -295,28 +327,23 @@ const ask = async (session: Session) => {
   await button(deleteLabel(session)).trigger('click')
   await flushPromises()
 }
-const confirmGroup = () => document.querySelector('[role="group"][aria-label^="Confirm deleting"]')
+const confirmGroup = () => document.querySelector('[role="dialog"]')
 
 describe('deleting a session', () => {
   const a = ended('a', 1)
   const b = ended('b', 2, { source: 'manual' })
   beforeEach(() => commands.sessionsList.mockResolvedValue(ok([a, b])))
 
-  it('asks first, in the page, and puts the focus on Cancel', async () => {
+  it('asks first, in the confirmation modal, and puts the focus on Cancel', async () => {
     await open()
     expect(confirmGroup()).toBeNull()
     await ask(b)
     expect(commands.sessionsDelete).not.toHaveBeenCalled()
-    const group = confirmGroup()
-    expect(group?.getAttribute('aria-label')).toBe(
-      `Confirm deleting the session from ${format(b.started_at)}`,
-    )
-    expect(rowOf(b).contains(group)).toBe(true)
-    expect(group?.textContent).toContain('You cannot undo this.')
-    expect(focused()).toBe(button('Cancel', group!).element)
-    // The button that opened it is off, and the other row is untouched.
-    expect(button(deleteLabel(b)).attributes('disabled')).toBeDefined()
-    expect(button(deleteLabel(a)).attributes('disabled')).toBeUndefined()
+    const dialog = confirmGroup()
+    expect(dialog?.textContent).toContain('Delete this session?')
+    expect(dialog?.textContent).toContain(`The session from ${format(b.started_at)}`)
+    expect(dialog?.textContent).toContain('You cannot undo this.')
+    expect(focused()).toBe(button('Cancel', dialog!).element)
   })
 
   it('does nothing on Cancel and gives the focus back to the Delete button', async () => {
@@ -340,22 +367,12 @@ describe('deleting a session', () => {
     expect(focused()).toBe(button(deleteLabel(a)).element)
   })
 
-  it('has one confirmation open at a time', async () => {
-    await open()
-    await ask(a)
-    await ask(b)
-    expect(
-      document.querySelectorAll('[role="group"][aria-label^="Confirm deleting"]'),
-    ).toHaveLength(1)
-    expect(rowOf(b).contains(confirmGroup())).toBe(true)
-  })
-
   it('deletes after the confirmation, loads the list again and moves the focus to the heading', async () => {
     commands.sessionsDelete.mockResolvedValue(ok(null))
     await open()
     await ask(b)
     commands.sessionsList.mockResolvedValue(ok([a]))
-    await button('Confirm delete').trigger('click')
+    await button('Delete session').trigger('click')
     await flushPromises()
 
     expect(commands.sessionsDelete).toHaveBeenCalledTimes(1)
@@ -372,7 +389,7 @@ describe('deleting a session', () => {
     commands.sessionsDelete.mockResolvedValue(ok(null))
     await open()
     await ask(imported)
-    await button('Confirm delete').trigger('click')
+    await button('Delete session').trigger('click')
     await flushPromises()
     expect(commands.sessionsDelete).toHaveBeenCalledWith('i')
   })
@@ -382,8 +399,8 @@ describe('deleting a session', () => {
     commands.sessionsDelete.mockReturnValue(pending.promise)
     await open()
     await ask(a)
-    await button('Confirm delete').trigger('click')
-    await button('Confirm delete').trigger('click')
+    await button('Delete session').trigger('click')
+    await button('Delete session').trigger('click')
     expect(commands.sessionsDelete).toHaveBeenCalledTimes(1)
     pending.resolve(ok(null))
     await flushPromises()
@@ -396,7 +413,7 @@ describe('deleting a session', () => {
     await open()
     await ask(a)
     commands.sessionsList.mockClear()
-    await button('Confirm delete').trigger('click')
+    await button('Delete session').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual(['This session is still running. You can delete it after it ends.'])
     expect(confirmGroup()).toBeNull()
@@ -408,7 +425,7 @@ describe('deleting a session', () => {
     await open()
     await ask(a)
     commands.sessionsList.mockResolvedValue(ok([b]))
-    await button('Confirm delete').trigger('click')
+    await button('Delete session').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual(['This session no longer exists. It may have been deleted already.'])
     expect(rows().map((row) => row.dataset.sessionId)).toEqual(['b'])
@@ -420,7 +437,7 @@ describe('deleting a session', () => {
     await open()
     await ask(a)
     commands.sessionsList.mockClear()
-    await button('Confirm delete').trigger('click')
+    await button('Delete session').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual(['The session could not be deleted. Database error'])
     expect(rows()).toHaveLength(2)
@@ -432,7 +449,7 @@ describe('deleting a session', () => {
     commands.sessionsDelete.mockResolvedValue(fail('internal.database', 'Database error'))
     await open()
     await ask(a)
-    await button('Confirm delete').trigger('click')
+    await button('Delete session').trigger('click')
     await flushPromises()
     expect(alerts()).toHaveLength(1)
     await ask(a)

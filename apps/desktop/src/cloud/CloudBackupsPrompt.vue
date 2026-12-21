@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloudIcon from '@gtt/ui/icons/cloud.svg?component'
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { commands, type ExistingSnapshotsChoice } from '../bindings'
 import { useModalKeys } from '@gtt/ui/components'
@@ -69,16 +70,19 @@ useModalKeys(dialog, () => {})
 </script>
 
 <template>
-  <div v-if="shown" class="backdrop">
+  <div v-if="shown" class="modal-backdrop">
     <section
       ref="dialog"
-      class="panel dialog"
+      class="modal modal--wide"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
       :aria-describedby="bodyId"
     >
-      <h2 :id="titleId">Cloud backups are on</h2>
+      <header class="modal__header">
+        <CloudIcon class="icon" aria-hidden="true" />
+        <h2 :id="titleId">Cloud backups are on</h2>
+      </header>
       <div :id="bodyId" class="body">
         <p>
           GTT now uploads the snapshots of your games to the server. You can turn this off in
@@ -117,25 +121,6 @@ useModalKeys(dialog, () => {})
 </template>
 
 <style scoped>
-/* A scrim made of the page's own background token, so every theme gets one that fits. */
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: color-mix(in srgb, var(--color-background) 70%, transparent);
-}
-
-.dialog {
-  width: 100%;
-  max-width: 32rem;
-  max-height: 100%;
-  overflow-y: auto;
-  box-shadow: var(--shadow-raised);
-}
-
 .body {
   display: flex;
   flex-direction: column;

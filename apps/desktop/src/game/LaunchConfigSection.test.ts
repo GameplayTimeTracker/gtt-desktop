@@ -63,9 +63,9 @@ describe('launch configs: reading', () => {
   })
 
   it('offers "Make default" on the configs that are not the default, and says what Play starts', async () => {
-    expect(hasButton(/^Make default launch config Steam/)).toBe(true)
-    expect(hasButton(/^Make default launch config Main/)).toBe(false)
-    expect(text()).toContain('Play starts the default one.')
+    expect(hasButton('Make Steam the default')).toBe(true)
+    expect(hasButton('Make Main the default')).toBe(false)
+    expect(text()).toContain('Play starts the game with the default launch config.')
   })
 
   it('shows arguments when a config has them', async () => {
@@ -91,20 +91,20 @@ describe('launch configs: set default and delete', () => {
         }),
       ),
     )
-    await button(/^Make default launch config Steam/).trigger('click')
+    await button('Make Steam the default').trigger('click')
     await flushPromises()
 
     expect(commands.launchConfigsSetDefault).toHaveBeenCalledWith('c2')
     expect(rowOf('Steam').textContent).toMatch(/\bDefault\b/)
-    expect(hasButton(/^Make default launch config Main/)).toBe(true)
-    expect(hasButton(/^Make default launch config Steam/)).toBe(false)
+    expect(hasButton('Make Main the default')).toBe(true)
+    expect(hasButton('Make Steam the default')).toBe(false)
   })
 
   it('shows why setting the default failed', async () => {
     commands.launchConfigsSetDefault.mockResolvedValue(
       fail('launch_config.not_found', 'Launch config not found'),
     )
-    await button(/^Make default launch config Steam/).trigger('click')
+    await button('Make Steam the default').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual(['This launch config no longer exists. It may have been deleted.'])
   })

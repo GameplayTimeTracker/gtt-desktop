@@ -126,13 +126,13 @@ describe('deleting', () => {
     expect(text()).toContain('Delete “Hades”?')
     expect(commands.gamesDelete).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(button('Cancel').element) // The safe choice has the focus.
-    expect(hasButton('Delete game')).toBe(false)
+    expect(dialog()).not.toBeNull() // The confirmation modal (ADR 0093).
   })
 
   it('goes back to asking nothing when the user cancels', async () => {
     await button('Delete game').trigger('click')
     await button('Cancel').trigger('click')
-    expect(hasButton('Confirm delete')).toBe(false)
+    expect(dialog()).toBeNull()
     expect(hasButton('Delete game')).toBe(true)
     expect(commands.gamesDelete).not.toHaveBeenCalled()
   })
@@ -140,7 +140,7 @@ describe('deleting', () => {
   it('deletes after the confirm and shows the library', async () => {
     commands.gamesDelete.mockResolvedValue(ok(null))
     await button('Delete game').trigger('click')
-    await button('Confirm delete').trigger('click')
+    await button('Delete game', dialog()!).trigger('click')
     await flushPromises()
 
     expect(commands.gamesDelete).toHaveBeenCalledWith('g1')
@@ -152,7 +152,7 @@ describe('deleting', () => {
   it('shows the error and stays when the core refuses', async () => {
     commands.gamesDelete.mockResolvedValue(fail('internal.database', 'Database error'))
     await button('Delete game').trigger('click')
-    await button('Confirm delete').trigger('click')
+    await button('Delete game', dialog()!).trigger('click')
     await flushPromises()
     expect(alerts()).toEqual(['The game could not be deleted. Database error'])
     expect(app.router.route.name).toBe('game')
@@ -161,11 +161,15 @@ describe('deleting', () => {
   it('leaves the page when the game is already gone', async () => {
     commands.gamesDelete.mockResolvedValue(fail('game.not_found', 'Game not found'))
     await button('Delete game').trigger('click')
-    await button('Confirm delete').trigger('click')
+    await button('Delete game', dialog()!).trigger('click')
     await flushPromises()
     expect(app.router.route.name).toBe('library')
   })
 })
+
+function dialog(): HTMLElement | null {
+  return document.querySelector('[role="dialog"]')
+}
 
 describe('playing', () => {
   it('starts the default config and shows nothing when it launched', async () => {

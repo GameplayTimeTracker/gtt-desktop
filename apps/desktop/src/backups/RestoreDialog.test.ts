@@ -70,7 +70,7 @@ const preview = (overrides: Partial<RestorePreview> = {}): RestorePreview => ({
 /** Opens the game page with one snapshot, and its restore dialog. */
 async function openDialog(snapshots = [snapshot()]): Promise<void> {
   app = await openGame(backupConfig(), snapshots)
-  await button(/^Restore…/, rowOf(snapshots[0]!.id)).trigger('click')
+  await button(/^Restore the snapshot/, rowOf(snapshots[0]!.id)).trigger('click')
   await flushPromises()
 }
 const chooseExact = async () => {
@@ -223,7 +223,7 @@ describe('a normal restore', () => {
     await inDialog('Close').trigger('click')
     await flushPromises()
     expect(dialog()).toBeNull()
-    expect(document.activeElement).toBe(button(/^Restore…/, rowOf('sn1')).element)
+    expect(document.activeElement).toBe(button(/^Restore the snapshot/, rowOf('sn1')).element)
   })
 })
 
@@ -554,7 +554,7 @@ describe('closing and the keyboard', () => {
     await inDialog('Cancel').trigger('click')
     await flushPromises()
     expect(dialog()).toBeNull()
-    expect(document.activeElement).toBe(button(/^Restore…/, rowOf('sn1')).element)
+    expect(document.activeElement).toBe(button(/^Restore the snapshot/, rowOf('sn1')).element)
     expect(commands.backupsRestore).not.toHaveBeenCalled()
   })
 
@@ -563,7 +563,7 @@ describe('closing and the keyboard', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     expect(dialog()).toBeNull()
-    expect(document.activeElement).toBe(button(/^Restore…/, rowOf('sn1')).element)
+    expect(document.activeElement).toBe(button(/^Restore the snapshot/, rowOf('sn1')).element)
   })
 
   it('keeps Tab inside the dialog', async () => {

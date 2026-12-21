@@ -65,6 +65,8 @@ onScopeDispose(() => {
       <input
         :id="id"
         type="checkbox"
+        role="switch"
+        class="switch"
         :checked="state.private_session_on"
         :disabled="busy"
         :aria-describedby="`${id}-help`"

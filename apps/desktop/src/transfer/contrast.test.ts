@@ -57,7 +57,12 @@ const DRAWN: readonly Pair[] = [
     'colors.background',
     'the notes in a summary, the help of a radio row, the banner hint, the rule under the table head and the border of a quiet button',
   ],
-  ['colors.buttonText', 'colors.button', 'the Export, Import and Import from v2 buttons'],
+  [
+    'colors.buttonText',
+    'colors.button',
+    'the Export, Import and Import from v2 buttons, and the knob of a switch that is on',
+  ],
+  ['colors.textMuted', 'colors.input', 'the knob and the edge of a switch that is off'],
   ['colors.focusRing', 'colors.surface', 'the focus ring of a control on the section'],
   [
     'colors.focusRing',
@@ -84,6 +89,7 @@ const SHARED_CLASSES = new Set([
   'row',
   'row__main',
   'rows',
+  'switch',
   'visually-hidden',
 ])
 

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 // The Cloud backups section of the game page (ADR 0067 § Cloud restore in the game page, ADR 0068 § Cloud restore): the game's
 // cloud backups toggle (`game_backup_config.cloud_sync`) and the game's snapshots on the server, newest first, in
-// pages, each with **Restore…**. The parent shows it only while the account is active and the server stores saves. A game
+// pages, each with a Restore icon button; the list shows 5 until the "+" (ADR 0093). The parent shows it only while the account is active and the server stores saves. A game
 // needs a save folder (a backup config) for both. A game that the server does not know yet is not linked: the
 // section says so and offers Identify…. A server that does not let this device download shows a notice and no Restore.
+import { IconButton, ShowMoreButton, useShortList } from '@gtt/ui/components'
+import RestoreIcon from '@gtt/ui/icons/restore.svg?component'
 import { computed, nextTick, onScopeDispose, ref, useId, watch } from 'vue'
 import { commands, events, type CloudSnapshot_Serialize as CloudSnapshot } from '../bindings'
 import { describeBackupError } from '../backups/errors'
@@ -159,6 +161,7 @@ async function setSync(event: Event): Promise<void> {
 }
 
 const list = ref<HTMLElement | null>(null)
+const short = useShortList(rows, list)
 const restoring = ref<CloudSnapshot | null>(null)
 const identifying = ref(false)
 const identifyButton = ref<HTMLButtonElement | null>(null)
@@ -204,6 +207,8 @@ function onDenied(): void {
         <input
           :id="toggleId"
           type="checkbox"
+          role="switch"
+          class="switch"
           :checked="config.cloud_sync"
           :disabled="toggleBusy"
           @change="setSync"
@@ -244,9 +249,10 @@ function onDenied(): void {
         </p>
         <ul v-else-if="rows.length > 0" ref="list" class="rows">
           <li
-            v-for="row in rows"
+            v-for="(row, index) in short.visible.value"
             :key="row.snapshot.id"
             class="row snapshot"
+            :class="{ 'short-list__faded': index === short.fadedIndex.value }"
             :data-cloud-snapshot-id="row.snapshot.id"
           >
             <div class="row__main">
@@ -259,19 +265,22 @@ function onDenied(): void {
                 <span class="muted">Device: </span>{{ row.snapshot.device_name }}
               </span>
             </div>
-            <button
+            <IconButton
               v-if="!denied"
-              type="button"
-              class="btn btn--quiet"
+              :label="`Restore the cloud backup from ${row.time}`"
+              :icon="RestoreIcon"
               data-action="restore"
               :disabled="backups.busy"
               @click="restoring = row.snapshot"
-            >
-              Restore…<span class="visually-hidden"> the cloud backup from {{ row.time }}</span>
-            </button>
+            />
           </li>
         </ul>
-        <div v-if="nextBefore !== null" class="form-actions">
+        <ShowMoreButton
+          v-if="short.hiddenCount.value > 0"
+          :hidden="short.hiddenCount.value"
+          @expand="short.expand"
+        />
+        <div v-if="nextBefore !== null && !short.collapsed.value" class="form-actions">
           <button type="button" class="btn btn--quiet" :disabled="loadingMore" @click="loadMore">
             Load more
           </button>

@@ -55,10 +55,10 @@ onMounted(() => dialog.value?.querySelector<HTMLButtonElement>('button')?.focus(
 </script>
 
 <template>
-  <div class="backdrop">
+  <div class="modal-backdrop">
     <section
       ref="dialog"
-      class="panel dialog"
+      class="modal modal--wide"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
@@ -114,23 +114,4 @@ onMounted(() => dialog.value?.querySelector<HTMLButtonElement>('button')?.focus(
   </div>
 </template>
 
-<style scoped>
-/* A scrim made of the page's own background token, so every theme gets one that fits. */
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: color-mix(in srgb, var(--color-background) 70%, transparent);
-}
-
-.dialog {
-  width: 100%;
-  max-width: 36rem;
-  max-height: 100%;
-  overflow-y: auto;
-  box-shadow: var(--shadow-raised);
-}
-</style>
+<style scoped></style>

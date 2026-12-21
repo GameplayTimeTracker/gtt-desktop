@@ -163,6 +163,8 @@ async function forget(): Promise<void> {
         <input
           :id="ids.sync"
           type="checkbox"
+          role="switch"
+          class="switch"
           :checked="status.session_sync === 'on'"
           :disabled="busy"
           @change="setSessionSync"

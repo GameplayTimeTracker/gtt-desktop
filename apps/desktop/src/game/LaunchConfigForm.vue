@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { InfoTip } from '@gtt/ui/components'
 import CheckIcon from '@gtt/ui/icons/check.svg?component'
 import PlusIcon from '@gtt/ui/icons/plus.svg?component'
 import XIcon from '@gtt/ui/icons/x.svg?component'
@@ -113,9 +114,18 @@ async function submit(): Promise<void> {
     </div>
 
     <div class="field">
-      <label class="field__label" :for="ids.target">
-        {{ isExecutable ? 'Program path' : 'URI' }}
-      </label>
+      <span class="label-row">
+        <label class="field__label" :for="ids.target">
+          {{ isExecutable ? 'Program path' : 'URI' }}
+        </label>
+        <InfoTip v-if="isExecutable" label="About Program path">
+          The full path of the program that starts the game.
+        </InfoTip>
+        <InfoTip v-else label="About URI">
+          A link that a game launcher opens, such as steam://rungameid/12345. Tracking still depends
+          on the process matchers.
+        </InfoTip>
+      </span>
       <input
         :id="ids.target"
         v-model="target"
@@ -125,13 +135,6 @@ async function submit(): Promise<void> {
         :placeholder="targetExample"
         :aria-invalid="field === 'target'"
       />
-      <p class="field__hint">
-        <template v-if="isExecutable">The full path of the program that starts the game.</template>
-        <template v-else>
-          A link that a game launcher opens, such as <code>steam://rungameid/12345</code>. Tracking
-          still depends on the process matchers.
-        </template>
-      </p>
     </div>
 
     <template v-if="isExecutable">
@@ -147,7 +150,12 @@ async function submit(): Promise<void> {
         />
       </div>
       <div class="field">
-        <label class="field__label" :for="ids.dir">Working directory (optional)</label>
+        <span class="label-row">
+          <label class="field__label" :for="ids.dir">Working directory (optional)</label>
+          <InfoTip label="About Working directory">
+            Leave it empty to start the program in its own folder.
+          </InfoTip>
+        </span>
         <input
           :id="ids.dir"
           v-model="workingDirectory"
@@ -157,7 +165,6 @@ async function submit(): Promise<void> {
           :aria-invalid="field === 'working_directory'"
           :aria-describedby="error ? ids.error : undefined"
         />
-        <p class="field__hint">Leave it empty to start the program in its own folder.</p>
       </div>
     </template>
 

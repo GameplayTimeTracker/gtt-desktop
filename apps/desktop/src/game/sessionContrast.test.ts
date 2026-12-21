@@ -45,7 +45,7 @@ const DRAWN: readonly Pair[] = [
   ],
   ['colors.running', 'colors.background', 'the Playing badge on a row'],
   ['colors.buttonText', 'colors.button', 'the Add session button'],
-  ['colors.buttonText', 'colors.buttonNegative', 'the Confirm delete button'],
+  ['colors.buttonText', 'colors.buttonNegative', 'the Delete session button of the confirmation'],
   ['colors.focusRing', 'colors.surface', 'the focus ring of a control on the section'],
   ['colors.focusRing', 'colors.background', 'the focus ring of a control on a row'],
 ]
@@ -73,6 +73,7 @@ const SHARED_CLASSES = new Set([
   'panel',
   'row',
   'row__main',
+  'short-list__faded',
   'rows',
   'tag',
 ])
@@ -88,6 +89,23 @@ const templateOf = (source: string): string =>
   /<template>([\s\S]*)<\/template>/.exec(source)?.[1] ?? ''
 const colorVars = (css: string): string[] =>
   [...css.matchAll(/var\((--color-[\w-]+)\)/g)].map((m) => m[1]!)
+
+/**
+ * The classes of a template: the static ones, and the names of an object binding such as
+ * `:class="{ 'short-list__faded': index === faded }"`. Any other kind of binding fails, because its names are unknown.
+ */
+function classesOf(template: string): string[] {
+  const bound = [...template.matchAll(/:class="([^"]*)"/g)].map((m) => m[1]!.trim())
+  for (const binding of bound) {
+    expect(binding, 'a :class binding must be an object of quoted names').toMatch(
+      /^\{\s*'[\w-]+'\s*:[^,}]+(?:,\s*'[\w-]+'\s*:[^,}]+)*,?\s*\}$/,
+    )
+  }
+  return [
+    ...[...template.matchAll(/\sclass="([^"]+)"/g)].flatMap((m) => m[1]!.split(/\s+/)),
+    ...bound.flatMap((binding) => [...binding.matchAll(/'([\w-]+)'\s*:/g)].map((m) => m[1]!)),
+  ]
+}
 
 describe('the colors the sessions part draws', () => {
   it.each(FILES)('%s uses only colors that a listed pair covers, and no literal color', (file) => {
@@ -107,9 +125,10 @@ describe('the colors the sessions part draws', () => {
     const source = read(file)
     const own = new Set([...styleOf(source).matchAll(/\.([a-z][\w-]*)/g)].map((m) => m[1]!))
     const template = templateOf(source)
-    // A class that Vue computes would escape this check, and so would an inline style.
-    expect(template).not.toMatch(/:class=|v-bind:class|\sstyle=|:style=/)
-    const used = [...template.matchAll(/\sclass="([^"]+)"/g)].flatMap((m) => m[1]!.split(/\s+/))
+    // A class that Vue computes from anything but an object of literal names would escape this check, and so would
+    // an inline style.
+    expect(template).not.toMatch(/v-bind:class|\sstyle=|:style=/)
+    const used = classesOf(template)
     for (const name of used) {
       expect(
         SHARED_CLASSES.has(name) || own.has(name),

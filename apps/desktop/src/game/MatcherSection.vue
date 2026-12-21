@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { IconButton, InfoTip } from '@gtt/ui/components'
 import PencilIcon from '@gtt/ui/icons/pencil.svg?component'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
 import { ref } from 'vue'
@@ -37,22 +38,15 @@ async function remove(matcher: Matcher): Promise<void> {
 <template>
   <section class="panel" aria-labelledby="matchers-title">
     <h2 id="matchers-title">Process matchers</h2>
-    <p>
-      GTT counts a game as running while a program on your PC matches one of these rules. A game
-      with no matcher is not tracked. A rule can match in four ways:
-    </p>
-    <dl class="kinds">
-      <template v-for="(kind, key) in MATCHER_KINDS" :key="key">
-        <dt>{{ kind.label }}</dt>
-        <dd>{{ kind.help }}</dd>
-      </template>
-    </dl>
-    <p>
-      The most exact rule wins. If a program matches a <strong>Program path</strong> rule, only
-      those games count it. If not, the game with the deepest matching
-      <strong>Program folder</strong> counts it. Only a program that matches neither is counted by
-      name or command line. On Linux, Windows games that run through Wine or Proton match by their
-      <code>.exe</code> file, as on Windows.
+    <!-- Short help, with the details behind the (i) icons (ADR 0093). -->
+    <p class="intro">
+      GTT tracks the game while a program on your PC matches one of these rules.
+      <InfoTip label="Which rule wins">
+        The most exact rule wins. If a program matches a Program path rule, only those games count
+        it. If not, the game with the deepest matching Program folder counts it. Only a program that
+        matches neither is counted by name or command line. On Linux, Windows games that run through
+        Wine or Proton match by their .exe file, as on Windows.
+      </InfoTip>
     </p>
     <p v-if="noFolderReason" class="notice">{{ NO_FOLDER_MESSAGES[noFolderReason] }}</p>
 
@@ -70,26 +64,25 @@ async function remove(matcher: Matcher): Promise<void> {
           @cancel="editingId = null"
         />
         <template v-else>
-          <div class="row__main">
-            <span class="tag">{{ matcherKindLabel(matcher.kind) }}</span>
-            <code>{{ matcher.value }}</code>
+          <div class="matcher">
+            <span class="matcher__kind">
+              <span class="tag">{{ matcherKindLabel(matcher.kind) }}</span>
+              <InfoTip :label="`About ${matcherKindLabel(matcher.kind)}`">
+                {{ MATCHER_KINDS[matcher.kind].help }}
+              </InfoTip>
+            </span>
+            <code class="matcher__value">{{ matcher.value }}</code>
           </div>
-          <button
-            type="button"
-            class="icon-btn"
-            :aria-label="`Edit matcher ${matcher.value}`"
+          <IconButton
+            :label="`Edit matcher ${matcher.value}`"
+            :icon="PencilIcon"
             @click="editingId = matcher.id"
-          >
-            <PencilIcon class="icon" />
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            :aria-label="`Delete matcher ${matcher.value}`"
+          />
+          <IconButton
+            :label="`Delete matcher ${matcher.value}`"
+            :icon="TrashIcon"
             @click="remove(matcher)"
-          >
-            <TrashIcon class="icon" />
-          </button>
+          />
         </template>
       </li>
     </ul>
@@ -101,19 +94,31 @@ async function remove(matcher: Matcher): Promise<void> {
 </template>
 
 <style scoped>
-.kinds {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0;
+.intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
 }
 
-.kinds dt {
-  font-weight: 600;
+/* The kind, its (i) and the value on one line; the value wraps under them when it is long. */
+.matcher {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  min-width: 0;
 }
 
-.kinds dd {
-  margin: 0;
+.matcher__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+.matcher__value {
+  overflow-wrap: anywhere;
 }
 
 .form-title {

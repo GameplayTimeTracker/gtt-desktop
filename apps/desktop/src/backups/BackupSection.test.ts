@@ -174,8 +174,8 @@ describe('a game with no save folder', () => {
   it('still lists the snapshots of an earlier config, with no Restore…', async () => {
     app = await openGame(null, [snapshot()])
     expect(sectionText()).toContain('12 files')
-    expect(hasSectionButton(/^Delete…/)).toBe(true)
-    expect(hasSectionButton(/^Restore…/)).toBe(false)
+    expect(hasSectionButton(/^Delete the snapshot/)).toBe(true)
+    expect(hasSectionButton(/^Restore the snapshot/)).toBe(false)
     expect(sectionText()).toContain('Choose one again to restore these snapshots')
   })
 })
@@ -320,7 +320,14 @@ describe('the section follows the core', () => {
 })
 
 describe('the buttons while an operation of this game runs', () => {
-  const LOCKED = [CHANGE, STOP, 'Back up now', 'Save settings', /^Restore…/, /^Delete…/]
+  const LOCKED = [
+    CHANGE,
+    STOP,
+    'Back up now',
+    'Save settings',
+    /^Restore the snapshot/,
+    /^Delete the snapshot/,
+  ]
   /** Whether each of these buttons is disabled, in the order of the list. */
   const locked = (): boolean[] => LOCKED.map((name) => isDisabled(sectionButton(name)))
 

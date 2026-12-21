@@ -36,7 +36,14 @@ async function toggle(event: Event): Promise<void> {
 <template>
   <div class="toggle">
     <label class="toggle__row">
-      <input type="checkbox" :checked="checked" :disabled="busy" @change="toggle" />
+      <input
+        type="checkbox"
+        role="switch"
+        class="switch"
+        :checked="checked"
+        :disabled="busy"
+        @change="toggle"
+      />
       <span>{{ label }}</span>
     </label>
     <p v-if="help" class="muted toggle__help">{{ help }}</p>
@@ -58,6 +65,6 @@ async function toggle(event: Event): Promise<void> {
 }
 
 .toggle__help {
-  margin: 0 0 0 1.75rem;
+  margin: 0 0 0 3rem;
 }
 </style>
