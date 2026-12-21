@@ -21,6 +21,19 @@
 //! later call; the fields and setters of [`Saves`] (permissions, chunk size, size limit, quota, a
 //! corrupted, longer, cut or slow blob download, a `PATCH` answered late, kept only in part or
 //! rewound to 0, commits that miss their blobs); [`FakeState::seed_snapshot`]; and the read-back of what was stored.
+//!
+//! The D2 routes come from the state in [`Social`] ([`FakeState::social`]). `privacy-get` and
+//! `privacy-patch` (`/me/privacy`; [`FakeState::set_privacy`] changes it "from the web UI", the
+//! bodies of the `PATCH`es are in `privacy_patches`). `presence-put` and `presence-delete`
+//! (`409 games.not_mapped` without a mapping from `:map`/`resolve`; a sticky private entry; every
+//! call in `presence_calls`; [`FakeState::limit_presence`] answers `429` with `Retry-After`).
+//! `pictures-get`, `pictures-upload`, `pictures-pick`, `pictures-remove` (the upload follows the
+//! `can_upload` permission of [`Saves`], keeps its bytes, type and crop in `picture_uploads`, and
+//! stamps `updated_at` from a strictly increasing server clock: [`FakeState::set_picture_clock`])
+//! and `picture-image` (real WebP, or the bytes of [`FakeState::set_picture_image`]);
+//! [`FakeState::seed_picture`] adds a picture "from the web UI". `sgdb-assets` and
+//! `sgdb-asset-image`, from [`FakeState::seed_sgdb_asset`] and
+//! [`FakeState::set_sgdb_asset_image`]; both follow `info.sgdb_proxy`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,6 +58,12 @@ use protocol::{
     ResolveResult, SecretToken, ServerInfo, SessionResult, SessionUpsert, SessionsBatchRequest,
     SessionsBatchResponse, SgdbGame, TokenRequest, TokenResponse, TokenUser, TombstonesRequest,
     TombstonesResponse, UserGame, WireTime,
+};
+use protocol::{
+    PICTURE_HISTORY_MAX, PICTURE_MAX_BYTES, PICTURE_MIME_TYPES, PictureCrop, PictureCropQuery,
+    PictureSelect, PictureSize, PresenceAck, PresenceUpdate, PrivacySettings, PrivacyUpdate,
+    PrivateSession, PrivateSessionRequest, ProfilePicture, ProfilePictures, SgdbAsset,
+    SgdbAssetKind, SgdbAssets, Visibility,
 };
 use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -138,6 +157,8 @@ pub(crate) struct FakeState {
     pub(crate) seen: Vec<(String, Option<String>)>,
     /// The save storage: blobs, uploads, snapshots and their hooks.
     pub(crate) saves: Saves,
+    /// The privacy, presence, picture and SGDB asset routes of D2.
+    pub(crate) social: Social,
 }
 
 impl FakeState {
@@ -368,6 +389,7 @@ impl FakeServer {
             issued: Vec::new(),
             seen: Vec::new(),
             saves: Saves::default(),
+            social: Social::default(),
         }));
         let app = router(Arc::clone(&state));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -443,6 +465,25 @@ fn router(state: Arc<Mutex<FakeState>>) -> axum::Router {
         .route("/api/v1/snapshots/{id}", get(snapshot_get))
         .route("/api/v1/blobs/{id}", get(blob_get))
         .route("/api/v1/me/storage", get(storage))
+        .route("/api/v1/me/privacy", get(privacy_get).patch(privacy_patch))
+        .route(
+            "/api/v1/presence/{local_game_id}",
+            axum::routing::put(presence_put).delete(presence_delete),
+        )
+        .route(
+            "/api/v1/me/pictures",
+            get(pictures_get).post(pictures_upload),
+        )
+        .route(
+            "/api/v1/me/pictures/current",
+            axum::routing::put(pictures_pick).delete(pictures_remove),
+        )
+        .route("/api/v1/pictures/{id}/{size}", get(picture_image))
+        .route("/api/v1/sgdb/games/{id}/assets", get(sgdb_assets))
+        .route(
+            "/api/v1/sgdb/games/{id}/assets/{asset_id}/image",
+            get(sgdb_asset_image),
+        )
         .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -2002,4 +2043,599 @@ async fn storage(State(state): Shared, headers: HeaderMap) -> Response {
         return response;
     }
     Json(s.saves.usage()).into_response()
+}
+
+// Privacy, presence, profile pictures and SGDB assets (D2).
+
+/// One `presence-put` or `presence-delete` the server received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PresenceCall {
+    pub(crate) local_game_id: Uuid,
+    /// `"PUT"` or `"DELETE"`.
+    pub(crate) method: &'static str,
+    /// The body of a `PUT` that parsed.
+    pub(crate) body: Option<PresenceUpdate>,
+}
+
+/// A live presence entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiveEntry {
+    pub(crate) started_at: protocol::WireTime,
+    pub(crate) visibility: Visibility,
+}
+
+/// One picture upload: what the server was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PictureUpload {
+    pub(crate) content_type: String,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) crop: Option<PictureCrop>,
+}
+
+/// A picture of the history; its WebP files are one colour.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StoredPicture {
+    pub(crate) id: Uuid,
+    pub(crate) created_at: protocol::WireTime,
+    pub(crate) color: [u8; 3],
+}
+
+/// One SGDB asset with the bytes of its image.
+#[derive(Debug, Clone)]
+pub(crate) struct StoredAsset {
+    pub(crate) asset: SgdbAsset,
+    pub(crate) content_type: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// The state of the D2 routes and their hooks.
+pub(crate) struct Social {
+    pub(crate) default_visibility: Visibility,
+    pub(crate) private_session: PrivateSession,
+    /// The body of every `PATCH /me/privacy` that parsed and passed `check()`.
+    pub(crate) privacy_patches: Vec<PrivacyUpdate>,
+    /// Every presence call, in order.
+    pub(crate) presence_calls: Vec<PresenceCall>,
+    /// The live entries by local game.
+    pub(crate) presence_live: HashMap<Uuid, LiveEntry>,
+    /// The next this many presence calls answer `429` with this `Retry-After`.
+    presence_limit: Option<(usize, u64)>,
+    /// The history, newest first.
+    pub(crate) pictures: Vec<StoredPicture>,
+    pub(crate) current_picture: Option<Uuid>,
+    pub(crate) pictures_updated_at: Option<protocol::WireTime>,
+    /// The next stamp of the picture clock, in Unix milliseconds.
+    next_stamp: i64,
+    /// Every upload, in order.
+    pub(crate) picture_uploads: Vec<PictureUpload>,
+    /// Replaces the answer of every `picture-image`: (`Content-Type`, bytes).
+    pub(crate) picture_image_override: Option<(String, Vec<u8>)>,
+    /// The assets of each SGDB game.
+    pub(crate) sgdb_assets: HashMap<u64, Vec<StoredAsset>>,
+}
+
+impl Default for Social {
+    fn default() -> Self {
+        Self {
+            default_visibility: Visibility::Public,
+            private_session: PrivateSession::Off,
+            privacy_patches: Vec::new(),
+            presence_calls: Vec::new(),
+            presence_live: HashMap::new(),
+            presence_limit: None,
+            pictures: Vec::new(),
+            current_picture: None,
+            pictures_updated_at: None,
+            next_stamp: protocol::WireTime::now().unix_ms(),
+            picture_uploads: Vec::new(),
+            picture_image_override: None,
+            sgdb_assets: HashMap::new(),
+        }
+    }
+}
+
+fn wire(ms: i64) -> protocol::WireTime {
+    protocol::WireTime::from_unix_ms(ms).expect("time in range")
+}
+
+impl Social {
+    /// The next server time: strictly increasing.
+    fn stamp(&mut self) -> protocol::WireTime {
+        let at = self.next_stamp;
+        self.next_stamp += 1000;
+        wire(at)
+    }
+
+    /// The private session as the server reports it: an elapsed `until` is `off`.
+    fn session_now(&self) -> PrivateSession {
+        match self.private_session {
+            PrivateSession::Until { until } if until <= protocol::WireTime::now() => {
+                PrivateSession::Off
+            }
+            other => other,
+        }
+    }
+
+    fn settings(&self) -> PrivacySettings {
+        let session = self.session_now();
+        let private =
+            self.default_visibility == Visibility::Private || session != PrivateSession::Off;
+        PrivacySettings {
+            default_visibility: self.default_visibility,
+            private_session: session,
+            effective_visibility: if private {
+                Visibility::Private
+            } else {
+                Visibility::Public
+            },
+        }
+    }
+
+    fn pictures_answer(&self) -> ProfilePictures {
+        ProfilePictures {
+            current: self.current_picture,
+            updated_at: self.pictures_updated_at,
+            pictures: self
+                .pictures
+                .iter()
+                .map(|p| ProfilePicture {
+                    id: p.id,
+                    created_at: p.created_at,
+                })
+                .collect(),
+        }
+    }
+
+    fn add_picture(&mut self, color: [u8; 3]) -> Uuid {
+        let at = self.stamp();
+        let id = Uuid::new_v4();
+        self.pictures.insert(
+            0,
+            StoredPicture {
+                id,
+                created_at: at,
+                color,
+            },
+        );
+        // Over the cap, the oldest picture that is not current goes.
+        while self.pictures.len() > PICTURE_HISTORY_MAX as usize {
+            let at = self
+                .pictures
+                .iter()
+                .rposition(|p| Some(p.id) != self.current_picture)
+                .expect("a picture that is not current");
+            self.pictures.remove(at);
+        }
+        id
+    }
+}
+
+impl FakeState {
+    /// Sets the privacy "from the web UI".
+    pub(crate) fn set_privacy(&mut self, default: Visibility, session: PrivateSession) {
+        self.social.default_visibility = default;
+        self.social.private_session = session;
+    }
+
+    /// The next `calls` presence calls answer `429` with `Retry-After: retry_after`.
+    pub(crate) fn limit_presence(&mut self, calls: usize, retry_after: u64) {
+        self.social.presence_limit = Some((calls, retry_after));
+    }
+
+    /// The presence calls for one local game, in order.
+    pub(crate) fn presence_calls_for(&self, game: Uuid) -> Vec<PresenceCall> {
+        self.social
+            .presence_calls
+            .iter()
+            .filter(|c| c.local_game_id == game)
+            .cloned()
+            .collect()
+    }
+
+    /// The next picture stamp is `at`; the ones after it are a second apart.
+    pub(crate) fn set_picture_clock(&mut self, at: protocol::WireTime) {
+        self.social.next_stamp = at.unix_ms();
+    }
+
+    /// Adds a picture "uploaded from the web UI", with a new `updated_at`. `current` makes it the
+    /// current picture. Returns its ID.
+    pub(crate) fn seed_picture(&mut self, current: bool) -> Uuid {
+        let n = self.social.pictures.len() as u8;
+        let id = self.social.add_picture([n.wrapping_mul(40), 90, 200]);
+        if current {
+            self.social.current_picture = Some(id);
+        }
+        self.social.pictures_updated_at = Some(self.social.pictures[0].created_at);
+        id
+    }
+
+    /// Makes every `picture-image` answer this `Content-Type` and these bytes.
+    pub(crate) fn set_picture_image(&mut self, content_type: &str, bytes: Vec<u8>) {
+        self.social.picture_image_override = Some((content_type.to_owned(), bytes));
+    }
+
+    /// Adds an asset of a game (a small PNG as its image). `sgdb_proxy` must be on to read it.
+    pub(crate) fn seed_sgdb_asset(
+        &mut self,
+        game: u64,
+        kind: SgdbAssetKind,
+        asset_id: u64,
+        width: u32,
+        height: u32,
+    ) {
+        self.social
+            .sgdb_assets
+            .entry(game)
+            .or_default()
+            .push(StoredAsset {
+                asset: SgdbAsset {
+                    id: asset_id,
+                    kind,
+                    width,
+                    height,
+                    mime: "image/png".to_owned(),
+                },
+                content_type: "image/png".to_owned(),
+                bytes: png_bytes(),
+            });
+    }
+
+    /// Changes the image answer (`Content-Type` and bytes) of a seeded asset.
+    pub(crate) fn set_sgdb_asset_image(
+        &mut self,
+        game: u64,
+        asset_id: u64,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) {
+        let asset = self
+            .social
+            .sgdb_assets
+            .get_mut(&game)
+            .and_then(|list| list.iter_mut().find(|a| a.asset.id == asset_id))
+            .expect("a seeded asset");
+        asset.content_type = content_type.to_owned();
+        asset.bytes = bytes;
+    }
+}
+
+/// A real 16x16 PNG.
+pub(crate) fn png_bytes() -> Vec<u8> {
+    use image::ImageEncoder;
+    let raw = vec![180u8; 16 * 16 * 3];
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(&raw, 16, 16, image::ExtendedColorType::Rgb8)
+        .expect("png");
+    out
+}
+
+/// A real lossless WebP of one colour, `px` x `px`.
+pub(crate) fn webp_bytes(px: u32, color: [u8; 3]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let raw: Vec<u8> = color
+        .iter()
+        .copied()
+        .cycle()
+        .take(px as usize * px as usize * 3)
+        .collect();
+    let mut out = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+        .write_image(&raw, px, px, image::ExtendedColorType::Rgb8)
+        .expect("webp");
+    out
+}
+
+fn validation_failed() -> Response {
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        protocol::codes::VALIDATION_FAILED,
+    )
+}
+
+async fn privacy_get(State(state): Shared, headers: HeaderMap) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("privacy-get", Some(&headers)) {
+        return response;
+    }
+    Json(s.social.settings()).into_response()
+}
+
+async fn privacy_patch(State(state): Shared, headers: HeaderMap, body: Bytes) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("privacy-patch", Some(&headers)) {
+        return response;
+    }
+    let Ok(update) = serde_json::from_slice::<PrivacyUpdate>(&body) else {
+        return validation_failed();
+    };
+    if let Err((_, code)) = update.check() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, code);
+    }
+    let social = &mut s.social;
+    social.privacy_patches.push(update);
+    if let Some(default) = update.default_visibility {
+        social.default_visibility = default;
+    }
+    match update.private_session {
+        None => {}
+        Some(PrivateSessionRequest::Off {}) => social.private_session = PrivateSession::Off,
+        Some(PrivateSessionRequest::On {}) => social.private_session = PrivateSession::On,
+        Some(PrivateSessionRequest::For { hours }) => {
+            let until = protocol::WireTime::now().unix_ms() + i64::from(hours) * 3_600_000;
+            social.private_session = PrivateSession::Until { until: wire(until) };
+        }
+    }
+    Json(social.settings()).into_response()
+}
+
+/// The presence call, recorded; the injected `429` as the error.
+fn presence_enter(
+    s: &mut FakeState,
+    route: &'static str,
+    headers: &HeaderMap,
+    id: &str,
+    method: &'static str,
+    body: Option<&Bytes>,
+) -> Result<Uuid, Response> {
+    s.enter(route, Some(headers))?;
+    let local = Uuid::try_parse(id).map_err(|_| error(StatusCode::NOT_FOUND, "not_found"))?;
+    let parsed = body.and_then(|b| serde_json::from_slice::<PresenceUpdate>(b).ok());
+    s.social.presence_calls.push(PresenceCall {
+        local_game_id: local,
+        method,
+        body: parsed,
+    });
+    if let Some((left, after)) = s.social.presence_limit {
+        s.social.presence_limit = (left > 1).then_some((left - 1, after));
+        let mut response = error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        response
+            .headers_mut()
+            .insert("retry-after", after.to_string().parse().expect("header"));
+        return Err(response);
+    }
+    Ok(local)
+}
+
+async fn presence_put(
+    State(state): Shared,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let mut s = state.lock().expect("lock");
+    let local = match presence_enter(&mut s, "presence-put", &headers, &id, "PUT", Some(&body)) {
+        Ok(local) => local,
+        Err(response) => return response,
+    };
+    let Ok(update) = serde_json::from_slice::<PresenceUpdate>(&body) else {
+        return validation_failed();
+    };
+    if let Err((_, code)) = update.check(protocol::WireTime::now()) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, code);
+    }
+    if !s.mappings.contains_key(&local) {
+        return error(StatusCode::CONFLICT, protocol::codes::GAMES_NOT_MAPPED);
+    }
+    let private_now = s.social.settings().effective_visibility == Visibility::Private;
+    let sticky = s
+        .social
+        .presence_live
+        .get(&local)
+        .is_some_and(|e| e.visibility == Visibility::Private);
+    let visibility = if update.visibility == Visibility::Private || private_now || sticky {
+        Visibility::Private
+    } else {
+        Visibility::Public
+    };
+    s.social.presence_live.insert(
+        local,
+        LiveEntry {
+            started_at: update.started_at,
+            visibility,
+        },
+    );
+    Json(PresenceAck { visibility }).into_response()
+}
+
+async fn presence_delete(
+    State(state): Shared,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let mut s = state.lock().expect("lock");
+    match presence_enter(&mut s, "presence-delete", &headers, &id, "DELETE", None) {
+        Ok(local) => {
+            s.social.presence_live.remove(&local);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(response) => response,
+    }
+}
+
+async fn pictures_get(State(state): Shared, headers: HeaderMap) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("pictures-get", Some(&headers)) {
+        return response;
+    }
+    Json(s.social.pictures_answer()).into_response()
+}
+
+async fn pictures_upload(
+    State(state): Shared,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("pictures-upload", Some(&headers)) {
+        return response;
+    }
+    if let Err(response) = upload_allowed(&s) {
+        return response;
+    }
+    let crop = match Query::<PictureCropQuery>::try_from_uri(&uri)
+        .map_err(|_| ())
+        .and_then(|Query(q)| q.crop().map_err(|_| ()))
+    {
+        Ok(crop) => crop,
+        Err(()) => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                protocol::codes::VALIDATION_INVALID_BODY,
+            );
+        }
+    };
+    let content_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !PICTURE_MIME_TYPES.contains(&content_type.as_str()) {
+        return error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            protocol::codes::PICTURES_UNSUPPORTED_TYPE,
+        );
+    }
+    if body.len() as u64 > PICTURE_MAX_BYTES {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            protocol::codes::REQUEST_TOO_LARGE,
+        );
+    }
+    s.social.picture_uploads.push(PictureUpload {
+        content_type,
+        bytes: body.to_vec(),
+        crop,
+    });
+    let n = s.social.picture_uploads.len() as u8;
+    let id = s.social.add_picture([200, n.wrapping_mul(40), 90]);
+    s.social.current_picture = Some(id);
+    s.social.pictures_updated_at = Some(s.social.pictures[0].created_at);
+    (StatusCode::CREATED, Json(s.social.pictures_answer())).into_response()
+}
+
+async fn pictures_pick(State(state): Shared, headers: HeaderMap, body: Bytes) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("pictures-pick", Some(&headers)) {
+        return response;
+    }
+    if let Err(response) = upload_allowed(&s) {
+        return response;
+    }
+    let Ok(select) = serde_json::from_slice::<PictureSelect>(&body) else {
+        return validation_failed();
+    };
+    if !s.social.pictures.iter().any(|p| p.id == select.picture_id) {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    }
+    s.social.current_picture = Some(select.picture_id);
+    s.social.pictures_updated_at = Some(s.social.stamp());
+    Json(s.social.pictures_answer()).into_response()
+}
+
+async fn pictures_remove(State(state): Shared, headers: HeaderMap) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("pictures-remove", Some(&headers)) {
+        return response;
+    }
+    if let Err(response) = upload_allowed(&s) {
+        return response;
+    }
+    s.social.current_picture = None;
+    s.social.pictures_updated_at = Some(s.social.stamp());
+    Json(s.social.pictures_answer()).into_response()
+}
+
+async fn picture_image(
+    State(state): Shared,
+    headers: HeaderMap,
+    Path((id, size)): Path<(String, String)>,
+) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("picture-image", Some(&headers)) {
+        return response;
+    }
+    let (Ok(id), Some(size)) = (Uuid::try_parse(&id), PictureSize::parse(&size)) else {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let Some(picture) = s.social.pictures.iter().find(|p| p.id == id).copied() else {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let (content_type, bytes) = match &s.social.picture_image_override {
+        Some((content_type, bytes)) => (content_type.clone(), bytes.clone()),
+        None => (
+            "image/webp".to_owned(),
+            webp_bytes(size.as_px(), picture.color),
+        ),
+    };
+    ([("content-type", content_type)], bytes).into_response()
+}
+
+async fn sgdb_assets(
+    State(state): Shared,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("sgdb-assets", Some(&headers)) {
+        return response;
+    }
+    if !s.info.sgdb_proxy {
+        return error(StatusCode::NOT_FOUND, protocol::codes::SGDB_DISABLED);
+    }
+    let Some(kind) = query.get("kind").and_then(|k| SgdbAssetKind::parse(k)) else {
+        return validation_failed();
+    };
+    let Ok(id) = id.parse::<u64>() else {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let known = s.sgdb_games.iter().any(|g| g.id == id) || s.social.sgdb_assets.contains_key(&id);
+    if !known || s.sgdb_unknown.contains(&id) {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    }
+    let assets = s
+        .social
+        .sgdb_assets
+        .get(&id)
+        .into_iter()
+        .flatten()
+        .filter(|a| a.asset.kind == kind)
+        .map(|a| a.asset.clone())
+        .collect();
+    Json(SgdbAssets { assets }).into_response()
+}
+
+async fn sgdb_asset_image(
+    State(state): Shared,
+    headers: HeaderMap,
+    Path((id, asset_id)): Path<(String, String)>,
+) -> Response {
+    let mut s = state.lock().expect("lock");
+    if let Err(response) = s.enter("sgdb-asset-image", Some(&headers)) {
+        return response;
+    }
+    if !s.info.sgdb_proxy {
+        return error(StatusCode::NOT_FOUND, protocol::codes::SGDB_DISABLED);
+    }
+    let found = id
+        .parse::<u64>()
+        .ok()
+        .zip(asset_id.parse::<u64>().ok())
+        .and_then(|(game, asset)| {
+            s.social
+                .sgdb_assets
+                .get(&game)?
+                .iter()
+                .find(|a| a.asset.id == asset)
+        });
+    match found {
+        Some(a) => ([("content-type", a.content_type.clone())], a.bytes.clone()).into_response(),
+        None => error(StatusCode::NOT_FOUND, "not_found"),
+    }
 }

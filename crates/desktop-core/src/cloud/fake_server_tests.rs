@@ -626,6 +626,403 @@ async fn failures_and_the_tus_version() {
     assert_eq!(response.status(), 401);
 }
 
+impl Rig {
+    async fn put_json(&self, path: &str, body: Value) -> reqwest::Response {
+        self.request(Method::PUT, path)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("send")
+    }
+
+    async fn upload_picture(&self, query: &str, content_type: &str, body: Vec<u8>) -> (u16, Value) {
+        let response = self
+            .request(Method::POST, &format!("/api/v1/me/pictures{query}"))
+            .header("content-type", content_type)
+            .body(body)
+            .send()
+            .await
+            .expect("send");
+        let status = response.status().as_u16();
+        let text = response.text().await.expect("text");
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn privacy_patch_and_get_round_trip() {
+    use protocol::{PrivacySettings, PrivateSession, Visibility};
+    let rig = Rig::new().await;
+    let (status, body) = rig.get("/api/v1/me/privacy").await;
+    assert_eq!(status, 200);
+    assert_eq!(body["effective_visibility"], "public");
+
+    let (status, body) = rig
+        .json(
+            Method::PATCH,
+            "/api/v1/me/privacy",
+            json!({ "private_session": { "mode": "for", "hours": 2 } }),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let settings: PrivacySettings = serde_json::from_value(body).expect("settings");
+    assert!(matches!(
+        settings.private_session,
+        PrivateSession::Until { .. }
+    ));
+    assert_eq!(settings.effective_visibility, Visibility::Private);
+
+    let (_, body) = rig
+        .json(
+            Method::PATCH,
+            "/api/v1/me/privacy",
+            json!({ "default_visibility": "private", "private_session": { "mode": "off" } }),
+        )
+        .await;
+    assert_eq!(body["default_visibility"], "private");
+    assert_eq!(body["private_session"], json!({ "mode": "off" }));
+    assert_eq!(body["effective_visibility"], "private");
+
+    // From the web UI.
+    rig.server
+        .with(|s| s.set_privacy(Visibility::Public, PrivateSession::On));
+    let (_, body) = rig.get("/api/v1/me/privacy").await;
+    assert_eq!(body["private_session"], json!({ "mode": "on" }));
+    assert_eq!(body["effective_visibility"], "private");
+
+    for bad in [
+        json!({ "private_mode_until": null }),
+        json!({ "private_session": { "mode": "for", "hours": 0 } }),
+    ] {
+        let (status, body) = rig.json(Method::PATCH, "/api/v1/me/privacy", bad).await;
+        assert_eq!(status, 422);
+        assert!(
+            body["code"]
+                .as_str()
+                .expect("code")
+                .starts_with("validation.")
+        );
+    }
+    rig.server.with(|s| {
+        assert_eq!(s.social.privacy_patches.len(), 2);
+        assert_eq!(s.count("privacy-patch"), 4);
+        assert_eq!(s.count("privacy-get"), 2);
+    });
+}
+
+#[tokio::test]
+async fn presence_needs_a_mapping_and_keeps_private_sticky() {
+    let rig = Rig::new().await;
+    let game = Uuid::new_v4();
+    let path = format!("/api/v1/presence/{game}");
+    let started = protocol::WireTime::now().to_string();
+    let public = json!({ "started_at": started, "visibility": "public" });
+
+    let (status, body) = rig.json(Method::PUT, &path, public.clone()).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (409, Some("games.not_mapped"))
+    );
+    let (status, _) = rig
+        .json(Method::PUT, "/api/v1/presence/nope", public.clone())
+        .await;
+    assert_eq!(status, 404);
+    let mut unknown = public.clone();
+    unknown["x"] = json!(1);
+    let (status, _) = rig.json(Method::PUT, &path, unknown).await;
+    assert_eq!(status, 422);
+
+    let user_game = rig.game;
+    rig.server.with(|s| s.mappings.insert(game, user_game));
+    let (status, body) = rig.json(Method::PUT, &path, public.clone()).await;
+    assert_eq!((status, &body), (200, &json!({ "visibility": "public" })));
+    // Private by the request, then it stays private.
+    let private = json!({ "started_at": started, "visibility": "private" });
+    let (_, body) = rig.json(Method::PUT, &path, private).await;
+    assert_eq!(body["visibility"], "private");
+    let (_, body) = rig.json(Method::PUT, &path, public.clone()).await;
+    assert_eq!(body["visibility"], "private");
+
+    // Delete: 204, also when nothing is live or the game is unmapped.
+    for _ in 0..2 {
+        let response = rig
+            .request(Method::DELETE, &path)
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 204);
+    }
+    let other = format!("/api/v1/presence/{}", Uuid::new_v4());
+    let response = rig
+        .request(Method::DELETE, &other)
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.status(), 204);
+    // The entry is gone: public again.
+    let (_, body) = rig.json(Method::PUT, &path, public.clone()).await;
+    assert_eq!(body["visibility"], "public");
+
+    // The user is private now.
+    rig.server.with(|s| {
+        s.set_privacy(protocol::Visibility::Private, protocol::PrivateSession::Off);
+    });
+    let (_, body) = rig.json(Method::PUT, &path, public).await;
+    assert_eq!(body["visibility"], "private");
+
+    rig.server.with(|s| {
+        let calls = s.presence_calls_for(game);
+        let methods: Vec<_> = calls.iter().map(|c| c.method).collect();
+        assert_eq!(
+            methods,
+            [
+                "PUT", "PUT", "PUT", "PUT", "PUT", "DELETE", "DELETE", "PUT", "PUT"
+            ]
+        );
+        assert!(calls[8].body.is_some());
+        assert_eq!(s.social.presence_calls.len(), 10);
+        assert_eq!(s.count("presence-put"), 8);
+    });
+}
+
+#[tokio::test]
+async fn presence_rate_limit_hook_answers_429_with_retry_after() {
+    let rig = Rig::new().await;
+    let path = format!("/api/v1/presence/{}", Uuid::new_v4());
+    rig.server.with(|s| s.limit_presence(2, 7));
+    for _ in 0..2 {
+        let response = rig
+            .request(Method::DELETE, &path)
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 429);
+        assert_eq!(response.headers()["retry-after"], "7");
+    }
+    let response = rig
+        .request(Method::DELETE, &path)
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.status(), 204);
+    rig.server
+        .with(|s| s.fail("presence-delete", 503, "unavailable", None));
+    let response = rig
+        .request(Method::DELETE, &path)
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.status(), 503);
+}
+
+#[tokio::test]
+async fn pictures_upload_pick_remove_and_serve() {
+    use protocol::{PictureCrop, ProfilePictures};
+    let rig = Rig::new().await;
+    let (status, body) = rig.get("/api/v1/me/pictures").await;
+    assert_eq!(status, 200);
+    assert_eq!(body["current"], Value::Null);
+
+    // A wrong type, a bad crop, no permission.
+    let (status, body) = rig.upload_picture("", "text/plain", vec![1]).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (415, Some("pictures.unsupported_type"))
+    );
+    let (status, body) = rig.upload_picture("?x=1", "image/png", vec![1]).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (422, Some("validation.invalid_body"))
+    );
+    let (status, _) = rig
+        .upload_picture("?x=1&y=1&size=0", "image/png", vec![1])
+        .await;
+    assert_eq!(status, 422);
+    rig.server.with(|s| s.set_permissions(false, true));
+    let (status, body) = rig.upload_picture("", "image/png", vec![1]).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (403, Some("devices.upload_not_allowed"))
+    );
+    rig.server.with(|s| s.set_permissions(true, true));
+    let (status, _) = rig
+        .upload_picture("", "image/png", vec![0; 10 * 1024 * 1024 + 1])
+        .await;
+    assert_eq!(status, 413);
+
+    // Without and with a crop; each is current and the clock moves forward.
+    let future: protocol::WireTime = "2030-01-01T00:00:00Z".parse().expect("time");
+    rig.server.with(|s| s.set_picture_clock(future));
+    let (status, body) = rig.upload_picture("", "image/png", vec![1, 2, 3]).await;
+    assert_eq!(status, 201);
+    let first: ProfilePictures = serde_json::from_value(body).expect("pictures");
+    assert_eq!(first.updated_at, Some(future));
+    let (_, body) = rig
+        .upload_picture("?x=1&y=2&size=3", "image/svg+xml", b"<svg/>".to_vec())
+        .await;
+    let second: ProfilePictures = serde_json::from_value(body).expect("pictures");
+    assert_ne!(first.current, second.current);
+    assert!(second.updated_at > first.updated_at);
+    assert_eq!(second.pictures.len(), 2);
+    assert_eq!(second.pictures[0].id, second.current.expect("current"));
+    rig.server.with(|s| {
+        let uploads = &s.social.picture_uploads;
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(uploads[0].bytes, [1, 2, 3]);
+        assert_eq!(uploads[0].crop, None);
+        assert_eq!(uploads[1].content_type, "image/svg+xml");
+        assert_eq!(
+            uploads[1].crop,
+            Some(PictureCrop {
+                x: 1,
+                y: 2,
+                size: 3
+            })
+        );
+    });
+
+    // The history keeps 5, newest first.
+    let mut last = second;
+    for _ in 0..5 {
+        let (_, body) = rig.upload_picture("", "image/jpeg", vec![9]).await;
+        last = serde_json::from_value(body).expect("pictures");
+    }
+    assert_eq!(last.pictures.len(), 5);
+    assert!(!last.pictures.iter().any(|p| Some(p.id) == first.current));
+
+    // Pick an older one; an unknown one is 404.
+    let older = last.pictures[3].id;
+    let response = rig
+        .put_json(
+            "/api/v1/me/pictures/current",
+            json!({ "picture_id": older }),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let picked: ProfilePictures = response.json_text().await;
+    assert_eq!(picked.current, Some(older));
+    assert!(picked.updated_at > last.updated_at);
+    let response = rig
+        .put_json(
+            "/api/v1/me/pictures/current",
+            json!({ "picture_id": Uuid::new_v4() }),
+        )
+        .await;
+    assert_eq!(response.status(), 404);
+
+    // The image: real WebP of the size asked.
+    let response = rig
+        .request(Method::GET, &format!("/api/v1/pictures/{older}/128"))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.headers()["content-type"], "image/webp");
+    let bytes = response.bytes().await.expect("bytes");
+    let image =
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP).expect("a webp");
+    assert_eq!((image.width(), image.height()), (128, 128));
+    for path in [
+        format!("/api/v1/pictures/{older}/100"),
+        format!("/api/v1/pictures/{}/64", Uuid::new_v4()),
+        "/api/v1/pictures/x/64".to_owned(),
+    ] {
+        let response = rig.request(Method::GET, &path).send().await.expect("send");
+        assert_eq!(response.status(), 404, "{path}");
+    }
+    // A hostile answer.
+    rig.server
+        .with(|s| s.set_picture_image("image/png", vec![1, 2]));
+    let response = rig
+        .request(Method::GET, &format!("/api/v1/pictures/{older}/64"))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.bytes().await.expect("bytes").as_ref(), [1, 2]);
+
+    // Remove, and a picture from the web UI.
+    let response = rig
+        .request(Method::DELETE, "/api/v1/me/pictures/current")
+        .send()
+        .await
+        .expect("send");
+    let removed: ProfilePictures = response.json_text().await;
+    assert_eq!(removed.current, None);
+    assert!(removed.updated_at > picked.updated_at);
+    let id = rig.server.with(|s| s.seed_picture(true));
+    let (_, body) = rig.get("/api/v1/me/pictures").await;
+    assert_eq!(body["current"], json!(id));
+    rig.server.with(|s| {
+        assert_eq!(s.count("pictures-upload"), 12);
+        assert_eq!(s.count("pictures-pick"), 2);
+        assert_eq!(s.count("pictures-remove"), 1);
+        assert_eq!(s.count("picture-image"), 5);
+    });
+}
+
+#[tokio::test]
+async fn sgdb_assets_and_images_follow_the_proxy_flag() {
+    use protocol::SgdbAssetKind;
+    let rig = Rig::new().await;
+    let assets = "/api/v1/sgdb/games/5/assets";
+    let (status, body) = rig.get(&format!("{assets}?kind=icon")).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (404, Some("sgdb.disabled"))
+    );
+
+    rig.server.with(|s| {
+        s.info.sgdb_proxy = true;
+        s.seed_sgdb_asset(5, SgdbAssetKind::Icon, 11, 256, 256);
+        s.seed_sgdb_asset(5, SgdbAssetKind::Hero, 12, 1920, 620);
+    });
+    let (status, body) = rig.get(&format!("{assets}?kind=hero")).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["assets"].as_array().expect("assets").len(), 1);
+    assert_eq!(body["assets"][0]["id"], 12);
+    assert_eq!(body["assets"][0]["kind"], "hero");
+    assert_eq!(rig.get(assets).await.0, 422);
+    assert_eq!(rig.get(&format!("{assets}?kind=grid")).await.0, 422);
+    assert_eq!(
+        rig.get("/api/v1/sgdb/games/6/assets?kind=icon").await.0,
+        404
+    );
+
+    let response = rig
+        .request(Method::GET, &format!("{assets}/11/image"))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.headers()["content-type"], "image/png");
+    let bytes = response.bytes().await.expect("bytes");
+    assert!(image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).is_ok());
+    let response = rig
+        .request(Method::GET, &format!("{assets}/99/image"))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.status(), 404);
+
+    rig.server
+        .with(|s| s.set_sgdb_asset_image(5, 11, "text/html", b"<p>".to_vec()));
+    let response = rig
+        .request(Method::GET, &format!("{assets}/11/image"))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.headers()["content-type"], "text/html");
+    rig.server.with(|s| {
+        s.info.sgdb_proxy = false;
+    });
+    let response = rig
+        .request(Method::GET, &format!("{assets}/11/image"))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.status(), 404);
+}
+
 /// `Response::json` needs a reqwest feature that the crate does not use.
 trait JsonText {
     async fn json_text<T: serde::de::DeserializeOwned>(self) -> T;
