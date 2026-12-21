@@ -22,10 +22,7 @@
   gap: 1rem;
 }
 
+/* The way back to the library: a place to go, so a link, drawn as a quiet button (ADR 0093). */
 .back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
   align-self: flex-start;
-  --icon-size: 1.25rem;
 }

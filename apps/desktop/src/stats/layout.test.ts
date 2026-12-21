@@ -6,6 +6,7 @@ import {
   labeledIndexes,
   layoutBars,
   niceAxis,
+  weeklyBuckets,
   type ChartDay,
 } from './layout'
 
@@ -323,5 +324,33 @@ describe('layoutBars', () => {
       expect(layout.xLabels.length).toBeGreaterThan(0)
       expect(layout.xLabels.length).toBeLessThanOrEqual(14)
     }
+  })
+})
+
+describe('weeklyBuckets', () => {
+  it('sums the days of each week, from the week start, and keeps short weeks at the ends', () => {
+    // 2026-12-01 is a Tuesday. With Sunday as the first day: Tue–Sat, then Sun–Sat, then Sun–Mon.
+    const december = eachDay({ from: '2026-12-01', to: '2026-12-14' }).map((date) => ({
+      date,
+      ms: 60_000,
+    }))
+    expect(weeklyBuckets(december, 'sunday')).toEqual([
+      { date: '2026-12-01', last: '2026-12-05', ms: 5 * 60_000 },
+      { date: '2026-12-06', last: '2026-12-12', ms: 7 * 60_000 },
+      { date: '2026-12-13', last: '2026-12-14', ms: 2 * 60_000 },
+    ])
+  })
+
+  it('counts a value that is negative or not a number as zero', () => {
+    expect(
+      weeklyBuckets(
+        [
+          { date: '2026-12-07', ms: -5 },
+          { date: '2026-12-08', ms: Number.NaN },
+          { date: '2026-12-09', ms: 1000 },
+        ],
+        'monday',
+      ),
+    ).toEqual([{ date: '2026-12-07', last: '2026-12-09', ms: 1000 }])
   })
 })

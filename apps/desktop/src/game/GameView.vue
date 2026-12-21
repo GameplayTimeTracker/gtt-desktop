@@ -35,7 +35,7 @@ const sections = computed<NavSection[]>(() => [
 
 <template>
   <main class="page">
-    <RouterLink class="back-link" to="library">
+    <RouterLink class="btn btn--quiet back-link" to="library">
       <ArrowLeftIcon class="icon" />
       Library
     </RouterLink>

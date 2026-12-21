@@ -3,13 +3,14 @@ import { computed, useId } from 'vue'
 import { formatDuration } from '../format'
 import type { DayPlaytime } from '../models'
 import { formatDay, formatRange, type CivilDate, type WeekStart } from './dates'
-import { layoutBars } from './layout'
+import { layoutBars, WEEKLY_AFTER_DAYS, weeklyBuckets, type ChartWeek } from './layout'
 
 // The daily bar chart (ADR 0023): an SVG that this template draws, from the geometry of `layoutBars`. The numbers
 // go into SVG attributes. The colors come from the classes of the style block, and each is a theme token that the
 // contrast table covers. There is no chart library, no `style` attribute and no HTML built from text.
 //
-// The text alternative is the figure's caption and the table under the chart: one sentence, then every day.
+// The text alternative is the figure's caption and the table under the chart: one sentence, then every day. A range
+// longer than WEEKLY_AFTER_DAYS (a year) draws one bar per week, and its table lists the weeks (ADR 0093).
 
 const props = defineProps<{
   /** One entry for each day of the range, in order, as `stats_daily` returns them. */
@@ -21,9 +22,24 @@ const props = defineProps<{
 
 const captionId = useId()
 
-const layout = computed(() =>
-  layoutBars(props.days, undefined, undefined, { weekStart: props.weekStart, today: props.today }),
+const weekly = computed(() => props.days.length > WEEKLY_AFTER_DAYS)
+/** The entries of the chart and the table: the days, or their weeks. */
+const entries = computed<readonly ChartWeek[]>(() =>
+  weekly.value
+    ? weeklyBuckets(props.days, props.weekStart)
+    : props.days.map((day) => ({ ...day, last: day.date })),
 )
+const layout = computed(() =>
+  layoutBars(entries.value, undefined, undefined, {
+    unit: weekly.value ? 'week' : 'day',
+    weekStart: props.weekStart,
+    today: props.today,
+  }),
+)
+/** What an entry is called in its tooltip and its table row. */
+const entryName = (entry: ChartWeek): string =>
+  weekly.value ? `Week of ${formatDay(entry.date)}` : formatDay(entry.date)
+const perWhat = computed(() => (weekly.value ? 'week' : 'day'))
 const plotHeight = computed(() => layout.value.plot.bottom - layout.value.plot.top)
 
 const seconds = (ms: number): string => formatDuration(ms / 1000)
@@ -33,7 +49,9 @@ const rangeText = computed(() => {
   const last = props.days[props.days.length - 1]
   return first && last ? formatRange({ from: first.date, to: last.date }) : 'no days'
 })
-const caption = computed(() => `Playtime per day, ${rangeText.value}: ${seconds(totalMs.value)}`)
+const caption = computed(
+  () => `Playtime per ${perWhat.value}, ${rangeText.value}: ${seconds(totalMs.value)}`,
+)
 </script>
 
 <template>
@@ -78,9 +96,9 @@ const caption = computed(() => `Playtime per day, ${rangeText.value}: ${seconds(
         </text>
       </g>
 
-      <!-- A column for each day. Its tooltip is the whole column, so a day of a few minutes can be pointed at. -->
-      <g v-for="bar in layout.bars" :key="bar.date" class="day">
-        <title>{{ formatDay(bar.date) }}: {{ seconds(bar.ms) }}</title>
+      <!-- A column for each entry. Its tooltip is the whole column, so a day of a few minutes can be pointed at. -->
+      <g v-for="(bar, index) in layout.bars" :key="bar.date" class="day">
+        <title>{{ entryName(entries[index]!) }}: {{ seconds(bar.ms) }}</title>
         <rect
           class="hit"
           :x="bar.slotX"
@@ -121,19 +139,21 @@ const caption = computed(() => `Playtime per day, ${rangeText.value}: ${seconds(
       <summary>Show as table</summary>
       <table class="table">
         <caption>
-          Playtime per day,
+          Playtime per
+          {{ perWhat
+          }},
           {{ rangeText }}
         </caption>
         <thead>
           <tr>
-            <th scope="col">Date</th>
+            <th scope="col">{{ weekly ? 'Week' : 'Date' }}</th>
             <th scope="col">Time played</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="day in days" :key="day.date">
-            <th scope="row">{{ formatDay(day.date) }}</th>
-            <td>{{ seconds(day.ms) }}</td>
+          <tr v-for="entry in entries" :key="entry.date">
+            <th scope="row">{{ entryName(entry) }}</th>
+            <td>{{ seconds(entry.ms) }}</td>
           </tr>
         </tbody>
         <tfoot>

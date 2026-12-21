@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { EmptyState, SegmentedControl } from '@gtt/ui/components'
 import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
+import ChartIcon from '@gtt/ui/icons/chart.svg?component'
 import { computed, ref, useId, watch } from 'vue'
 import { useGames } from '../stores'
 import { useCoarseNow } from '../stores/now'
@@ -29,6 +31,7 @@ const now = useCoarseNow()
 const ids = { game: useId() }
 
 const KIND_LABELS: Record<RangeKind, string> = { week: 'Week', month: 'Month', year: 'Year' }
+const KIND_OPTIONS = RANGE_KINDS.map((value) => ({ value, label: KIND_LABELS[value] }))
 
 const kind = ref<RangeKind>('week')
 /** A date inside the range, or `null` for the range that holds today, which follows the clock past midnight. */
@@ -69,6 +72,8 @@ watch(
   },
 )
 
+const hasPlaytime = computed(() => stats.state.daily?.days.some((day) => day.ms > 0) ?? false)
+
 const dailyMessage = computed(() => {
   const error = stats.state.dailyError
   if (error === null) return null
@@ -80,7 +85,7 @@ const dailyMessage = computed(() => {
 
 <template>
   <main class="page">
-    <RouterLink class="back-link" to="library">
+    <RouterLink class="btn btn--quiet back-link" to="library">
       <ArrowLeftIcon class="icon" />
       Library
     </RouterLink>
@@ -96,18 +101,7 @@ const dailyMessage = computed(() => {
       <h2 id="stats-daily">Playtime per day</h2>
 
       <div class="controls">
-        <div class="controls__group" role="group" aria-label="Range">
-          <button
-            v-for="option in RANGE_KINDS"
-            :key="option"
-            type="button"
-            :class="['btn', { 'btn--quiet': option !== kind }]"
-            :aria-pressed="option === kind"
-            @click="kind = option"
-          >
-            {{ KIND_LABELS[option] }}
-          </button>
-        </div>
+        <SegmentedControl v-model="kind" label="Range" :options="KIND_OPTIONS" />
 
         <div class="controls__group" role="group" aria-label="Move through time">
           <button type="button" class="btn btn--quiet" @click="step(-1)">
@@ -137,8 +131,16 @@ const dailyMessage = computed(() => {
         {{ dailyMessage }}
         <button type="button" class="btn btn--quiet" @click="stats.reloadDaily">Try again</button>
       </p>
+      <!-- No playtime in the range: the empty state, not an empty chart (ADR 0093). -->
+      <EmptyState
+        v-if="stats.state.daily && !hasPlaytime"
+        :icon="ChartIcon"
+        :title="`No playtime in ${rangeText}`"
+      >
+        Play a game, or choose another range.
+      </EmptyState>
       <DailyChart
-        v-if="stats.state.daily"
+        v-else-if="stats.state.daily"
         :days="stats.state.daily.days"
         :week-start="weekStart"
         :today="today"

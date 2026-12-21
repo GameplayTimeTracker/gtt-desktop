@@ -1,3 +1,4 @@
+import { formatDuration } from '../format'
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import { eachDay } from './dates'
@@ -106,15 +107,31 @@ describe('the table', () => {
     expect(details.open).toBe(true)
   })
 
-  it('lists the days of a year of 366 days', () => {
+  it('draws and lists a year of 366 days as its weeks, with a label for each month (ADR 0093)', () => {
     const days = eachDay({ from: '2028-01-01', to: '2028-12-31' }).map((date, i) => ({
       date,
       ms: (i % 4) * HOUR,
     }))
     const w = chart(days)
-    expect(w.findAll('tbody tr')).toHaveLength(366)
-    expect(w.findAll('svg title')).toHaveLength(366)
+    // 1 January 2028 is a Saturday: a week of 2 days, then 52 weeks from Monday to Sunday.
+    expect(w.findAll('tbody tr')).toHaveLength(53)
+    expect(w.findAll('svg title')).toHaveLength(53)
     expect(w.findAll('g.x-label')).toHaveLength(12)
+    expect(w.get('figcaption').text()).toMatch(/^Playtime per week, /)
+    expect(w.findAll('tbody tr')[0]!.text()).toBe('Week of Sat 1 Jan 20281 h 0 m')
+    expect(w.findAll('tbody tr')[1]!.text()).toBe('Week of Mon 3 Jan 202811 h 0 m')
+    expect(w.get('tfoot').text()).toBe(
+      `Total${formatDuration(days.reduce((t, d) => t + d.ms, 0) / 1000)}`,
+    )
+  })
+
+  it('keeps one bar per day up to 92 days', () => {
+    const days = eachDay({ from: '2026-10-01', to: '2026-12-31' }).map((date) => ({
+      date,
+      ms: HOUR,
+    }))
+    expect(days).toHaveLength(92)
+    expect(chart(days).findAll('svg title')).toHaveLength(92)
   })
 
   it('writes a day of 25 hours without cutting it', () => {

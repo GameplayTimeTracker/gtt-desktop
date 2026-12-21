@@ -296,6 +296,7 @@ export function fixturesFor({
   })
   return {
     now: NOW,
+    played: !empty,
     static: {
       games_list: list,
       sessions_active: run && !empty ? [running] : [],

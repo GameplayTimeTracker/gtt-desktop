@@ -121,6 +121,14 @@ are [ADR 0092] and the agreed list is [ADR 0093].
   shared components in `@gtt/ui/components`, 36 new icons and a first logo mark, the bundled Inter font, the
   component gallery, and the Playwright tests of every page: CI opens each page in Dark and Light, and
   `scripts/screenshots.sh` compares the pictures locally ([ADR 0094]).
+- **Done:** the desktop pages ([ADR 0093] § 3):
+  - The library: outlined Stats and Settings, a primary Play, aligned stats columns, one letter tile, longer hero
+    fades, the import offer as a panel, and the cloud warning as an icon.
+  - The game page and Settings: a section navigation, short lists with a "+", icon buttons, switches, (i) help, and
+    every confirmation in the modal.
+  - Settings: live theme and layout previews ([ADR 0095]), and the picture parts.
+  - The dialogs: one modal look, with icons in the titles.
+  - Stats: a segmented range control, an empty state, and weekly bars for a year.
 - Look and layout only: the tokens, type, spacing, the shared component classes and the icons in `@gtt/ui`, and the
   layout and navigation of the desktop's pages. No new feature and no new flow.
 - Redesigned built-in Dark and Light themes, shared with the web UI. The token list may change; the theme editor and the
@@ -163,5 +171,6 @@ These items are not scheduled. Each one needs its own design round before it is 
 [ADR 0090]: docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: docs/decisions/0091-d2-security-review-and-implementation-details.md
 [ADR 0092]: docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md
+[ADR 0095]: docs/decisions/0095-theme-and-layout-previews-are-drawn-live.md
 [ADR 0094]: docs/decisions/0094-screenshot-pictures-stay-out-of-the-repositories.md
 [ADR 0093]: docs/decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md

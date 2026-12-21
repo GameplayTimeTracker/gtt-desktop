@@ -81,14 +81,14 @@ describe('loading and errors', () => {
     await open()
     expect(text()).toContain('Loading the chart…')
     expect(text()).toContain('Loading the totals…')
-    expect(document.querySelector('figure')).toBeNull()
+    expect(document.querySelector('figure, .empty-state')).toBeNull()
     expect(alerts()).toEqual([])
 
     daily.resolve(ok(dailyStats('2026-12-28', '2027-01-03')))
     totalsAnswer.resolve(ok(totals()))
     await flushPromises()
     expect(text()).not.toContain('Loading')
-    expect(document.querySelector('figure')).not.toBeNull()
+    expect(document.querySelector('figure, .empty-state')).not.toBeNull()
   })
 
   it('shows the text of the core when it refuses the range or the zone', async () => {
@@ -99,7 +99,7 @@ describe('loading and errors', () => {
     )
     await open()
     expect(alerts()).toEqual(['time_zone is not a time zone of the database Try again'])
-    expect(document.querySelector('figure')).toBeNull()
+    expect(document.querySelector('figure, .empty-state')).toBeNull()
     expect(text()).not.toContain('Loading the chart')
   })
 
@@ -114,7 +114,7 @@ describe('loading and errors', () => {
     await button('Try again').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual([])
-    expect(document.querySelector('figure')).not.toBeNull()
+    expect(document.querySelector('figure, .empty-state')).not.toBeNull()
   })
 
   it('does not hide the totals when only the chart fails, nor the chart when only the totals fail', async () => {
@@ -133,7 +133,7 @@ describe('loading and errors', () => {
     commands.statsTotals.mockResolvedValue(fail('internal.database', 'Database error'))
     await open()
     expect(alerts()[0]).toContain('The totals could not be loaded. Database error')
-    expect(document.querySelector('figure')).not.toBeNull()
+    expect(document.querySelector('figure, .empty-state')).not.toBeNull()
     commands.statsTotals.mockResolvedValue(ok(totals()))
     await button('Try again').trigger('click')
     await flushPromises()
@@ -156,14 +156,14 @@ describe('loading and errors', () => {
     await button('Month').trigger('click')
     await flushPromises()
     expect(alerts()[0]).toContain('Database error')
-    expect(document.querySelector('figure')).toBeNull()
+    expect(document.querySelector('figure, .empty-state')).toBeNull()
   })
 
   it('shows an empty answer without failing', async () => {
     commands.statsDaily.mockResolvedValue(ok({ as_of: Date.now(), days: [] }))
     await open()
     expect(alerts()).toEqual([])
-    expect(document.querySelector('figcaption')?.textContent).toBe('Playtime per day, no days: 0 m')
+    expect(document.querySelector('.empty-state')?.textContent).toContain('No playtime in')
   })
 })
 
@@ -265,13 +265,18 @@ describe('the range', () => {
     await flushPromises()
     expect(lastAsked()).toEqual(['2028-02-01', '2028-02-29', 'UTC', null])
 
+    commands.statsDaily.mockImplementation((...args: unknown[]) =>
+      Promise.resolve(
+        ok(dailyStats(args[0] as string, args[1] as string, { '2028-06-15': 3_600_000 })),
+      ),
+    )
     await button('Year').trigger('click')
     await flushPromises()
     expect(lastAsked()).toEqual(['2028-01-01', '2028-12-31', 'UTC', null])
-    // The chart and the table have a bar and a row for each of the 366 days.
-    expect(document.querySelectorAll('.hit')).toHaveLength(366)
-    expect(document.querySelectorAll('tbody tr')).toHaveLength(366)
-    expect(document.querySelectorAll('svg title')).toHaveLength(366)
+    // The core answers the 366 days; the chart and the table show their 53 weeks (ADR 0093).
+    expect(document.querySelectorAll('.hit')).toHaveLength(53)
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(53)
+    expect(document.querySelectorAll('svg title')).toHaveLength(53)
   })
 
   it('does not go past the range that holds today', async () => {
@@ -468,12 +473,13 @@ describe('the chart and its text alternative', () => {
     expect(document.querySelectorAll('rect.bar')).toHaveLength(1)
   })
 
-  it('shows 0 m, no bars and all the days when nothing was played', async () => {
+  it('shows the empty state, not an empty chart, when nothing was played (ADR 0093)', async () => {
     commands.statsDaily.mockResolvedValue(ok(dailyStats(WEEK.from, WEEK.to)))
     await open()
-    expect(document.querySelector('figcaption')?.textContent).toContain(': 0 m')
-    expect(document.querySelectorAll('rect.bar')).toHaveLength(0)
-    expect(document.querySelectorAll('tbody tr')).toHaveLength(7)
+    expect(document.querySelector('figure')).toBeNull()
+    const empty = document.querySelector('.empty-state')
+    expect(empty?.textContent).toContain(`No playtime in ${formatRange(WEEK)}`)
+    expect(empty?.textContent).toContain('Play a game, or choose another range.')
   })
 })
 

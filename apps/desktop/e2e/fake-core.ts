@@ -10,6 +10,8 @@ export interface FakeCore {
   byArg: Record<string, { arg: string; map: Record<string, unknown>; fallback?: unknown }>
   /** The clock of the fixtures, for the generated daily stats. */
   now: number
+  /** Whether the generated daily stats have playtime: a new install has none. */
+  played: boolean
 }
 
 type Callback = (data: unknown) => unknown
@@ -32,7 +34,7 @@ export function installFakeCore(fx: FakeCore): void {
       if (date > today) break
       const roll = (Number(date.replaceAll('-', '')) * 2654435761) % 1000
       const weekend = d.getUTCDay() === 0 || d.getUTCDay() === 6
-      let ms = roll < 220 ? 0 : (20 + (roll % (weekend ? 260 : 150))) * 60_000
+      let ms = !fx.played || roll < 220 ? 0 : (20 + (roll % (weekend ? 260 : 150))) * 60_000
       if (args.gameId) ms = Math.round(ms * 0.35)
       days.push({ date, ms })
     }
