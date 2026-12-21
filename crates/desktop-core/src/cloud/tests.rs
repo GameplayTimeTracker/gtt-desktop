@@ -47,7 +47,13 @@ async fn active(core: &Core) -> CloudAccountId {
 async fn play(core: &Core, game: GameId, started_at: i64, ended_at: i64) -> SessionId {
     let session = core
         .sessions()
-        .start_tracked(SessionId::generate(), game, started_at, started_at)
+        .start_tracked(
+            SessionId::generate(),
+            game,
+            started_at,
+            started_at,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("start");
     core.sessions()
@@ -761,7 +767,13 @@ async fn a_tracked_session_goes_into_the_outbox_when_it_ends() {
     let game = insert_game(&core, "Game").await;
     let session = core
         .sessions()
-        .start_tracked(SessionId::generate(), game, 1_000, 11_000)
+        .start_tracked(
+            SessionId::generate(),
+            game,
+            1_000,
+            11_000,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("start");
     core.sessions()
@@ -790,7 +802,13 @@ async fn a_session_of_a_deleted_game_is_queued_too() {
     let game = insert_game(&core, "Game").await;
     let session = core
         .sessions()
-        .start_tracked(SessionId::generate(), game, 1_000, 11_000)
+        .start_tracked(
+            SessionId::generate(),
+            game,
+            1_000,
+            11_000,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("start");
     core.games().delete(game).await.expect("delete game");
@@ -830,8 +848,22 @@ async fn crash_recovery_queues_the_sessions_it_closes() {
     let discarded = insert_running(&core, b, 5_000, 5_000).await;
 
     let recovery = core.sessions().recover_crashed().await.expect("recover");
-    assert_eq!(recovery.closed, vec![closed]);
-    assert_eq!(recovery.discarded, vec![discarded]);
+    assert_eq!(
+        recovery
+            .closed
+            .iter()
+            .map(|s| (s.session_id, s.game_id))
+            .collect::<Vec<_>>(),
+        vec![(closed, a)]
+    );
+    assert_eq!(
+        recovery
+            .discarded
+            .iter()
+            .map(|s| (s.session_id, s.game_id))
+            .collect::<Vec<_>>(),
+        vec![(discarded, b)]
+    );
     // The discarded session ran, so it was never queued: no tombstone either.
     assert_eq!(outbox_rows(&core).await, vec![upsert(closed)]);
 }
@@ -843,7 +875,12 @@ async fn a_manual_session_is_queued() {
     let game = insert_game(&core, "Game").await;
     let session = core
         .sessions()
-        .add_manual(game, MANUAL_EARLIEST_START, 3_600)
+        .add_manual(
+            game,
+            MANUAL_EARLIEST_START,
+            3_600,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("add");
     assert_eq!(outbox_rows(&core).await, vec![upsert(session.id)]);
@@ -868,7 +905,12 @@ async fn nothing_is_queued_without_an_account() {
     let game = insert_game(&core, "Game").await;
     let session = play(&core, game, 1_000, 2_000).await;
     core.sessions()
-        .add_manual(game, MANUAL_EARLIEST_START, 60)
+        .add_manual(
+            game,
+            MANUAL_EARLIEST_START,
+            60,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("manual");
     core.sessions().delete(session).await.expect("delete");
@@ -883,7 +925,12 @@ async fn a_disconnected_account_gets_only_tombstones() {
     let session = play(&core, game, 1_000, 2_000).await;
     let manual = core
         .sessions()
-        .add_manual(game, MANUAL_EARLIEST_START, 60)
+        .add_manual(
+            game,
+            MANUAL_EARLIEST_START,
+            60,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("manual");
     assert!(outbox_rows(&core).await.is_empty());
@@ -923,7 +970,13 @@ async fn an_end_that_cannot_be_queued_is_not_written() {
     let game = insert_game(&core, "Game").await;
     let session = core
         .sessions()
-        .start_tracked(SessionId::generate(), game, 1_000, 11_000)
+        .start_tracked(
+            SessionId::generate(),
+            game,
+            1_000,
+            11_000,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("start: no outbox row");
     break_outbox(&core).await;
@@ -946,7 +999,12 @@ async fn a_manual_session_that_cannot_be_queued_is_not_added() {
     break_outbox(&core).await;
     let error = core
         .sessions()
-        .add_manual(game, MANUAL_EARLIEST_START, 60)
+        .add_manual(
+            game,
+            MANUAL_EARLIEST_START,
+            60,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect_err("outbox broken");
     assert!(error.is_internal(), "{error:?}");

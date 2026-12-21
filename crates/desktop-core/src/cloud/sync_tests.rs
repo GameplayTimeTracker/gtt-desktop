@@ -132,7 +132,13 @@ async fn play(core: &Core, game: GameId, n: i64) -> SessionId {
     let start = now - 24 * 3_600_000 + n * 40 * 60_000;
     let session = core
         .sessions()
-        .start_tracked(SessionId::generate(), game, start, start)
+        .start_tracked(
+            SessionId::generate(),
+            game,
+            start,
+            start,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("start");
     core.sessions()
@@ -857,6 +863,7 @@ async fn history(core: &Core) -> (Vec<SessionId>, SessionId) {
             running,
             crate::db::now() - 1000,
             crate::db::now() - 1000,
+            crate::model::Visibility::Public,
         )
         .await
         .expect("running");

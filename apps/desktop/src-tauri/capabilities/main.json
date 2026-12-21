@@ -94,6 +94,8 @@
     "allow-cloud-snapshots",
     "allow-cloud-restore",
     "allow-cloud-restorable-user-games",
+    "allow-cloud-privacy",
+    "allow-cloud-set-private-session",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

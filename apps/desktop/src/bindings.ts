@@ -473,6 +473,21 @@ export const commands = {
 	 * Empty unless the account is `active`, the server has save storage and cloud backups are on.
 	 */
 	cloudRestorableUserGames: (options?: InvokeOptions) => typedError<UserGame_Serialize[], ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_restorable_user_games", undefined, options)),
+	/**
+	 * The privacy state for the tray and Settings → Cloud: whether the toggle is available (an
+	 * `active` account whose server has the social core), private now, the private session's check
+	 * mark, the stored default visibility, a timed session's end, and whether a change waits for the
+	 * server (ADR 0090). Not available without an account.
+	 */
+	cloudPrivacy: (options?: InvokeOptions) => typedError<PrivacyState_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_privacy", undefined, options)),
+	/**
+	 * The **Private session** toggle (ADR 0089 § 3): turns the private session on (until turned off)
+	 * or off, on the server at once. When the server cannot be reached, the change applies locally
+	 * and waits in the outbox (`pending: true`). Returns the new state and emits `privacy-changed`.
+	 * `cloud.no_account`, `cloud.needs_reauth`, `cloud.not_connected` (also without the social core),
+	 * `cloud.server_error`.
+	 */
+	cloudSetPrivateSession: (on: boolean, options?: InvokeOptions) => typedError<PrivacyState_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_set_private_session", { on }, options)),
 };
 
 /** Events */
@@ -483,6 +498,7 @@ export const events = {
 	cloudSyncChanged: makeEvent<CloudSyncChangedEvent_Serialize, CloudSyncChangedEvent_Deserialize>("cloud-sync-changed"),
 	coreResync: makeEvent<CoreResync, CoreResync>("core-resync"),
 	gamesChanged: makeEvent<GamesChangedEvent, GamesChangedEvent>("games-changed"),
+	privacyChanged: makeEvent<PrivacyChangedEvent_Serialize, PrivacyChangedEvent_Deserialize>("privacy-changed"),
 	sessionEnded: makeEvent<SessionEndedEvent, SessionEndedEvent>("session-ended"),
 	sessionStarted: makeEvent<SessionStartedEvent, SessionStartedEvent>("session-started"),
 	settingsChanged: makeEvent<SettingsChangedEvent, SettingsChangedEvent>("settings-changed"),
@@ -2315,6 +2331,71 @@ export type PathIssue =
 "invalid_arguments" | 
 /**  The program was not in the import review: the library changed while the review was open. */
 "not_reviewed";
+
+/**
+ *  `privacy-changed`: the privacy state changed (the toggle, a sync run, the server's `social`
+ *  flag). The payload is what `cloud_privacy` returns.
+ */
+export type PrivacyChangedEvent = PrivacyChangedEvent_Serialize | PrivacyChangedEvent_Deserialize;
+
+/**
+ *  `privacy-changed`: the privacy state changed (the toggle, a sync run, the server's `social`
+ *  flag). The payload is what `cloud_privacy` returns.
+ */
+export type PrivacyChangedEvent_Deserialize = PrivacyState_Deserialize;
+
+/**
+ *  `privacy-changed`: the privacy state changed (the toggle, a sync run, the server's `social`
+ *  flag). The payload is what `cloud_privacy` returns.
+ */
+export type PrivacyChangedEvent_Serialize = PrivacyState_Serialize;
+
+/**  The privacy state for the tray and the UI (`cloud_privacy`, `privacy-changed`). */
+export type PrivacyState = PrivacyState_Serialize | PrivacyState_Deserialize;
+
+/**  The privacy state for the tray and the UI (`cloud_privacy`, `privacy-changed`). */
+export type PrivacyState_Deserialize = {
+	/**
+	 *  The account is `active` and its server has the social core (`server-info.social`): the
+	 *  tray shows **Private session**, and the toggle works.
+	 */
+	available: boolean,
+	/**
+	 *  The desktop is private now ([`accounts::is_private_at`] with the wall clock): a session
+	 *  that starts now is `private`.
+	 */
+	private_now: boolean,
+	/**  A private session is on: `on`, or `until` an end in the future. The tray's check mark. */
+	private_session_on: boolean,
+	/**  The stored default visibility; `None` before the first read (or without an account). */
+	default_visibility?: Visibility | null,
+	/**  The end of a timed private session (from the web UI); `None` otherwise. */
+	until?: number | null,
+	/**  A `privacy.update` row waits for the server. */
+	pending: boolean,
+};
+
+/**  The privacy state for the tray and the UI (`cloud_privacy`, `privacy-changed`). */
+export type PrivacyState_Serialize = {
+	/**
+	 *  The account is `active` and its server has the social core (`server-info.social`): the
+	 *  tray shows **Private session**, and the toggle works.
+	 */
+	available: boolean,
+	/**
+	 *  The desktop is private now ([`accounts::is_private_at`] with the wall clock): a session
+	 *  that starts now is `private`.
+	 */
+	private_now: boolean,
+	/**  A private session is on: `on`, or `until` an end in the future. The tray's check mark. */
+	private_session_on: boolean,
+	/**  The stored default visibility; `None` before the first read (or without an account). */
+	default_visibility: Visibility | null,
+	/**  The end of a timed private session (from the web UI); `None` otherwise. */
+	until: number | null,
+	/**  A `privacy.update` row waits for the server. */
+	pending: boolean,
+};
 
 /**  What `games_purge_via_dialog` did. */
 export type PurgeOutcome = "purged" | 

@@ -88,6 +88,14 @@ pub(crate) struct BackupProgressEvent(core_events::BackupProgress);
 #[tauri_specta(event_name = "cloud-sync-changed")]
 pub(crate) struct CloudSyncChangedEvent(core_events::CloudSyncChanged);
 
+/// `privacy-changed`: the privacy state changed (the toggle, a sync run, the server's `social`
+/// flag). The payload is what `cloud_privacy` returns.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(transparent)]
+#[specta(transparent)]
+#[tauri_specta(event_name = "privacy-changed")]
+pub(crate) struct PrivacyChangedEvent(core_events::PrivacyChanged);
+
 /// `core-resync`: events were missed. Reload everything: running sessions, games and settings.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "core-resync")]
@@ -107,6 +115,7 @@ pub(crate) fn collect() -> Events {
         BackupProgressEvent,
         crate::updater::UpdateStatus,
         CloudSyncChangedEvent,
+        PrivacyChangedEvent,
     ]
 }
 
@@ -153,6 +162,7 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::BackupsChanged(payload) => BackupsChangedEvent(payload).emit(app),
         CoreEvent::BackupProgress(payload) => BackupProgressEvent(payload).emit(app),
         CoreEvent::CloudSyncChanged(payload) => CloudSyncChangedEvent(payload).emit(app),
+        CoreEvent::PrivacyChanged(payload) => PrivacyChangedEvent(payload).emit(app),
     };
     if let Err(error) = result {
         tracing::warn!(event = event.name(), %error, "cannot send an event to the webview");
@@ -187,6 +197,7 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::AssetsChanged(_)
         | CoreEvent::BackupsChanged(_)
         | CoreEvent::BackupProgress(_)
-        | CoreEvent::CloudSyncChanged(_) => {}
+        | CoreEvent::CloudSyncChanged(_)
+        | CoreEvent::PrivacyChanged(_) => {}
     }
 }

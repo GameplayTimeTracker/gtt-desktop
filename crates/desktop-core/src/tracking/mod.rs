@@ -18,6 +18,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::cloud::Cloud;
 use crate::error::{CoreError, CoreResult};
 use crate::events::{CoreEvent, EventBus};
 use crate::games::Games;
@@ -48,15 +49,26 @@ const RELOAD_RETRY: Duration = Duration::from_secs(5);
 /// Every write is idempotent for its session ID ([`Sessions`]), so a retry never writes twice. An
 /// event is emitted after each successful write, so a retried write that had already gone through
 /// emits its event again. The UI treats a repeated event for a known session ID as no change.
+///
+/// A start is written with the visibility of the privacy state at its `started_at`, which the sink
+/// reads from the cloud service ([`Cloud::visibility_at`], [ADR 0090]). A failure to read it is
+/// an internal error, so the tracker retries the start.
+///
+/// [ADR 0090]: ../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 #[derive(Debug, Clone)]
 pub(crate) struct TrackingSink {
     sessions: Sessions,
+    cloud: Cloud,
     events: EventBus,
 }
 
 impl TrackingSink {
-    pub(crate) const fn new(sessions: Sessions, events: EventBus) -> Self {
-        Self { sessions, events }
+    pub(crate) const fn new(sessions: Sessions, cloud: Cloud, events: EventBus) -> Self {
+        Self {
+            sessions,
+            cloud,
+            events,
+        }
     }
 }
 
@@ -81,6 +93,10 @@ fn retry_or_drop(
 
 impl SessionSink for TrackingSink {
     async fn start(&self, start: SessionStart) -> Result<(), SinkError> {
+        let visibility = match self.cloud.visibility_at(start.started_at).await {
+            Ok(visibility) => visibility,
+            Err(error) => return retry_or_drop(error, "start", &start),
+        };
         match self
             .sessions
             .start_tracked(
@@ -88,6 +104,7 @@ impl SessionSink for TrackingSink {
                 start.game_id,
                 start.started_at,
                 start.last_activity_at,
+                visibility,
             )
             .await
         {
@@ -187,6 +204,7 @@ impl Tracking {
         source: P,
         clocks: C,
         sessions: Sessions,
+        cloud: Cloud,
         settings: Settings,
         games: Games,
         events: EventBus,
@@ -212,7 +230,7 @@ impl Tracking {
         let handle = tracker::spawn(
             source,
             clocks,
-            TrackingSink::new(sessions, events),
+            TrackingSink::new(sessions, cloud, events),
             config,
             matchers,
             unwritten,
@@ -304,7 +322,8 @@ async fn supervise(
                     | CoreEvent::AssetsChanged(_)
                     | CoreEvent::BackupsChanged(_)
                     | CoreEvent::BackupProgress(_)
-                    | CoreEvent::CloudSyncChanged(_),
+                    | CoreEvent::CloudSyncChanged(_)
+                    | CoreEvent::PrivacyChanged(_),
                 ) => {}
                 Err(RecvError::Lagged(missed)) => {
                     tracing::info!(missed, "tracking missed core events; reloading its settings and matchers");

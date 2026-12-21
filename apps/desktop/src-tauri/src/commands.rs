@@ -56,7 +56,7 @@ use desktop_core::backups::{
 use desktop_core::cloud::{
     BackfillChoice, CloudRejection, CloudRestored, CloudSnapshotPage, CloudStatus, ConnectOutcome,
     ExistingSnapshots, ExistingSnapshotsChoice, ForgetOutcome, GameCandidates, GameCloudMapping,
-    MapChoice, MapOutcome, UnidentifiedGame, UserGame,
+    MapChoice, MapOutcome, PrivacyState, UnidentifiedGame, UserGame,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -177,6 +177,8 @@ pub(crate) fn collect() -> Commands<Wry> {
         cloud_snapshots,
         cloud_restore,
         cloud_restorable_user_games,
+        cloud_privacy,
+        cloud_set_private_session,
     ]
 }
 
@@ -659,8 +661,7 @@ pub(crate) async fn sessions_add_manual(
     duration_s: i64,
 ) -> IpcResult<Session> {
     ipc(core
-        .sessions()
-        .add_manual(game_id, started_at, duration_s)
+        .add_manual_session(game_id, started_at, duration_s)
         .await)
 }
 
@@ -1287,6 +1288,28 @@ pub(crate) async fn cloud_restore(
 #[tauri::command]
 pub(crate) async fn cloud_restorable_user_games(core: State<'_, Core>) -> IpcResult<Vec<UserGame>> {
     ipc(core.cloud().restorable_user_games().await)
+}
+
+/// The privacy state for the tray and Settings → Cloud: whether the toggle is available (an
+/// `active` account whose server has the social core), private now, the private session's check
+/// mark, the stored default visibility, a timed session's end, and whether a change waits for the
+/// server (ADR 0090). Not available without an account.
+#[tauri::command]
+pub(crate) async fn cloud_privacy(core: State<'_, Core>) -> IpcResult<PrivacyState> {
+    ipc(core.cloud().privacy().await)
+}
+
+/// The **Private session** toggle (ADR 0089 § 3): turns the private session on (until turned off)
+/// or off, on the server at once. When the server cannot be reached, the change applies locally
+/// and waits in the outbox (`pending: true`). Returns the new state and emits `privacy-changed`.
+/// `cloud.no_account`, `cloud.needs_reauth`, `cloud.not_connected` (also without the social core),
+/// `cloud.server_error`.
+#[tauri::command]
+pub(crate) async fn cloud_set_private_session(
+    core: State<'_, Core>,
+    on: bool,
+) -> IpcResult<PrivacyState> {
+    ipc(core.cloud().set_private_session(on).await)
 }
 
 #[cfg(test)]

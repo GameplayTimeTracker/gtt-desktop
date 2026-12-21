@@ -61,6 +61,7 @@ use crate::ids::{CloudAccountId, GameId, LocalUserId};
 use crate::launcher::Confirmation;
 use crate::model::Timestamp;
 use crate::secrets::{SecretKey, SecretName, Secrets, Storage};
+use crate::sessions::Recovery;
 
 /// The time limits of the service. [`Timing::default`] holds the values of the ADRs; tests use
 /// short ones.
@@ -277,6 +278,9 @@ pub(super) struct Inner {
     sync: SyncShared,
     /// The data folder: where the default backups root is, for the snapshot uploads.
     data_folder: PathBuf,
+    /// What crash recovery closed or discarded at this start, until the presence task takes it
+    /// ([`Cloud::take_recovery`]).
+    recovery: Mutex<Option<Recovery>>,
 }
 
 /// What [`Cloud::prepare`] found out before the dialog.
@@ -346,6 +350,7 @@ impl Cloud {
                 jitter,
                 sync: SyncShared::default(),
                 data_folder,
+                recovery: Mutex::default(),
             }),
         }
     }
@@ -386,6 +391,33 @@ impl Cloud {
 
     pub(super) fn data_folder(&self) -> &std::path::Path {
         &self.inner.data_folder
+    }
+
+    /// Keeps what crash recovery did at this start, for the presence task ([ADR 0090] § Presence,
+    /// Restarts). The core calls it once, right after it creates the service.
+    ///
+    /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+    pub(crate) fn keep_recovery(&self, recovery: Recovery) {
+        *self
+            .inner
+            .recovery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(recovery);
+    }
+
+    /// What crash recovery closed or discarded at this start, each session with its game and
+    /// visibility; `None` once taken. The presence task takes it once at its start and sends a
+    /// `DELETE` for each public session.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the presence task (D2) takes it")
+    )]
+    pub(crate) fn take_recovery(&self) -> Option<Recovery> {
+        self.inner
+            .recovery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// The account of this install, if any.

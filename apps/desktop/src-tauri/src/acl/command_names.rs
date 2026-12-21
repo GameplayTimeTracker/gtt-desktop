@@ -100,4 +100,6 @@ pub const COMMANDS: &[&str] = &[
     "cloud_snapshots",
     "cloud_restore",
     "cloud_restorable_user_games",
+    "cloud_privacy",
+    "cloud_set_private_session",
 ];

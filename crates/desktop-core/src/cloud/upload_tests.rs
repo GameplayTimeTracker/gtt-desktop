@@ -1306,6 +1306,7 @@ async fn sessions_sync_in_the_same_run_and_a_failing_upload_does_not_block_them(
             fx.game,
             now - 3_600_000,
             now - 3_600_000,
+            crate::model::Visibility::Public,
         )
         .await
         .expect("start");
@@ -1340,6 +1341,7 @@ async fn sessions_sync_in_the_same_run_and_a_failing_upload_does_not_block_them(
             fx.game,
             now - 1_000_000,
             now - 1_000_000,
+            crate::model::Visibility::Public,
         )
         .await
         .expect("start");

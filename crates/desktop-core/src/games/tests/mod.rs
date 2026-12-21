@@ -98,6 +98,7 @@ pub(super) async fn play(core: &Core, game: GameId, started_at: i64, ended_at: i
             game,
             started_at,
             started_at,
+            crate::model::Visibility::Public,
         )
         .await
         .expect("start session");

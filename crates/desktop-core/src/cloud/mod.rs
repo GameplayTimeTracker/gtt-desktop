@@ -8,7 +8,7 @@
 //! - [`pkce`] and [`loopback`]: the pairing's secrets, the authorize address and the loopback
 //!   listener.
 //! - [`sync`]: the sync worker, its runs (with the snapshot uploads), the backfill and the session
-//!   sync setting.
+//!   sync setting; [`sync::privacy`]: the privacy state and the private session toggle.
 //! - [`identify`]: the Identify game flow (candidates, user games, `:map`).
 //! - [`backups`]: the cloud backups switches and the existing snapshots ([ADR 0067]).
 //! - [`restore`]: the server snapshots of a game, and the cloud restore ([ADR 0068]).
@@ -53,6 +53,8 @@ mod fake_server;
 #[cfg(test)]
 mod fake_server_tests;
 #[cfg(test)]
+mod privacy_tests;
+#[cfg(test)]
 mod restore_tests;
 #[cfg(test)]
 mod service_tests;
@@ -78,6 +80,7 @@ pub use self::service::{
     BrowserOpen, Cloud, CloudStatus, ConnectOutcome, ConnectUi, ForgetOutcome, GameCloudMapping,
 };
 pub use self::sync::CloudRejection;
+pub use self::sync::privacy::PrivacyState;
 pub use self::url::{ServerUrl, normalize};
 /// One of the user's games on the server, as the identify commands return it.
 pub use protocol::UserGame;

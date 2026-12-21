@@ -15,11 +15,12 @@ use crate::db_backup::DbBackups;
 use crate::error::{CoreError, CoreResult};
 use crate::events::EventBus;
 use crate::games::Games;
-use crate::ids::LocalUserId;
+use crate::ids::{GameId, LocalUserId};
 use crate::launcher::Launcher;
 use crate::legacy::Legacy;
+use crate::model::Timestamp;
 use crate::secrets::Secrets;
-use crate::sessions::Sessions;
+use crate::sessions::{Session, Sessions};
 use crate::settings::Settings;
 use crate::stats::Stats;
 use crate::themes::Themes;
@@ -266,7 +267,7 @@ impl Core {
         let events = EventBus::default();
         let sessions = Sessions::new(pool.clone(), local_user_id, events.clone());
         // Before anything else can start a session.
-        sessions.recover_crashed().await?;
+        let recovery = sessions.recover_crashed().await?;
         let settings = Settings::new(pool.clone(), local_user_id, events.clone());
         let cloud = Cloud::new(
             pool.clone(),
@@ -276,6 +277,8 @@ impl Core {
             crate::cloud::service::Timing::default(),
             data_folder.clone(),
         );
+        // The presence task takes it at its start ([ADR 0090] § Presence, Restarts).
+        cloud.keep_recovery(recovery);
         let assets = Assets::new(
             pool.clone(),
             events.clone(),
@@ -374,6 +377,28 @@ impl Core {
     #[must_use]
     pub fn sessions(&self) -> &Sessions {
         &self.inner.sessions
+    }
+
+    /// Adds a manual session ([`Sessions::add_manual`]) with the visibility of the privacy state
+    /// now, on the clock of manual sessions ([`Cloud::visibility_at`], [ADR 0090] § Privacy and
+    /// the session's visibility).
+    ///
+    /// # Errors
+    ///
+    /// As [`Sessions::add_manual`]; `internal.database` when the privacy state cannot be read.
+    ///
+    /// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+    pub async fn add_manual_session(
+        &self,
+        game_id: GameId,
+        started_at: Timestamp,
+        duration_s: i64,
+    ) -> CoreResult<Session> {
+        let sessions = &self.inner.sessions;
+        let visibility = self.inner.cloud.visibility_at(sessions.wall_now()).await?;
+        sessions
+            .add_manual(game_id, started_at, duration_s, visibility)
+            .await
     }
 
     #[must_use]
@@ -508,6 +533,7 @@ impl Core {
             source,
             clocks,
             inner.sessions.clone(),
+            inner.cloud.clone(),
             inner.settings.clone(),
             inner.games.clone(),
             inner.events.clone(),

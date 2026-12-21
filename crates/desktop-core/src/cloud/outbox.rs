@@ -17,11 +17,14 @@
 //! | a game's `cloud_sync` turns on                | `snapshot.upload` | as above: the game's newest snapshot ([`newest_snapshots`]) |
 //! | the global switch turns on                    | `snapshot.upload` | that account: the newest snapshot of each game ([`newest_snapshots`]) |
 //! | the cloud backups modal is answered **Upload** | `snapshot.upload` | that account: the existing snapshots ([ADR 0067]) |
+//! | the private session toggle while the server cannot be reached | `privacy.update` | that account (`active`, `social`); `entity_id` is the account's ID |
 //!
 //! Running sessions never go in. A session of a soft-deleted game does: it waits until the game is
 //! mapped. The payload of the M6 kinds is `NULL`: the worker reads the row at send time, so the
 //! outbox holds no copy that can go stale. A `snapshot.upload` row starts with a `NULL` payload too;
-//! the upload step stores its open uploads there (`Progress` of `sync::upload`, [ADR 0068]).
+//! the upload step stores its open uploads there (`Progress` of `sync::upload`, [ADR 0068]). A
+//! `privacy.update` row holds the `PrivacyUpdate` JSON to send; a newer toggle replaces it
+//! ([`enqueue_replacing`], [ADR 0090] § Privacy), so one row per account carries the newest choice.
 //!
 //! **Rows that wait.** A `snapshot.upload` row waits, due and untouched, while the account has no
 //! save storage, its switch is off, its uploads are paused, or the game's `cloud_sync` is off
@@ -39,6 +42,7 @@
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 //! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 //! [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+//! [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -48,8 +52,8 @@ use crate::error::CoreResult;
 use crate::ids::{CloudAccountId, GameId, OutboxEntryId, SessionId, SnapshotId};
 use crate::model::Timestamp;
 
-/// What an outbox row asks the worker to do. Later milestones add `profile.update` and
-/// `privacy.update`; the table already allows them.
+/// What an outbox row asks the worker to do. A later task adds `profile.update`; the table
+/// already allows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "TEXT")]
 pub enum OutboxKind {
@@ -72,6 +76,13 @@ pub enum OutboxKind {
     #[serde(rename = "snapshot.upload")]
     #[sqlx(rename = "snapshot.upload")]
     SnapshotUpload,
+    /// Send the privacy change in the payload (a `PrivacyUpdate`) with `PATCH /api/v1/me/privacy`
+    /// ([ADR 0090] § Privacy). `entity_id` is the account's ID: one row per account.
+    ///
+    /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+    #[serde(rename = "privacy.update")]
+    #[sqlx(rename = "privacy.update")]
+    PrivacyUpdate,
 }
 
 impl OutboxKind {
@@ -83,6 +94,7 @@ impl OutboxKind {
             Self::SessionDelete => "session.delete",
             Self::GameResolve => "game.resolve",
             Self::SnapshotUpload => "snapshot.upload",
+            Self::PrivacyUpdate => "privacy.update",
         }
     }
 }
@@ -171,6 +183,36 @@ pub async fn enqueue(
     .bind(account)
     .bind(kind)
     .bind(entity)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Queues work with a payload for the account, due at `now`. Work that is already queued (the
+/// same account, kind and entity) keeps its row and its attempts, takes the new payload, and
+/// becomes due at `now` if it was later: the newest change is the one to send (`privacy.update`).
+pub async fn enqueue_replacing(
+    conn: &mut SqliteConnection,
+    account: CloudAccountId,
+    kind: OutboxKind,
+    entity: Uuid,
+    payload: &str,
+    now: Timestamp,
+) -> CoreResult<()> {
+    sqlx::query(
+        "INSERT INTO sync_outbox (id, cloud_account_id, kind, entity_id, payload, attempts,
+                                  next_attempt_at, last_error, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, NULL, ?6)
+         ON CONFLICT (cloud_account_id, kind, entity_id) DO UPDATE SET
+             payload = excluded.payload,
+             next_attempt_at = min(next_attempt_at, excluded.next_attempt_at)",
+    )
+    .bind(OutboxEntryId::generate())
+    .bind(account)
+    .bind(kind)
+    .bind(entity)
+    .bind(payload)
     .bind(now)
     .execute(conn)
     .await?;

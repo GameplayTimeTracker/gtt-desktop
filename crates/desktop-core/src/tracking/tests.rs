@@ -435,7 +435,11 @@ mod sink {
     async fn setup() -> (Core, GameId, TrackingSink, broadcast::Receiver<CoreEvent>) {
         let core = Core::open_temporary().await.expect("open core");
         let game = insert_game(&core, "Game").await;
-        let sink = TrackingSink::new(core.sessions().clone(), core.events().clone());
+        let sink = TrackingSink::new(
+            core.sessions().clone(),
+            core.cloud().clone(),
+            core.events().clone(),
+        );
         let events = core.events().subscribe();
         (core, game, sink, events)
     }
@@ -552,6 +556,92 @@ mod sink {
             .expect_err("pool closed");
         assert!(error.to_string().contains("Database"), "{error}");
     }
+
+    /// An account whose stored settings hold a private session until `until`.
+    async fn private_until(core: &Core, until: Timestamp) {
+        use crate::cloud::{AccountStatus, SessionSync, accounts};
+        let id =
+            crate::db::testing::insert_cloud_account(core, AccountStatus::Active, SessionSync::On)
+                .await;
+        let mut conn = core.pool().acquire().await.expect("acquire");
+        accounts::record_server_flags(&mut conn, id, true, false)
+            .await
+            .expect("social");
+        let settings = protocol::PrivacySettings {
+            default_visibility: protocol::Visibility::Public,
+            private_session: protocol::PrivateSession::Until {
+                until: protocol::WireTime::from_unix_ms(until).expect("time"),
+            },
+            effective_visibility: protocol::Visibility::Private,
+        };
+        accounts::store_privacy(&mut conn, id, &settings, 1)
+            .await
+            .expect("privacy");
+    }
+
+    #[tokio::test]
+    async fn a_start_takes_the_visibility_at_its_start_and_keeps_it() {
+        use crate::model::Visibility;
+        let (core, game, sink, _events) = setup().await;
+        let other = insert_game(&core, "Other").await;
+        // Public without an account.
+        let first = SessionStart {
+            session_id: SessionId::generate(),
+            game_id: game,
+            started_at: 1_000,
+            last_activity_at: 11_000,
+        };
+        sink.start(first).await.expect("start");
+        let row = core.sessions().get(first.session_id).await.expect("get");
+        assert_eq!(row.visibility, Visibility::Public);
+
+        // Private until 50 000: a start before it is private, one at it is public.
+        private_until(&core, 50_000).await;
+        sink.start(first).await.expect("repeated start");
+        assert_eq!(
+            core.sessions().get(first.session_id).await.expect("get"),
+            row,
+            "a repeated start keeps the row as it is"
+        );
+        let private = SessionStart {
+            session_id: SessionId::generate(),
+            game_id: other,
+            started_at: 49_999,
+            last_activity_at: 59_999,
+        };
+        sink.start(private).await.expect("start");
+        assert_eq!(
+            core.sessions()
+                .get(private.session_id)
+                .await
+                .expect("get")
+                .visibility,
+            Visibility::Private
+        );
+        sink.end(SessionEnd {
+            session_id: first.session_id,
+            game_id: game,
+            started_at: 1_000,
+            ended_at: 20_000,
+        })
+        .await
+        .expect("end");
+        let public = SessionStart {
+            session_id: SessionId::generate(),
+            game_id: game,
+            started_at: 50_000,
+            last_activity_at: 60_000,
+        };
+        sink.start(public).await.expect("start");
+        assert_eq!(
+            core.sessions()
+                .get(public.session_id)
+                .await
+                .expect("get")
+                .visibility,
+            Visibility::Public
+        );
+    }
 }
 
 /// Manual sessions against the real tracker (ADR 0025). The manual check reads `now` from the
@@ -607,16 +697,17 @@ mod manual {
 
         // The insert after the poll: the session started after the command's `now`, so the two
         // cannot overlap, and the insert goes through.
-        let added = held(sessions.insert_manual(early))
+        let added = held(sessions.insert_manual(early, crate::model::Visibility::Public))
             .await
             .expect("insert after the poll");
         assert_eq!(added.ended_at, Some(W + 1_000));
 
         // A command that reads `now` after the poll finds the session in the copied list, with
         // no row behind it yet.
-        let error = held(sessions.add_manual(game.id, W + 1_000, 2))
-            .await
-            .expect_err("overlaps the session in memory");
+        let error =
+            held(sessions.add_manual(game.id, W + 1_000, 2, crate::model::Visibility::Public))
+                .await
+                .expect_err("overlaps the session in memory");
         assert_eq!(
             overlap(&error),
             (
@@ -627,7 +718,7 @@ mod manual {
             )
         );
         // Touching its start is fine.
-        held(sessions.add_manual(game.id, W + 1_000, 1))
+        held(sessions.add_manual(game.id, W + 1_000, 1, crate::model::Visibility::Public))
             .await
             .expect("ends at its start");
 
@@ -646,15 +737,16 @@ mod manual {
         let end = ended(&rig.next_session_event().await);
         assert_eq!(end.ended_at, W + 20_000);
         assert!(sessions.unwritten().snapshot().is_empty());
-        let error = held(sessions.insert_manual(during))
+        let error = held(sessions.insert_manual(during, crate::model::Visibility::Public))
             .await
             .expect_err("in the copy");
         assert_eq!(error.code(), "session.overlap");
 
         // Once it left the list, its row blocks.
-        let error = held(sessions.add_manual(game.id, W + 5_000, 1))
-            .await
-            .expect_err("the row");
+        let error =
+            held(sessions.add_manual(game.id, W + 5_000, 1, crate::model::Visibility::Public))
+                .await
+                .expect_err("the row");
         assert_eq!(
             overlap(&error),
             (
@@ -664,7 +756,7 @@ mod manual {
                 SessionSource::Tracked
             )
         );
-        held(sessions.add_manual(game.id, W + 20_000, 5))
+        held(sessions.add_manual(game.id, W + 20_000, 5, crate::model::Visibility::Public))
             .await
             .expect("after its end");
         rig.assert_no_session_event();
@@ -684,9 +776,10 @@ mod manual {
         rig.at(13_000).await;
         let start = started(&rig.next_session_event().await);
 
-        let error = held(sessions.add_manual(game.id, W + 11_000, 2))
-            .await
-            .expect_err("running");
+        let error =
+            held(sessions.add_manual(game.id, W + 11_000, 2, crate::model::Visibility::Public))
+                .await
+                .expect_err("running");
         assert_eq!(
             overlap(&error),
             (start.session_id, W + 2_000, None, SessionSource::Tracked)

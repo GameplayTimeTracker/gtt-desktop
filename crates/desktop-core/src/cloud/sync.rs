@@ -9,16 +9,19 @@
 //!
 //! 1. `server-info`: a version that does not match pauses the worker with the error code as the
 //!    reason, and touches no data. Only **Sync now** and the next start check again.
-//! 2. `game.resolve` rows, 200 per call: `mapped` writes the mapping (and copies the user game's
+//! 2. Privacy, only with `social` ([`privacy`], [ADR 0090] § Privacy): a waiting
+//!    `privacy.update` row is sent first (`PATCH /api/v1/me/privacy`), else the settings are read
+//!    (`GET`); the answer is stored on the account.
+//! 3. `game.resolve` rows, 200 per call: `mapped` writes the mapping (and copies the user game's
 //!    SGDB ID to a local game that has none), `needs_decision` drops the row (the game then
 //!    "needs identifying": not deleted, not mapped, no `game.resolve` row), `rejected` drops the
 //!    row into `sync_rejection`.
-//! 3. Tombstones, 500 per call.
-//! 4. Session upserts, 500 per call, only of sessions whose game is mapped and not deleted. The
+//! 4. Tombstones, 500 per call.
+//! 5. Session upserts, 500 per call, only of sessions whose game is mapped and not deleted. The
 //!    others wait, due, without an attempt. Each session is checked locally first
 //!    ([`SessionUpsert::check`]); a session that fails is a rejection without a request.
 //!    `not_mapped` clears the game's mapping and queues `game.resolve`; the row stays.
-//! 5. Snapshot uploads, oldest snapshot first, one blob at a time, within a time budget
+//! 6. Snapshot uploads, oldest snapshot first, one blob at a time, within a time budget
 //!    ([`upload`], [ADR 0068]). A `403` for the permission or the quota pauses the uploads on the
 //!    account instead of failing a row; the other steps are not affected.
 //!
@@ -35,6 +38,7 @@
 //!
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 //! [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+//! [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 //! [sync.md § The sync worker]: ../../../../docs/architecture/sync.md#the-sync-worker
 //! [`Core::open`]: crate::Core::open
 
@@ -63,6 +67,7 @@ use super::outbox::{self, OutboxKind};
 use super::url::ServerUrl;
 use super::{Cloud, mapping, rejections};
 
+pub mod privacy;
 mod upload;
 
 #[cfg(test)]
@@ -178,6 +183,8 @@ pub(crate) struct SyncShared {
     /// One run at a time.
     run_lock: tokio::sync::Mutex<()>,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// One privacy exchange at a time: the toggle and the privacy step of a run.
+    privacy_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -525,8 +532,8 @@ async fn due_upserts(
     .await?)
 }
 
-/// Whether a row can be sent now: a due `game.resolve` or tombstone, or a due upsert that
-/// `upsert_sendable!` allows.
+/// Whether a row can be sent now: a due `game.resolve` or tombstone, a due upsert that
+/// `upsert_sendable!` allows, or a due `privacy.update` while the account has `social`.
 async fn has_sendable(
     conn: &mut SqliteConnection,
     account: CloudAccountId,
@@ -538,6 +545,9 @@ async fn has_sendable(
              LEFT JOIN game_session AS s ON s.id = o.entity_id AND o.kind = 'session.upsert'
              WHERE o.cloud_account_id = ?1 AND o.next_attempt_at <= ?2
                AND (o.kind IN ('game.resolve', 'session.delete')
+                    OR (o.kind = 'privacy.update'
+                        AND EXISTS (SELECT 1 FROM cloud_accounts AS a
+                                    WHERE a.id = ?1 AND a.social = 1))
                     OR (o.kind = 'session.upsert' AND ",
         upsert_sendable!(),
         ")))"
@@ -831,6 +841,7 @@ impl Cloud {
         context: &mut RunContext,
     ) -> Result<(), RunError> {
         self.check_versions(account).await?;
+        self.privacy_step(account, context).await?;
         self.resolve_step(account, context).await?;
         self.tombstone_step(account, context).await?;
         self.upsert_step(account, context).await?;

@@ -275,6 +275,12 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     `restore` as `backups_restore` returns it (`declined` keeps the local snapshot), and sends `backup-progress` with
     the operation `cloud_download`. `cloud_restorable_user_games()` lists the user's games that have server snapshots
     (empty unless the account is `active`, the server has save storage and cloud backups are on), for the add-game step.
+  - Privacy ([ADR 0089] § 3, [ADR 0090] § Privacy). `cloud_privacy()` returns `{ available, private_now,
+    private_session_on, default_visibility, until, pending }`: `available` while the account is `active` and its
+    server has the social core, `private_session_on` for the tray's check mark (`on`, or `until` an end in the future),
+    `pending` while a `privacy.update` row waits. `cloud_set_private_session(on)` sends the change at once and returns
+    the new state; when the server cannot be reached, the change applies locally and waits in the outbox
+    (`pending: true`). It gives `cloud.not_connected` without the social core.
   - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,
     `cloud_account_change_url`, `cloud_connect_replace`, `cloud_forget`, `cloud_restore` and `cloud_game_map` (when it
     replaces a mapping) open native dialogs in the shared slot, and a busy slot gives `declined`.
@@ -294,6 +300,7 @@ may listen to them and may not emit any.
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
 | `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error, save_storage, cloud_backups, uploads_paused, cloud_backups_prompt }` (`status` is `null` without an account; `last_synced_at`, `paused_reason`, `last_error` and `uploads_paused` are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
+| `privacy-changed`  | `{ available, private_now, private_session_on, default_visibility, until, pending }`, as `cloud_privacy` returns it | The privacy state changed: the toggle, a sync run that read or sent the settings, or the server's `social` flag ([ADR 0090]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
@@ -545,7 +552,7 @@ The rules are in [ADR 0025]:
 - `sessions_add_manual(game_id, started_at, duration_s)`: 1 s to 7 days, starting no earlier than 2000-01-01 and
   ending no later than now. A value outside these bounds is `validation.invalid`, with the field in the details. The
   game must exist and not be deleted (`game.not_found`). The core stores `last_activity_at = ended_at` and the
-  visibility `public`.
+  visibility of the privacy state at the time the session is added ([ADR 0090]).
 - The core refuses a manual session that overlaps a session of the same game, of any source, with
   `session.overlap`. Sessions are half-open intervals. The check includes the running session and the session the
   tracker holds in memory before it is written ([ADR 0013]): the tracker shares a list of its unwritten sessions with
@@ -1705,3 +1712,5 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
+[ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+[ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md

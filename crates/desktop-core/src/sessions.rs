@@ -97,13 +97,26 @@ impl Session {
     }
 }
 
+/// A session that crash recovery closed or discarded: what the presence task needs to clear a
+/// live entry that the previous run left on the server ([ADR 0090] § Presence, Restarts).
+///
+/// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveredSession {
+    pub session_id: SessionId,
+    pub game_id: GameId,
+    /// The visibility it was written with at its start.
+    pub visibility: Visibility,
+}
+
 /// What crash recovery did on startup.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recovery {
     /// Closed at their last heartbeat.
-    pub closed: Vec<SessionId>,
+    pub closed: Vec<RecoveredSession>,
     /// Deleted, because they had no length: `last_activity_at` was NULL or not after `started_at`.
-    pub discarded: Vec<SessionId>,
+    /// Their game and visibility are read in the same statement that deletes them.
+    pub discarded: Vec<RecoveredSession>,
 }
 
 /// The wall clock that a manual session's `now` is read from. While tracking runs, it is the
@@ -239,7 +252,12 @@ impl Sessions {
     /// this ID already exists for the same game and start, it is returned as it is, and no second
     /// row is written. This holds even if that session has ended or its game was deleted since.
     ///
-    /// Visibility is `public`: the privacy mode it snapshots arrives with the cloud milestones.
+    /// `visibility` is the privacy state at `started_at`, which the caller reads
+    /// ([`Cloud::visibility_at`](crate::cloud::Cloud::visibility_at), [ADR 0090]); it is fixed
+    /// from then on. A repeated start returns the existing row unchanged, whatever `visibility`
+    /// it passes.
+    ///
+    /// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
     ///
     /// # Errors
     ///
@@ -253,6 +271,7 @@ impl Sessions {
         game_id: GameId,
         started_at: Timestamp,
         last_activity_at: Timestamp,
+        visibility: Visibility,
     ) -> CoreResult<Session> {
         if last_activity_at < started_at {
             return Err(CoreError::invalid_field(
@@ -279,7 +298,7 @@ impl Sessions {
         .bind(started_at)
         .bind(last_activity_at)
         .bind(SessionSource::Tracked)
-        .bind(Visibility::Public)
+        .bind(visibility)
         .bind(db::now())
         .fetch_optional(&self.pool)
         .await?;
@@ -491,8 +510,9 @@ impl Sessions {
     }
 
     /// Adds a manual session `[started_at, started_at + duration_s × 1000)` and returns it, then
-    /// emits `games-changed` with the game's ID ([ADR 0025]). `last_activity_at = ended_at`,
-    /// visibility `public`.
+    /// emits `games-changed` with the game's ID ([ADR 0025]). `last_activity_at = ended_at`.
+    /// `visibility` is the privacy state at the time the session is added, which the caller reads
+    /// ([`Core::add_manual_session`](crate::Core::add_manual_session), [ADR 0090]).
     ///
     /// The overlap check covers every session of the game, of any source: the rows (a running
     /// one counts up to now) and the tracker's sessions that have no row with their end yet. It
@@ -508,14 +528,16 @@ impl Sessions {
     /// - `session.overlap` with the first overlapping session by `started_at`
     ///
     /// [ADR 0025]: ../../docs/decisions/0025-manual-sessions-and-session-deletion.md
+    /// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
     pub async fn add_manual(
         &self,
         game_id: GameId,
         started_at: Timestamp,
         duration_s: i64,
+        visibility: Visibility,
     ) -> CoreResult<Session> {
         let plan = self.plan_manual(game_id, started_at, duration_s)?;
-        self.insert_manual(plan).await
+        self.insert_manual(plan, visibility).await
     }
 
     /// The first half of [`add_manual`](Self::add_manual): the bounds, `now` and the copy of the
@@ -568,7 +590,11 @@ impl Sessions {
 
     /// The second half of [`add_manual`](Self::add_manual): one statement checks the game and
     /// the rows and inserts.
-    pub(crate) async fn insert_manual(&self, plan: ManualPlan) -> CoreResult<Session> {
+    pub(crate) async fn insert_manual(
+        &self,
+        plan: ManualPlan,
+        visibility: Visibility,
+    ) -> CoreResult<Session> {
         let ManualPlan {
             game_id,
             started_at,
@@ -597,7 +623,7 @@ impl Sessions {
                 .bind(started_at)
                 .bind(ended_at)
                 .bind(SessionSource::Manual)
-                .bind(Visibility::Public)
+                .bind(visibility)
                 .bind(now)
                 .fetch_optional(&mut *conn)
                 .await?;
@@ -723,31 +749,46 @@ impl Sessions {
     ///
     /// No events are sent: no window is open yet, and the UI reads the state when it opens.
     ///
+    /// The result names each session's game and visibility ([`RecoveredSession`]); the core
+    /// hands it to the cloud service, where the presence task takes it once at its start
+    /// ([`Cloud::take_recovery`](crate::cloud::Cloud::take_recovery)).
+    ///
     /// The closed sessions go into the sync outbox as `session.upsert` in the same transaction,
     /// as a normal end does ([`crate::cloud::outbox`]).
     ///
     /// [ADR 0013]: ../../docs/decisions/0013-sessions-written-at-minimum-length.md
     pub(crate) async fn recover_crashed(&self) -> CoreResult<Recovery> {
         let mut tx = self.pool.begin().await?;
-        let discarded: Vec<SessionId> = sqlx::query_scalar(
+        let discarded: Vec<(SessionId, GameId, Visibility)> = sqlx::query_as(
             "DELETE FROM game_session
              WHERE ended_at IS NULL AND (last_activity_at IS NULL OR last_activity_at <= started_at)
-             RETURNING id",
+             RETURNING id, game_id, visibility",
         )
         .fetch_all(&mut *tx)
         .await?;
         let now = db::now();
-        let closed: Vec<SessionId> = sqlx::query_scalar(
+        let closed: Vec<(SessionId, GameId, Visibility)> = sqlx::query_as(
             "UPDATE game_session SET ended_at = last_activity_at, updated_at = ?1
              WHERE ended_at IS NULL
-             RETURNING id",
+             RETURNING id, game_id, visibility",
         )
         .bind(now)
         .fetch_all(&mut *tx)
         .await?;
+        let recovered = |rows: Vec<(SessionId, GameId, Visibility)>| -> Vec<RecoveredSession> {
+            rows.into_iter()
+                .map(|(session_id, game_id, visibility)| RecoveredSession {
+                    session_id,
+                    game_id,
+                    visibility,
+                })
+                .collect()
+        };
+        let (closed, discarded) = (recovered(closed), recovered(discarded));
+        let closed_ids: Vec<SessionId> = closed.iter().map(|s| s.session_id).collect();
         // The closed sessions ended: `session.upsert`, in the same transaction (ADR 0047). The
         // discarded ones ran, so they never went into the outbox and need no tombstone.
-        outbox::sessions_ended(&mut tx, &closed, now).await?;
+        outbox::sessions_ended(&mut tx, &closed_ids, now).await?;
         tx.commit().await?;
         if !closed.is_empty() {
             self.events.outbox_written();
@@ -781,7 +822,13 @@ mod tests {
         let sessions = core.sessions();
 
         let session = sessions
-            .start_tracked(SessionId::generate(), game, 1_000, 11_000)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                1_000,
+                11_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("start");
         assert_eq!(session.game_id, game);
@@ -839,7 +886,13 @@ mod tests {
 
         // The game can start a new session once the old one ended.
         sessions
-            .start_tracked(SessionId::generate(), game, 50_000, 60_000)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                50_000,
+                60_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("second session");
     }
@@ -851,16 +904,34 @@ mod tests {
         let b = insert_game(&core, "B").await;
         let sessions = core.sessions();
         let first = sessions
-            .start_tracked(SessionId::generate(), a, 2_000, 12_000)
+            .start_tracked(
+                SessionId::generate(),
+                a,
+                2_000,
+                12_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("a");
         sessions
-            .start_tracked(SessionId::generate(), b, 1_000, 11_000)
+            .start_tracked(
+                SessionId::generate(),
+                b,
+                1_000,
+                11_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("b");
 
         let error = sessions
-            .start_tracked(SessionId::generate(), a, 3_000, 13_000)
+            .start_tracked(
+                SessionId::generate(),
+                a,
+                3_000,
+                13_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect_err("conflict");
         assert_eq!(error.code(), "session.conflict");
@@ -883,14 +954,26 @@ mod tests {
         core.games().delete(game).await.expect("delete game");
         let error = core
             .sessions()
-            .start_tracked(SessionId::generate(), game, 0, 10_000)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                0,
+                10_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect_err("deleted");
         assert_eq!(error.code(), "game.not_found");
 
         let error = core
             .sessions()
-            .start_tracked(SessionId::generate(), GameId::generate(), 0, 10_000)
+            .start_tracked(
+                SessionId::generate(),
+                GameId::generate(),
+                0,
+                10_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect_err("missing");
         assert_eq!(error.code(), "game.not_found");
@@ -904,13 +987,25 @@ mod tests {
         let sessions = core.sessions();
 
         let error = sessions
-            .start_tracked(SessionId::generate(), game, 10_000, 9_999)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                10_000,
+                9_999,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect_err("before start");
         assert_eq!(error.code(), "validation.invalid");
 
         let session = sessions
-            .start_tracked(SessionId::generate(), game, 10_000, 20_000)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                10_000,
+                20_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("start");
         let error = sessions
@@ -952,7 +1047,13 @@ mod tests {
         let game = insert_game(&core, "Game").await;
         let session = core
             .sessions()
-            .start_tracked(SessionId::generate(), game, 0, 10_000)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                0,
+                10_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("start");
         core.games().delete(game).await.expect("delete game");
@@ -970,12 +1071,12 @@ mod tests {
         let id = SessionId::generate();
 
         let first = sessions
-            .start_tracked(id, game, 1_000, 11_000)
+            .start_tracked(id, game, 1_000, 11_000, crate::model::Visibility::Public)
             .await
             .expect("start");
         assert_eq!(first.id, id);
         let again = sessions
-            .start_tracked(id, game, 1_000, 11_000)
+            .start_tracked(id, game, 1_000, 11_000, crate::model::Visibility::Public)
             .await
             .expect("repeated start");
         assert_eq!(again, first);
@@ -984,7 +1085,7 @@ mod tests {
         sessions.close(id, 20_000).await.expect("close");
         core.games().delete(game).await.expect("delete game");
         let after = sessions
-            .start_tracked(id, game, 1_000, 11_000)
+            .start_tracked(id, game, 1_000, 11_000, crate::model::Visibility::Public)
             .await
             .expect("start after end");
         assert_eq!(after.ended_at, Some(20_000));
@@ -1004,12 +1105,18 @@ mod tests {
         let sessions = core.sessions();
         let id = SessionId::generate();
         sessions
-            .start_tracked(id, a, 1_000, 11_000)
+            .start_tracked(id, a, 1_000, 11_000, crate::model::Visibility::Public)
             .await
             .expect("start");
         for (game, started_at) in [(b, 1_000), (a, 2_000)] {
             let error = sessions
-                .start_tracked(id, game, started_at, 12_000)
+                .start_tracked(
+                    id,
+                    game,
+                    started_at,
+                    12_000,
+                    crate::model::Visibility::Public,
+                )
                 .await
                 .expect_err("same id, other session");
             assert_eq!(error.code(), "session.conflict");
@@ -1027,7 +1134,13 @@ mod tests {
             .expect("unknown session");
 
         let session = sessions
-            .start_tracked(SessionId::generate(), game, 0, 10_000)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                0,
+                10_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("start");
         sessions.close(session.id, 12_000).await.expect("close");
@@ -1046,7 +1159,13 @@ mod tests {
         let game = insert_game(&core, "Game").await;
         let sessions = core.sessions();
         let session = sessions
-            .start_tracked(SessionId::generate(), game, 0, 10_000)
+            .start_tracked(
+                SessionId::generate(),
+                game,
+                0,
+                10_000,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("start");
         let first = sessions.close(session.id, 12_000).await.expect("close");
@@ -1094,14 +1213,47 @@ mod tests {
         let no_heartbeat = insert_running(&core, c, 7_000, None).await;
         let ended = core
             .sessions()
-            .start_tracked(SessionId::generate(), d, 100, 200)
+            .start_tracked(
+                SessionId::generate(),
+                d,
+                100,
+                200,
+                crate::model::Visibility::Public,
+            )
             .await
             .expect("start");
         core.sessions().close(ended.id, 300).await.expect("close");
 
+        sqlx::query("UPDATE game_session SET visibility = 'private' WHERE id = ?1")
+            .bind(no_heartbeat)
+            .execute(core.pool())
+            .await
+            .expect("private");
+
         let recovery = core.sessions().recover_crashed().await.expect("recover");
-        assert_eq!(recovery.closed, vec![with_heartbeat]);
-        let mut discarded = recovery.discarded.clone();
+        assert_eq!(
+            recovery.closed,
+            vec![RecoveredSession {
+                session_id: with_heartbeat,
+                game_id: a,
+                visibility: Visibility::Public,
+            }]
+        );
+        // The game and the visibility of a discarded session are read as it is deleted.
+        let mut reported = recovery
+            .discarded
+            .iter()
+            .map(|s| (s.session_id, s.game_id, s.visibility))
+            .collect::<Vec<_>>();
+        reported.sort_by_key(|r| r.0);
+        let mut want = vec![
+            (zero_length, b, Visibility::Public),
+            (no_heartbeat, c, Visibility::Private),
+        ];
+        want.sort_by_key(|r| r.0);
+        assert_eq!(reported, want);
+        let mut discarded: Vec<SessionId> =
+            recovery.discarded.iter().map(|s| s.session_id).collect();
         discarded.sort();
         let mut expected = vec![zero_length, no_heartbeat];
         expected.sort();
@@ -1142,7 +1294,13 @@ mod tests {
             let other = insert_game(&core, "Other").await;
             let running = core
                 .sessions()
-                .start_tracked(SessionId::generate(), game, 1_000, 11_000)
+                .start_tracked(
+                    SessionId::generate(),
+                    game,
+                    1_000,
+                    11_000,
+                    crate::model::Visibility::Public,
+                )
                 .await
                 .expect("start");
             core.sessions()
@@ -1151,12 +1309,29 @@ mod tests {
                 .expect("heartbeat");
             let zero = core
                 .sessions()
-                .start_tracked(SessionId::generate(), other, 2_000, 2_000)
+                .start_tracked(
+                    SessionId::generate(),
+                    other,
+                    2_000,
+                    2_000,
+                    Visibility::Private,
+                )
                 .await
                 .expect("start");
             // The process dies here: no close.
             core.shutdown().await;
-            (running.id, zero.id)
+            (
+                RecoveredSession {
+                    session_id: running.id,
+                    game_id: game,
+                    visibility: Visibility::Public,
+                },
+                RecoveredSession {
+                    session_id: zero.id,
+                    game_id: other,
+                    visibility: Visibility::Private,
+                },
+            )
         };
 
         let core = Core::open(crate::CoreConfig::new(&path))
@@ -1164,13 +1339,30 @@ mod tests {
             .expect("reopen");
         assert!(core.sessions().active().await.expect("active").is_empty());
         assert_eq!(
-            core.sessions().get(running).await.expect("get").ended_at,
+            core.sessions()
+                .get(running.session_id)
+                .await
+                .expect("get")
+                .ended_at,
             Some(41_000)
         );
         assert_eq!(
-            core.sessions().get(zero).await.expect_err("gone").code(),
+            core.sessions()
+                .get(zero.session_id)
+                .await
+                .expect_err("gone")
+                .code(),
             "session.not_found"
         );
+        // The cloud service keeps what recovery did, once, for the presence task.
+        assert_eq!(
+            core.cloud().take_recovery(),
+            Some(Recovery {
+                closed: vec![running],
+                discarded: vec![zero],
+            })
+        );
+        assert_eq!(core.cloud().take_recovery(), None);
         core.shutdown().await;
     }
 }

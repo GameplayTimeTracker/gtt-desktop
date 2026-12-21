@@ -40,7 +40,12 @@ impl Rig {
 
     async fn add(&self, started_at: Timestamp, duration_s: i64) -> CoreResult<Session> {
         self.sessions()
-            .add_manual(self.game, started_at, duration_s)
+            .add_manual(
+                self.game,
+                started_at,
+                duration_s,
+                crate::model::Visibility::Public,
+            )
             .await
     }
 
@@ -197,7 +202,12 @@ async fn adding_to_a_deleted_or_missing_game_is_refused() {
     assert_eq!(error.code(), "game.not_found");
     let error = rig
         .sessions()
-        .add_manual(GameId::generate(), NOW - HOUR, 60)
+        .add_manual(
+            GameId::generate(),
+            NOW - HOUR,
+            60,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect_err("missing");
     assert_eq!(error.code(), "game.not_found");

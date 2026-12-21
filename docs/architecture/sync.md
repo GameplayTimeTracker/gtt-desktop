@@ -339,9 +339,13 @@ the other.
   stores what it read on the account. The tray's **Private session** toggle sends `{ "mode": "on" }` or
   `{ "mode": "off" }` ([ADR 0089]). If the server cannot be reached, the desktop stores the new state at once and the
   change waits in the outbox (`privacy.update`, one row per account with the newest choice); a run sends that row
-  before it reads. The server also enforces privacy when data arrives: a stale `public` from the desktop never
-  overrides a private setting on the server ([cloud.md § Presence](cloud.md#presence-and-public-stats)). The server
-  side is built (S2). The desktop side comes with D2.
+  before it reads, stores the `PATCH`'s answer and skips the read. While the row waits (also in its backoff), no read
+  overwrites the local state. A row that the server refuses with a `4xx` other than `401` and `429` goes to
+  `sync_rejection`, and the same run's read restores the server's state. The server also enforces privacy when data
+  arrives: a stale `public` from the desktop never overrides a private setting on the server
+  ([cloud.md § Presence](cloud.md#presence-and-public-stats)). A tracked session takes the privacy state at its
+  `started_at` as its visibility, a manual session the state when it is added ([ADR 0090]). Built on both sides; the
+  desktop side in D2.
 - **Presence** (the server side is built in S2, the desktop side comes with D2): for each running game whose session
   is public, the desktop sends `PUT /api/v1/presence/{local_game_id}` at the start and every 60 s, and `DELETE` at the
   end ([ADR 0072], [ADR 0075]). **A private run sends nothing**: a game whose session starts while the user is private
@@ -382,6 +386,8 @@ matrix, as built, and [ADR 0069] give the details.
 | A download that drops                     | Resume with one `Range` request, up to 3 times. A blob must arrive within 60 s plus its size at 64 KiB/s, else the restore fails with `cloud.unreachable` and stores nothing. |
 | A blob or manifest that fails a check     | `cloud.bad_response`. The restore stores nothing and deletes its temporary files. |
 | Mapping deleted on the server (`not_mapped`, `games.not_mapped`, or `404` on the commit) | Clear the local mapping and run game mapping again. The rows wait in the outbox. |
+| `privacy.update` refused with a `4xx` other than `401`, `429` | Drop it into `sync_rejection`; the run then reads the server's settings. |
+| The private session toggle with no answer, `429` or a `5xx` | Store the requested state at once and write the `privacy.update` row (its payload replaced by a newer toggle). Any other error answer is shown, and nothing is stored. |
 | `409 games.not_mapped` on a presence `PUT` (D2, not built) | Resolve the game again, as in the row above, then send the next heartbeat. |
 | `429` on a presence call (D2, not built)  | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
 

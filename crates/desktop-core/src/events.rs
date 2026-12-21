@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::cloud::{AccountStatus, CloudBackups, UploadsPaused};
+use crate::cloud::{AccountStatus, CloudBackups, PrivacyState, UploadsPaused};
 use crate::ids::{GameId, SessionId, ThemeProfileId};
 use crate::model::Timestamp;
 use crate::themes::{ColorScheme, ThemeMode};
@@ -134,6 +134,14 @@ pub struct CloudSyncChanged {
     pub cloud_backups_prompt: bool,
 }
 
+/// `privacy-changed`: the privacy state changed ([ADR 0090] § Privacy): the private session
+/// toggle, a sync run that read or sent the settings, or a change of the server's `social` flag.
+/// The payload is the new [`PrivacyState`], as `cloud_privacy` returns it. The tray rebuilds its
+/// menu on it.
+///
+/// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+pub type PrivacyChanged = PrivacyState;
+
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
 /// `event` value is the IPC event name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -148,6 +156,7 @@ pub enum CoreEvent {
     BackupsChanged(BackupsChanged),
     BackupProgress(BackupProgress),
     CloudSyncChanged(CloudSyncChanged),
+    PrivacyChanged(PrivacyChanged),
 }
 
 impl CoreEvent {
@@ -164,6 +173,7 @@ impl CoreEvent {
             Self::BackupsChanged(_) => "backups-changed",
             Self::BackupProgress(_) => "backup-progress",
             Self::CloudSyncChanged(_) => "cloud-sync-changed",
+            Self::PrivacyChanged(_) => "privacy-changed",
         }
     }
 }
@@ -219,6 +229,12 @@ impl From<BackupProgress> for CoreEvent {
 impl From<CloudSyncChanged> for CoreEvent {
     fn from(payload: CloudSyncChanged) -> Self {
         Self::CloudSyncChanged(payload)
+    }
+}
+
+impl From<PrivacyChanged> for CoreEvent {
+    fn from(payload: PrivacyChanged) -> Self {
+        Self::PrivacyChanged(payload)
     }
 }
 
@@ -411,6 +427,30 @@ mod tests {
                     "cloud_backups": "on",
                     "uploads_paused": "quota_exceeded",
                     "cloud_backups_prompt": true,
+                },
+            })
+        );
+        assert_eq!(json["event"], event.name());
+        let event = CoreEvent::from(PrivacyState {
+            available: true,
+            private_now: true,
+            private_session_on: true,
+            default_visibility: Some(crate::model::Visibility::Public),
+            until: Some(5),
+            pending: false,
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "event": "privacy-changed",
+                "payload": {
+                    "available": true,
+                    "private_now": true,
+                    "private_session_on": true,
+                    "default_visibility": "public",
+                    "until": 5,
+                    "pending": false,
                 },
             })
         );

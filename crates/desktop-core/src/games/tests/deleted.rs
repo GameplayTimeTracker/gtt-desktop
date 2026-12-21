@@ -482,7 +482,13 @@ async fn a_game_with_a_running_session_is_not_purged() {
     let game = add_game(&core, &dir, "Hades").await;
     let running = core
         .sessions()
-        .start_tracked(SessionId::generate(), game.id, 0, 10_000)
+        .start_tracked(
+            SessionId::generate(),
+            game.id,
+            0,
+            10_000,
+            crate::model::Visibility::Public,
+        )
         .await
         .expect("start");
     core.games().delete(game.id).await.expect("delete");
