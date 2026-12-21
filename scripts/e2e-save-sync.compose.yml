@@ -1,4 +1,4 @@
-# FOR THE LOCAL END-TO-END TEST ONLY (scripts/e2e-save-sync.sh, ADR 0067). Never use this file, its
+# FOR THE LOCAL END-TO-END TESTS ONLY (scripts/e2e-save-sync.sh, ADR 0067, ADR 0090). Never use this file, its
 # passwords or its settings for a real server.
 #
 # The server (built from the gtt-server checkout) with its Postgres and a data volume. The server

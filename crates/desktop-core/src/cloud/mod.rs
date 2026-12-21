@@ -53,6 +53,8 @@ pub mod url;
 #[cfg(test)]
 mod backups_tests;
 #[cfg(test)]
+mod e2e_social_tests;
+#[cfg(test)]
 mod e2e_tests;
 #[cfg(test)]
 mod fake_server;

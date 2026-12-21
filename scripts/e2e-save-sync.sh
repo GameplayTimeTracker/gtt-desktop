@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# The local end-to-end test of save sync (ADR 0067 § The end-to-end test, docs/guides/e2e-save-sync.md).
+# The local end-to-end tests of the cloud (docs/guides/e2e-save-sync.md): save sync (D1, ADR 0067
+# § The end-to-end test) and presence, privacy and pictures (D2, ADR 0090 § Tests).
 #
 # Builds gtt-server from a checkout, starts it with its Postgres and a data volume (Docker Compose,
-# 127.0.0.1 only), runs the desktop core against it (pairing, upload, list, cloud restore), and
-# tears everything down. Not part of CI.
+# 127.0.0.1 only), runs the desktop core against it, and tears everything down. Not part of CI.
 #
-#   scripts/e2e-save-sync.sh
+#   scripts/e2e-save-sync.sh [all|save-sync|social]
+#
+# `all` (the default) runs the D1 test, then the D2 test, against the same server and account.
 #
 # Environment (all optional):
 #   GTT_SERVER_DIR     the gtt-server checkout; default: ../gtt-server or ../../gtt-server
@@ -15,6 +17,14 @@
 #
 # The credentials below are for this test only. The server listens on 127.0.0.1 and nowhere else.
 set -euo pipefail
+
+which_tests="${1:-all}"
+case "$which_tests" in
+  all) tests=(e2e_save_sync e2e_social) ;;
+  save-sync) tests=(e2e_save_sync) ;;
+  social) tests=(e2e_social) ;;
+  *) echo "usage: $0 [all|save-sync|social]" >&2; exit 2 ;;
+esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 compose_file="$root/scripts/e2e-save-sync.compose.yml"
@@ -26,11 +36,14 @@ need docker
 need curl
 need cargo
 docker compose version > /dev/null 2>&1 || { echo "e2e: Docker Compose v2 is required" >&2; exit 2; }
-# The server's Dockerfile uses BuildKit cache mounts, which need the buildx plugin.
-docker buildx version > /dev/null 2>&1 || {
-  echo "e2e: the Docker buildx plugin (BuildKit) is required to build the server image" >&2
-  exit 2
-}
+# The server's Dockerfile uses BuildKit cache mounts, which need the buildx plugin. Without it, the
+# script builds a copy of the Dockerfile without the cache mounts with the classic builder: slower
+# (no Cargo cache between builds), but the same image.
+if docker buildx version > /dev/null 2>&1; then
+  have_buildx=1
+else
+  have_buildx=0
+fi
 
 if [ -z "${GTT_SERVER_DIR:-}" ]; then
   for candidate in "$root/../gtt-server" "$root/../../gtt-server"; do
@@ -63,6 +76,9 @@ compose() { docker compose -f "$compose_file" "$@"; }
 
 cleanup() {
   status=$?
+  if [ -n "${classic_dockerfile:-}" ]; then
+    rm -f "$classic_dockerfile"
+  fi
   if [ "$status" -ne 0 ]; then
     echo "e2e: failed (exit $status); the server log:" >&2
     compose logs --no-color --tail 60 gtt >&2 || true
@@ -81,10 +97,25 @@ cleanup() {
 trap cleanup EXIT
 
 echo "e2e: building the server image from $GTT_SERVER_DIR (the first build takes several minutes)"
-compose build gtt
+if [ "$have_buildx" = "1" ]; then
+  compose build gtt
+else
+  echo "e2e: no buildx plugin; the classic builder builds the Dockerfile without its cache mounts"
+  classic_dockerfile="$(mktemp)"
+  sed -E \
+    -e 's/^RUN --mount=[^ ]+ \\$/RUN \\/' \
+    -e '/^[[:space:]]+--mount=[^ ]+ \\$/d' \
+    -e 's|(cp target/release/cloud-server /out/cloud-server)$|\1 \&\& rm -rf target|' \
+    "$GTT_SERVER_DIR/docker/Dockerfile" > "$classic_dockerfile"
+  if grep -q -- '--mount=' "$classic_dockerfile"; then
+    echo "e2e: cannot remove the cache mounts from the server's Dockerfile; install buildx" >&2
+    exit 2
+  fi
+  DOCKER_BUILDKIT=0 docker build -f "$classic_dockerfile" -t gtt-server:e2e "$GTT_SERVER_DIR"
+fi
 
 echo "e2e: starting the server on 127.0.0.1:$E2E_PORT"
-compose up -d
+compose up -d --no-build
 
 url="http://127.0.0.1:$E2E_PORT"
 for _ in $(seq 1 120); do
@@ -101,10 +132,15 @@ fi
 curl -fsS "$url/api/v1/server-info"
 echo
 
-echo "e2e: running the desktop core against it"
 cd "$root"
-GTT_E2E_SERVER_URL="$url" \
-GTT_E2E_EMAIL="$E2E_EMAIL" \
-GTT_E2E_PASSWORD="$E2E_PASSWORD" \
-  cargo test -p desktop-core --lib e2e_save_sync -- --ignored --nocapture
-echo "e2e: passed"
+# One test at a time: they share the account. The D2 test reads `live_sessions` through
+# `docker compose exec` with this file.
+for test in "${tests[@]}"; do
+  echo "e2e: running $test of the desktop core against it"
+  GTT_E2E_SERVER_URL="$url" \
+  GTT_E2E_EMAIL="$E2E_EMAIL" \
+  GTT_E2E_PASSWORD="$E2E_PASSWORD" \
+  GTT_E2E_COMPOSE_FILE="$compose_file" \
+    cargo test -p desktop-core --lib "$test" -- --ignored --nocapture
+done
+echo "e2e: passed (${tests[*]})"

@@ -38,17 +38,20 @@ use crate::db::testing::insert_game;
 use crate::launcher::Confirmation;
 
 /// The loopback listener of the desktop, and the real server's web routes, played by a script.
-struct RealBrowser {
+/// The D2 test ([`super::e2e_social_tests`]) also uses it as the second, logged-in web client.
+pub(super) struct RealBrowser {
     server: String,
     email: String,
     password: String,
     http: reqwest::Client,
     /// What the pairing did, for the assertions.
     log: Mutex<Vec<String>>,
+    /// The `Cookie` header value of the web session, after the first login.
+    cookie: Mutex<Option<String>>,
 }
 
 impl RealBrowser {
-    fn new(server: &str, email: &str, password: &str) -> Self {
+    pub(super) fn new(server: &str, email: &str, password: &str) -> Self {
         Self {
             server: server.trim_end_matches('/').to_owned(),
             email: email.to_owned(),
@@ -60,6 +63,7 @@ impl RealBrowser {
                 .build()
                 .expect("client"),
             log: Mutex::default(),
+            cookie: Mutex::default(),
         }
     }
 
@@ -93,20 +97,59 @@ impl RealBrowser {
         cookies.join("; ")
     }
 
-    /// A `GET` with the session cookie, as JSON.
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> T {
+    /// The `Cookie` header value of the web session: one login, kept for the later calls.
+    async fn cookie(&self) -> String {
+        if let Some(cookie) = self.cookie.lock().expect("lock").clone() {
+            return cookie;
+        }
         let cookie = self.login().await;
-        let response = self
+        *self.cookie.lock().expect("lock") = Some(cookie.clone());
+        cookie
+    }
+
+    /// A call with the session cookie and the CSRF headers that the web UI sends (`Origin` and
+    /// `X-GTT-CSRF`), with an optional body and its `Content-Type`. Returns the status, the
+    /// headers and the body.
+    pub(super) async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<(&str, Vec<u8>)>,
+    ) -> (reqwest::StatusCode, reqwest::header::HeaderMap, Vec<u8>) {
+        let cookie = self.cookie().await;
+        let mut request = self
             .http
-            .get(format!("{}{path}", self.server))
+            .request(method, format!("{}{path}", self.server))
             .header(COOKIE, cookie)
-            .send()
-            .await
-            .expect("get");
+            .header(ORIGIN, &self.server)
+            .header("X-GTT-CSRF", "1");
+        if let Some((content_type, bytes)) = body {
+            request = request.header(CONTENT_TYPE, content_type).body(bytes);
+        }
+        let response = request.send().await.expect("request");
         let status = response.status();
-        let text = response.text().await.expect("body");
-        assert!(status.is_success(), "GET {path}: {status} {text}");
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("GET {path}: {e}: {text}"))
+        let headers = response.headers().clone();
+        let bytes = response.bytes().await.expect("body").to_vec();
+        (status, headers, bytes)
+    }
+
+    /// A call with a JSON body (or none) that must succeed; its answer as JSON.
+    pub(super) async fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> T {
+        let body = body.map(|body| ("application/json", body.to_string().into_bytes()));
+        let (status, _, bytes) = self.call(method.clone(), path, body).await;
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(status.is_success(), "{method} {path}: {status} {text}");
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{method} {path}: {e}: {text}"))
+    }
+
+    /// A `GET` with the session cookie, as JSON.
+    pub(super) async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> T {
+        self.json(reqwest::Method::GET, path, None).await
     }
 
     /// What the consent page does for an approval, then what the browser does with `redirect_to`.
@@ -137,7 +180,7 @@ impl RealBrowser {
             decision: AuthorizeDecision::Approve,
         };
         assert_eq!(body.client_id, CLIENT_ID);
-        let cookie = self.login().await;
+        let cookie = self.cookie().await;
         let response = self
             .http
             .post(format!("{}/api/v1/oauth/authorize", self.server))
@@ -174,9 +217,9 @@ impl RealBrowser {
 }
 
 /// The shell: it approves the native dialog and plays the browser.
-struct Shell {
-    browser: Arc<RealBrowser>,
-    opened: Mutex<Vec<String>>,
+pub(super) struct Shell {
+    pub(super) browser: Arc<RealBrowser>,
+    pub(super) opened: Mutex<Vec<String>>,
 }
 
 impl ConnectUi for Shell {
@@ -245,7 +288,7 @@ fn read_all(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     found
 }
 
-fn env(name: &str) -> String {
+pub(super) fn env(name: &str) -> String {
     std::env::var(name)
         .unwrap_or_else(|_| panic!("{name} is not set; run scripts/e2e-save-sync.sh"))
 }
