@@ -1,6 +1,6 @@
 # 0084: The SGDB asset and image routes, the image cache on the data volume with LRU eviction, and the admin's SGDB status
 
-**Status:** Accepted (2026-12-21)
+**Status:** Accepted (2026-12-21). Amended by [ADR 0088](0088-s3-security-review-and-implementation-details.md).
 
 ## Context
 

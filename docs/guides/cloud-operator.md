@@ -33,7 +33,7 @@ The server keeps its state in two places. Back up both ([Backups](#backups)).
 | Where                       | What                                                                           |
 |-----------------------------|--------------------------------------------------------------------------------|
 | Postgres (volume `gtt-db`)  | Everything the server knows: users, sessions, settings, the audit log.         |
-| `/data` (volume `gtt-data`) | Save files (blobs) and the temp files of uploads in progress. The server needs this volume: without it, the saves are lost with the container. Use a named volume. |
+| `/data` (volume `gtt-data`) | Save files (blobs), profile pictures (`avatars/`), the cache of SteamGridDB images (`sgdb-images/`) and the temp files of uploads and conversions in progress. The server needs this volume: without it, the saves are lost with the container. Use a named volume. |
 
 Caddy keeps its certificates in the volume `caddy-data`. Keep it. Without it, Caddy asks for new certificates at every
 start, and the certificate authority limits how often it does that.
@@ -394,7 +394,7 @@ Replicas can start at the same time. They take a lock in Postgres, so one of the
 blob that one replica stored is downloaded through another. So every replica must mount the same `/data` volume. Use a
 local volume on one host. The volume needs an atomic `rename` and writes that are coherent between the replicas, so
 NFS and similar network filesystems are not supported ([ADR 0061](../decisions/0061-uploads-the-blob-store-and-quotas.md)).
-At start the server creates `blobs/` and `tmp/uploads/` in it, and checks with a test file that it can rename inside
+At start the server creates `blobs/`, `avatars/`, `sgdb-images/` and the temp folders `tmp/uploads/`, `tmp/avatars/` and `tmp/sgdb/` in it, and checks with a test file that it can rename inside
 the volume. If that fails, it stops with an error: check the mount first.
 
 The limits on uploads, commits and downloads also apply per replica: a user can run 2 archive downloads and 8 blob
@@ -408,7 +408,7 @@ Save backups are stored in the data volume, in the folder named by `GTT_DATA_DIR
 
 - **The data volume.** The folder must exist, and the server must be able to write to it: the image runs as user 65532.
   A named volume takes that owner by itself. A bind mount must be owned by uid 65532 (`chown 65532:65532 <folder>`). At
-  start the server creates `blobs/` and `tmp/uploads/` in it with mode `0700` (also when they exist), and writes and
+  start the server creates `blobs/`, `avatars/`, `sgdb-images/`, `tmp/uploads/`, `tmp/avatars/` and `tmp/sgdb/` in it with mode `0700` (also when they exist), and writes and
   renames a test file. The folders hold the files of every user: keep the host folder private. Several replicas mount
   the same volume ([Rate limits and replicas](#rate-limits-and-replicas)).
 - **Free space.** The server refuses a new upload with `503 storage.disk_full` when the free space of the volume, less
@@ -498,7 +498,10 @@ mkdir -m 700 <backup-dir>
 unused blob only 24 hours after it lost its last reference. So: dump the database first (step 2), then copy `/data`
 (step 3) within 24 hours after the dump. That copy holds every blob that a snapshot in the dump references. Do it in
 this order. A copy made before the dump can miss a blob that the dump references. You can leave out `tmp/`: it holds
-only uploads in progress, which clients resume or restart. Stopping `gtt` as above stays correct and is the simplest
+only uploads and conversions in progress, which clients resume or restart. You can also leave out `sgdb-images/`: it
+is a cache, and the server fetches an image again after a miss. Do not leave out `avatars/`: it holds the profile
+pictures. A database restored without it has pictures with no files, and they answer `404` until the users upload them
+again. Stopping `gtt` as above stays correct and is the simplest
 way.
 
 Run these steps from cron or a systemd timer, and keep several generations. Copy `<backup-dir>` to another machine.
@@ -630,6 +633,7 @@ and never contains a secret.
 | `GTT_MAX_BLOB_BYTES`           | 4 GiB (`4294967296`)       | no      | The largest single file that a client may upload, in bytes: 1 MiB to 2^53 - 1. |
 | `GTT_MIN_FREE_BYTES`           | 2 GiB (`2147483648`)       | no      | The server refuses a new upload when the data volume would be left with less free space, in bytes: 0 to 2^53 - 1. |
 | `GTT_TRASH_RETENTION_DAYS`     | `30`                       | no      | Days a snapshot stays in the trash before it is deleted for good: 1 to 3 650. |
+| `GTT_SGDB_CACHE_MAX_BYTES`     | 2 GiB (`2147483648`)       | no      | The size cap of the cache of SteamGridDB images in `sgdb-images/`, in bytes: 16 MiB to 2^53 - 1. The server deletes the least recently used images when the cache grows past it. |
 | `RUST_LOG`                     | `info`                     | no      | Log filter. The server logs JSON lines to stdout.                    |
 
 Rules for all variables:

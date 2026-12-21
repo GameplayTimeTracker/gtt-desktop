@@ -318,7 +318,7 @@ the other.
 
 ## Profile and settings
 
-- **Profile picture** (server side planned for S3, desktop side D2, [ADR 0083]): last write wins, by
+- **Profile picture** (the server side is built in S3, the desktop side comes with D2, [ADR 0083]): last write wins, by
   `profile_picture_updated_at`, which the server sets at every change, an upload or a removal
   ([cloud.md § Profile pictures](cloud.md#profile-pictures)). The desktop syncs only when `server-info.pictures` is
   `true`. It reads `GET /api/v1/me/pictures` and compares `updated_at` with its local time of change. If the server's

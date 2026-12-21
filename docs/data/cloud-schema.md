@@ -16,7 +16,6 @@ Table users {
   username varchar [not null, note: 'display handle, stored after NFKC; unique on its NFKC, lower-cased form. S2: nullable, like email']
   password_hash varchar [not null, note: 'Argon2id PHC string. S2: nullable, like email']
   display_name varchar
-  profile_picture_blob_id uuid [null, note: 'M5 to S2 only. Created in M5 without its foreign key; the M7 migration (0003) adds it, NO ACTION, with a partial index. S3, migration 0005, drops the column with its foreign key and index']
   profile_picture_id uuid [null, note: 'S3, migration 0005: the current picture. Composite foreign key (profile_picture_id, id) to profile_pictures (id, user_id), NO ACTION, so a user cannot point at another user\'s picture. CHECK: set only when profile_picture_updated_at is set']
   profile_picture_updated_at timestamptz [null, note: 'the time of the last change of the picture, a removal too; the server sets it, in whole milliseconds, always later than before (ADR 0083)']
   default_visibility varchar [not null, default: 'public', note: 'public | private (CHECK since 0001)']
@@ -468,7 +467,6 @@ Ref: device_game_mappings.device_id > devices.id
 Ref: device_game_mappings.user_game_id > user_games.id
 
 Ref: blobs.user_id > users.id
-Ref: users.profile_picture_blob_id - blobs.id // added by the M7 migration, dropped by the S3 migration
 Ref: users.(profile_picture_id, id) > profile_pictures.(id, user_id) // S3, migration 0005, NO ACTION
 Ref: profile_pictures.user_id > users.id // S3, migration 0005, NO ACTION
 Ref: save_snapshots.user_id > users.id
@@ -502,9 +500,8 @@ Postgres does not index foreign keys on its own. Every foreign key that a delete
 index above. Without one, deleting a user or a device scans the whole child table. The M7 tables follow the same rule:
 every foreign key column has an index or is the first column of one. The indexes on `upload_sessions.device_id`,
 `upload_sessions.blob_id`, `save_snapshots.user_id`, `save_snapshot_entries.blob_id`,
-`admin_save_unlocks.user_game_id` and `admin_save_unlocks.expires_at`, and the partial index on
-`users.profile_picture_blob_id`, serve the deletes and jobs that use those columns ([ADR 0062]). S3 drops the last one
-with its column and adds indexes on `users.profile_picture_id`, `profile_pictures (user_id, created_at)` and
+`admin_save_unlocks.user_game_id` and `admin_save_unlocks.expires_at`, serve the deletes and jobs that use those
+columns ([ADR 0062]). S3 adds indexes on `users.profile_picture_id`, `profile_pictures (user_id, created_at)` and
 `sgdb_images (last_used_at)` and `(fetched_at)` ([ADR 0083], [ADR 0084]).
 
 The M6 migration also repeats the server's input rules as `CHECK` constraints, where a bad row would be a bug:
@@ -535,8 +532,8 @@ as follows:
 
 It also adds the one `ON DELETE` rule for saves: `save_snapshot_entries.snapshot_id` is `CASCADE`, so purging a
 snapshot deletes its entries in one statement. Every other new foreign key, among them `save_snapshot_entries.blob_id`
-to `blobs` and `users.profile_picture_blob_id` to `blobs`, is `NO ACTION`: a blob that an entry, an upload or a
-profile picture references cannot be deleted, so the foreign keys are the last guard behind blob GC.
+to `blobs`, is `NO ACTION`: a blob that an entry or an upload references cannot be deleted, so the foreign keys are
+the last guard behind blob GC. (M7 also added `users.profile_picture_blob_id` to `blobs`; S3 dropped it.)
 
 ## Migrations and tests
 
@@ -544,11 +541,10 @@ The server embeds its migrations (`sqlx::migrate!`) and runs them at start, then
 session-level advisory lock, so several replicas can start at once ([ADR 0036]). Each milestone adds one migration
 in `crates/cloud-server/migrations/` with its own tables. The M5 tables already have every column shown above, so a
 later migration adds tables, foreign keys and checks, not columns to them. The exceptions are the deletion columns of
-`users` in S2 ([ADR 0056]) and, planned for S3, `users.profile_picture_id`, which replaces `profile_picture_blob_id`
+`users` in S2 ([ADR 0056]) and `users.profile_picture_id` in S3, which replaces `profile_picture_blob_id`
 ([ADR 0083]). The M7 migration also changes data: it sets the `NULL` quotas of existing users to 10 GiB.
-It adds one foreign key to a table that already exists, `users.profile_picture_blob_id`, and seeds nothing. S3 is a
-second exception to the rule that M5 tables get no new columns: `users.profile_picture_id` replaces
-`profile_picture_blob_id` ([ADR 0083]).
+It adds one foreign key to a table that already exists, `users.profile_picture_blob_id` (S3 dropped it again), and
+seeds nothing.
 
 | Migration    | Tables                                                                                                 |
 |--------------|--------------------------------------------------------------------------------------------------------|
@@ -556,14 +552,13 @@ second exception to the rule that M5 tables get no new columns: `users.profile_p
 | M6 (`0002`)  | `devices`, `oauth_authorization_codes`, `oauth_refresh_grace`, `games`, `game_external_ids`, `user_games`, `device_game_mappings`, `game_sessions`, `imported_offsets`, `sgdb_cache` (moved from M8, [ADR 0046]); the foreign key `auth_sessions.device_id` (`NO ACTION`) and a `CHECK` that a `device` session has a `device_id` ([ADR 0043]) |
 | M7 (`0003`, built in S1) | `blobs`, `save_snapshots` (with `kept`), `save_snapshot_entries`, `upload_sessions` (with `hash_state`), `admin_save_unlocks`; the foreign key `users.profile_picture_blob_id`; the `CHECK` constraints and indexes of [ADR 0061] and [ADR 0062]; and an `UPDATE` that sets every `users.storage_quota_bytes` that is `NULL` to 10 GiB ([ADR 0061]) |
 | M8 (S2, `0004_social.sql`, built in S2) | `private_mode_periods`, `live_sessions`, `user_game_daily_totals`; the deletion columns of `users` ([ADR 0056]) and the `CHECK` `users_tombstone_has_no_login`; the `CHECK`s and indexes of [ADR 0074]; and an `INSERT` of a private-mode period for each user who is private at the upgrade ([ADR 0079]). The `CHECK` on `users.default_visibility` is older: it is in `0001` |
-| M8 (S3, `0005_pictures_sgdb_admin.sql`, planned, not built) | `profile_pictures` and `sgdb_images`; `users.profile_picture_blob_id` (with its foreign key and partial index) is dropped and `users.profile_picture_id` added, with its composite foreign key, an index and a `CHECK` that a current picture implies `profile_picture_updated_at` ([ADR 0083]); `upload_sessions.device_id` becomes `NOT NULL`; the `CHECK` on `sgdb_cache.cache_key` also allows `assets:` ([ADR 0084]); an index on `audit_log (action, created_at)` ([ADR 0086]) |
+| M8 (S3, `0005_pictures_sgdb_admin.sql`, built in S3) | `profile_pictures` and `sgdb_images`; `users.profile_picture_blob_id` (with its foreign key and partial index) is dropped and `users.profile_picture_id` added, with its composite foreign key, an index and a `CHECK` that a current picture implies `profile_picture_updated_at` ([ADR 0083]); `upload_sessions.device_id` becomes `NOT NULL`; the `CHECK` on `sgdb_cache.cache_key` also allows `assets:` ([ADR 0084]); an index on `audit_log (action, created_at)` ([ADR 0086]) |
 
-The tables of M7 are built (S1), and so are the S2 tables of M8. They and the deletion columns of `users` are in one
-migration, S2's `0004_social.sql` ([ADR 0074]). S3 plans one more, `0005_pictures_sgdb_admin.sql`, with every schema
-change of [ADR 0083], [ADR 0084] and [ADR 0086]. The plan of S3 is in the server's `ROADMAP.md`
-([where the unfinished milestones went](../roadmap.md#where-the-unfinished-milestones-went)).
+The tables of M7 are built (S1), and so are the S2 and S3 tables of M8. The S2 tables and the deletion columns of
+`users` are in one migration, S2's `0004_social.sql` ([ADR 0074]). S3 added one more, `0005_pictures_sgdb_admin.sql`,
+with every schema change of [ADR 0083], [ADR 0084] and [ADR 0086].
 
-The purge (S3, planned) clears `users.profile_picture_id` and deletes the user's `profile_pictures` rows in its
+The purge (S3) clears `users.profile_picture_id` and deletes the user's `profile_pictures` rows in its
 transaction, and deletes `avatars/<user_id>/` in its file step. The test of the foreign keys that the purge covers lists
 the new ones ([ADR 0083]). The migration `0005` changes no data.
 
@@ -634,7 +629,7 @@ because the server runs only on Linux.
 | Table / column                                     | Change   | Reason                                                                                                 |
 |----------------------------------------------------|----------|--------------------------------------------------------------------------------------------------------|
 | `stored_files`, `file_versions`                    | replaced | Content-addressed snapshots ([ADR 0006]): `blobs` + `save_snapshots` + `save_snapshot_entries`. A snapshot is a version, and versioning and soft-delete work at snapshot level. |
-| `users.profile_picture_file_id` → `profile_picture_blob_id` | changed | Avatars are blobs too. The timestamp drives two-way sync. (Replaced in S3, next rows.)          |
+| `users.profile_picture_file_id` → `profile_picture_blob_id` | changed | Avatars are blobs too. The timestamp drives two-way sync. (Replaced in S3, next row.)          |
 | `users.profile_picture_blob_id` → `profile_picture_id`; `profile_pictures` | changed, new (S3) | A picture is no longer a blob: it is a row of `profile_pictures` with files in `avatars/`, a history of 5 and a current pick, outside the quota ([ADR 0081], [ADR 0083]) |
 | `upload_sessions.device_id` not null (S3)          | changed  | No web upload uses the table any more ([ADR 0081])                                                     |
 | `sgdb_images`; `sgdb_cache` key `assets:` (S3)     | new, changed | The SGDB image cache with LRU eviction, and the cached asset lists ([ADR 0084])                    |
@@ -657,7 +652,7 @@ because the server runs only on Linux.
 | `save_snapshots.file_count` counts for the quota   | changed  | No new column: used storage is the blob sizes plus 256 bytes per entry of every live and trashed snapshot, so the database growth is bounded too ([ADR 0066]) |
 | `save_snapshots` `CHECK` device has an idempotency key | added | A desktop snapshot without `client_snapshot_id` could be stored twice by a retried commit ([ADR 0062]) |
 | `upload_sessions` `CHECK` a completed upload has a blob, and a partial index `(user_id, expected_sha256)` | added | A repeated create finds the open upload of the same hash again, and a completed row always names its blob ([ADR 0061]) |
-| `users.profile_picture_blob_id` foreign key and partial index | added, then dropped in S3 | The foreign key that M5 left out, for GC's "not a profile picture" check ([ADR 0036]). S3 drops it with the column, and GC loses the check ([ADR 0083]) |
+| `users.profile_picture_blob_id` foreign key and partial index | added, then dropped in S3 | The foreign key that M5 left out, for GC's "not a profile picture" check ([ADR 0036]). S3 dropped it with the column, and GC lost the check ([ADR 0083]) |
 | `game_sessions.local_session_id`, `source`; `ended_at` not null | changed | Idempotent sync. Only finished sessions are stored here.                                 |
 | `live_sessions`                                    | new      | Presence data for running sessions, kept apart from history                                            |
 | `sgdb_cache`                                       | new      | SGDB proxy cache                                                                                       |

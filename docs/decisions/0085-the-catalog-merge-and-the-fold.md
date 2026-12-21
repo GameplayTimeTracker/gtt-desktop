@@ -1,6 +1,6 @@
 # 0085: The admin catalog merge: the redirect, the fold of a user's two user games, the rollup, the locks and the audit entry
 
-**Status:** Accepted (2026-12-21)
+**Status:** Accepted (2026-12-21). Amended by [ADR 0088](0088-s3-security-review-and-implementation-details.md).
 
 ## Context
 

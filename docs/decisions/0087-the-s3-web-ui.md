@@ -1,6 +1,6 @@
 # 0087: The S3 web UI: the picture with its crop step and history, avatars, SGDB images, the SGDB status, the catalog merge and the audit log pages
 
-**Status:** Accepted (2026-12-21)
+**Status:** Accepted (2026-12-21). Amended by [ADR 0088](0088-s3-security-review-and-implementation-details.md).
 
 ## Context
 

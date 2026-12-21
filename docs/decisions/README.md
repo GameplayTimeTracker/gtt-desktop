@@ -88,10 +88,11 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0080 | [The rolling window is called "Last 7 days", not "This week"](0080-the-rolling-window-is-called-last-7-days.md) | Accepted |
 | 0081 | [S3 owner decisions: the fold of a user's two user games in a catalog merge, SGDB images as fetched, profile pictures as WebP files outside the blob store, avatars for every logged-in user, and the audit log view](0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md) | Accepted |
 | 0082 | [The C3 wire types in `gtt-common` v0.4, a `pictures` flag in server-info, and the S3 routes, groups, limits and error codes](0082-c3-wire-types-their-release-and-the-s3-routes.md) | Accepted |
-| 0083 | [Profile pictures: migration 0005, the conversion with its limits, the SVG rasterizer, the files and rows, the history, serving, the purge and the sweep](0083-profile-pictures-files-conversion-history-and-sync.md) | Accepted |
-| 0084 | [The SGDB asset and image routes, the image cache on the data volume with LRU eviction, and the admin's SGDB status](0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md) | Accepted |
-| 0085 | [The admin catalog merge: the redirect, the fold of a user's two user games, the rollup, the locks and the audit entry](0085-the-catalog-merge-and-the-fold.md) | Accepted |
-| 0086 | [The audit log view: filters, paging, details as key and value, deleted users, and a CSV export safe against formula injection](0086-the-audit-log-view-and-its-csv-export.md) | Accepted |
-| 0087 | [The S3 web UI: the picture with its crop step and history, avatars, SGDB images, the SGDB status, the catalog merge and the audit log pages](0087-the-s3-web-ui.md) | Accepted |
+| 0083 | [Profile pictures: migration 0005, the conversion with its limits, the SVG rasterizer, the files and rows, the history, serving, the purge and the sweep](0083-profile-pictures-files-conversion-history-and-sync.md) | Accepted, amended by 0088 |
+| 0084 | [The SGDB asset and image routes, the image cache on the data volume with LRU eviction, and the admin's SGDB status](0084-sgdb-asset-and-image-routes-the-image-cache-and-the-admin-status.md) | Accepted, amended by 0088 |
+| 0085 | [The admin catalog merge: the redirect, the fold of a user's two user games, the rollup, the locks and the audit entry](0085-the-catalog-merge-and-the-fold.md) | Accepted, amended by 0088 |
+| 0086 | [The audit log view: filters, paging, details as key and value, deleted users, and a CSV export safe against formula injection](0086-the-audit-log-view-and-its-csv-export.md) | Accepted, amended by 0088 |
+| 0087 | [The S3 web UI: the picture with its crop step and history, avatars, SGDB images, the SGDB status, the catalog merge and the audit log pages](0087-the-s3-web-ui.md) | Accepted, amended by 0088 |
+| 0088 | [The S3 security review: picture conversions in a worker process, SVG copies counted, streamed SGDB hits, a fold ends the unlocks, no-store unless marked; and the S3 implementation details](0088-s3-security-review-and-implementation-details.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

@@ -1,6 +1,6 @@
 # 0086: The audit log view: filters, paging, details as key and value, deleted users, and a CSV export safe against formula injection
 
-**Status:** Accepted (2026-12-21)
+**Status:** Accepted (2026-12-21). Amended by [ADR 0088](0088-s3-security-review-and-implementation-details.md).
 
 ## Context
 

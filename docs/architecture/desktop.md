@@ -765,7 +765,7 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
 1. **SteamGridDB** (`assets_refresh` with the mode `sgdb_full`). The core uses `game.sgdb_id` if one is set; otherwise it
    searches by the game's name and takes the top result. It downloads the best icon and the best hero; each one that
    fails leaves the other. It asks SGDB only when the user's API key is stored (`sgdb.no_key` otherwise); the cloud
-   proxy serves images from S3 (planned; the desktop uses it in D2) ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). From M6, `assets_sgdb_search`
+   proxy serves images since S3 (the desktop uses it in D2) ([cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)). From M6, `assets_sgdb_search`
    and the game lookup go through the connected cloud proxy first when `server-info.sgdb_proxy` is `true`, then the
    user's key ([ADR 0046]). **A name search never stores
    `sgdb_id`**: only the user's explicit pick does (`assets_sgdb_search`, then `assets_set_sgdb_id`), because the ID

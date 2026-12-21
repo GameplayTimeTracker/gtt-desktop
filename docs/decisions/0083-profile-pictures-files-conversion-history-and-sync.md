@@ -1,6 +1,6 @@
 # 0083: Profile pictures: migration 0005, the conversion with its limits, the SVG rasterizer, the files and rows, the history, serving, the purge and the sweep
 
-**Status:** Accepted (2026-12-21)
+**Status:** Accepted (2026-12-21). Amended by [ADR 0088](0088-s3-security-review-and-implementation-details.md).
 
 ## Context
 
