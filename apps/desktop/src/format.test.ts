@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes, formatClock, formatDuration, formatRelative } from './format'
+import { formatBytes, formatClock, formatDateTime, formatDuration, formatRelative } from './format'
 
 describe('formatDuration', () => {
   it.each([
@@ -85,5 +85,14 @@ describe('formatBytes', () => {
   it('treats a negative or broken number as zero', () => {
     expect(formatBytes(-5)).toBe('0 bytes')
     expect(formatBytes(Number.NaN)).toBe('0 bytes')
+  })
+})
+
+describe('formatDateTime', () => {
+  it('gives the local date and time', () => {
+    const ms = new Date(2026, 0, 5, 14, 30).getTime()
+    const text = formatDateTime(ms, 'en-US')
+    expect(text).toContain('Jan 5, 2026')
+    expect(text).toMatch(/2:30\s?PM/)
   })
 })

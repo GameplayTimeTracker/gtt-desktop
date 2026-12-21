@@ -69,3 +69,8 @@ export function formatBytes(bytes: number): string {
   }
   return `${value.toFixed(1)} ${SIZE_UNITS[unit]}`
 }
+
+/** A moment (Unix epoch milliseconds) as local date and time, in the language of the system. */
+export function formatDateTime(timestampMs: number, locale?: string): string {
+  return new Date(timestampMs).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
+}

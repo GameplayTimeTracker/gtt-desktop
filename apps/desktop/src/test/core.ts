@@ -11,6 +11,8 @@ type EventName =
   | 'cloud-sync-changed'
   | 'core-resync'
   | 'games-changed'
+  | 'privacy-changed'
+  | 'profile-changed'
   | 'session-ended'
   | 'session-started'
   | 'settings-changed'
@@ -36,6 +38,8 @@ export const events = {
   cloudSyncChanged: makeEvent('cloud-sync-changed'),
   coreResync: makeEvent('core-resync'),
   gamesChanged: makeEvent('games-changed'),
+  privacyChanged: makeEvent('privacy-changed'),
+  profileChanged: makeEvent('profile-changed'),
   sessionEnded: makeEvent('session-ended'),
   sessionStarted: makeEvent('session-started'),
   settingsChanged: makeEvent('settings-changed'),
@@ -141,6 +145,14 @@ const COMMAND_NAMES = [
   'cloudSnapshots',
   'cloudRestore',
   'cloudRestorableUserGames',
+  'cloudPrivacy',
+  'cloudSetPrivateSession',
+  'picturesStatus',
+  'picturesChooseViaPicker',
+  'picturesUpload',
+  'picturesRemove',
+  'picturesHistory',
+  'picturesPick',
 ] as const
 
 export const commands = Object.fromEntries(
@@ -200,6 +212,20 @@ export function resetCore(): void {
   commands.cloudRejections.mockResolvedValue(ok([]))
   commands.cloudGameMapping.mockResolvedValue(ok(null))
   commands.cloudRestorableUserGames.mockResolvedValue(ok([]))
+  commands.cloudPrivacy.mockResolvedValue(
+    ok({
+      available: false,
+      private_now: false,
+      private_session_on: false,
+      default_visibility: null,
+      until: null,
+      pending: false,
+    }),
+  )
+  commands.picturesStatus.mockResolvedValue(
+    ok({ available: false, picture_file: null, pending: false, updated_at: null }),
+  )
+  commands.picturesHistory.mockResolvedValue(ok([]))
   commands.cloudConnectCancel.mockResolvedValue(undefined)
   commands.secretsSgdbKeyStatus.mockResolvedValue(ok({ set: false, storage: null }))
   commands.assetsSgdbAvailable.mockResolvedValue(ok({ key: false, proxy: false }))

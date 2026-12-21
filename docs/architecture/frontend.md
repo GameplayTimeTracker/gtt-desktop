@@ -173,6 +173,23 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
   user signs in again in the browser, with a native dialog that names the old and the new server), and
   **Disconnect**, with a confirmation in the page (it keeps every waiting change). A refresh token in the fallback file
   shows the same warning as the SGDB key.
+- **Profile picture** (`ProfilePictureSection`; [ADR 0090] § Pictures). It shows below the account, only while
+  `pictures_status` says `available`. It shows the local picture as an asset URL of `picture_file` (or the initial of
+  the display name), and "Waiting to sync" while `pending`. **Change…** calls `pictures_choose_via_picker`; `null`
+  (the picker was cancelled) changes nothing. The core makes a PNG preview of the file, an SVG included (it rasterizes
+  the SVG itself), so the page shows only a `data:` URL and never a path or SVG markup. The crop step
+  (`PictureCropper`) shows the preview with a square frame that starts as the largest centred square. The frame
+  moves by drag or the arrow keys, and resizes by its corner, the wheel, + and -, or Shift with the arrow keys. The
+  preview can be smaller than the image, so the frame lives in preview pixels and **Save** scales it to image pixels
+  for `pictures_upload(token, crop)` (`cropGeometry.ts`). **Remove** asks first, in the page. **Show history** loads
+  `pictures_history` (at most 5 thumbnails, the current one marked); a click on another one calls `pictures_pick`.
+  Without a connection the history says "The history needs a connection to the server." The section reloads on
+  `profile-changed`. The `pictures.*` codes have plain sentences in `errors.ts`.
+- **Private session** (`PrivateSessionSwitch`; [ADR 0089] § 1, [ADR 0090] § Privacy). A switch that shows only while
+  `cloud_privacy` says `available`. It is checked while `private_session_on`, and a change calls
+  `cloud_set_private_session(on)`. The page shows what the core stored: "Waiting to sync" while `pending`, "Private
+  until <local time>" for a timed session from the web UI, and the default visibility as text ("Your profile is public
+  by default; change it in the web UI."). It reloads on `privacy-changed`.
 - **`needs_reauth`.** A banner with **Re-pair**, and the "Re-pair needed" indicator in the library header. **Forget server** shows only while
   disconnected or `needs_reauth`; Rust asks in a native dialog that names the server and the waiting changes, and a
   declined dialog shows "Nothing was changed".
@@ -625,6 +642,8 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0044]: ../decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 [ADR 0045]: ../decisions/0045-game-identity-and-mapping.md
 [ADR 0047]: ../decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+[ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+[ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0048]: ../decisions/0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
 [ADR 0057]: ../decisions/0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md

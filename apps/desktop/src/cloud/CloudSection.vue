@@ -14,6 +14,8 @@ import ConnectForm from './ConnectForm.vue'
 import CloudBackupsSwitch from './CloudBackupsSwitch.vue'
 import { describeCloudError, describeKind } from './errors'
 import IdentifyDialog from './IdentifyDialog.vue'
+import PrivateSessionSwitch from './PrivateSessionSwitch.vue'
+import ProfilePictureSection from './ProfilePictureSection.vue'
 import { useCloudStatus } from './useCloudStatus'
 
 // Settings → Cloud (frontend.md § Cloud section, ADR 0044, ADR 0047). It talks to the core only through the
@@ -103,6 +105,12 @@ const when = (ms: number): string => new Date(ms).toLocaleString()
         :status="cloud.state.status"
         @changed="changed"
       />
+
+      <ProfilePictureSection
+        :key="`picture-${cloud.state.status.status}`"
+        :name="cloud.state.status.display_name"
+      />
+      <PrivateSessionSwitch :key="`privacy-${cloud.state.status.status}`" />
 
       <p v-if="listError" class="alert" role="alert">{{ listError }}</p>
 

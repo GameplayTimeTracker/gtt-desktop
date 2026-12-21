@@ -34,6 +34,15 @@ const MESSAGES: Record<string, string> = {
   'cloud.not_mapped': 'This game is not linked to a game on the server yet.',
   'cloud.no_save_storage': 'This server does not store saves.',
   'cloud.download_not_allowed': 'The server does not allow this computer to download saves.',
+  'pictures.choice_expired': 'The chosen picture is no longer available. Choose it again.',
+  'pictures.too_large': 'The file is too large. Use a picture of at most 10 MiB.',
+  'pictures.unsupported_type':
+    'This file type is not supported. Use a JPEG, PNG, WebP or SVG file.',
+  'pictures.invalid': 'GTT cannot read this file as a picture. Choose another file.',
+  'pictures.upload_not_allowed':
+    'This computer may not change your picture. Allow it in the web app’s Devices page.',
+  'pictures.not_found': 'That picture is no longer in the history.',
+  'pictures.unavailable': 'This server does not keep profile pictures.',
   'game.not_found': 'This game no longer exists. It may have been deleted.',
 }
 
