@@ -116,12 +116,18 @@ are [ADR 0092] and the agreed list is [ADR 0093].
 - **Done:** the visual audit. Screenshots of every page of the desktop (28 states) and of the web UI (57 states) in
   both built-in themes, and a list of 43 findings. The owner's answer is [ADR 0093]: only its sections 2 and 3 are
   built here.
+- **Done:** the shared base. New Dark and Light themes (the tokens gain `link` and `input` and lose the footer), the
+  shared styles (switches, a segmented control, tags, dashed disabled buttons, tooltips, modals, empty states), the
+  shared components in `@gtt/ui/components`, 36 new icons and a first logo mark, the bundled Inter font, the
+  component gallery, and the Playwright tests of every page: CI opens each page in Dark and Light, and
+  `scripts/screenshots.sh` compares the pictures locally ([ADR 0094]).
 - Look and layout only: the tokens, type, spacing, the shared component classes and the icons in `@gtt/ui`, and the
   layout and navigation of the desktop's pages. No new feature and no new flow.
 - Redesigned built-in Dark and Light themes, shared with the web UI. The token list may change; the theme editor and the
   three library layouts stay and are restyled, and the contrast pairs cover the new tokens.
-- Playwright screenshot tests of every desktop page in Dark and Light, with a mocked core, in CI on Linux. The audit's
-  fake core (a `__TAURI_INTERNALS__` injected before the page loads) is their base.
+- Playwright screenshot tests of every desktop page in Dark and Light, with a mocked core. No picture is committed:
+  CI opens every page, and only a local run compares pictures ([ADR 0094]). New pages and dialogs get their tests as
+  they are redesigned.
 
 ## D4: The features from the redesign review
 
@@ -157,4 +163,5 @@ These items are not scheduled. Each one needs its own design round before it is 
 [ADR 0090]: docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: docs/decisions/0091-d2-security-review-and-implementation-details.md
 [ADR 0092]: docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md
+[ADR 0094]: docs/decisions/0094-screenshot-pictures-stay-out-of-the-repositories.md
 [ADR 0093]: docs/decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md

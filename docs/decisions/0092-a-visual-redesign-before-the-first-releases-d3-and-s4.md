@@ -1,7 +1,8 @@
 # 0092: A visual redesign of both UIs before the first releases: D3 and S4, an audit first, look and layout only, shared Dark and Light themes, and screenshot tests
 
 **Status:** Accepted (2026-12-21). Amends [ADR 0058] and [ADR 0070]. Amended by [ADR 0093]: the features from the
-audit review are a separate milestone, D4, and the desktop's 3.0.0 release waits for it too.
+audit review are a separate milestone, D4, and the desktop's 3.0.0 release waits for it too. Amended by [ADR 0094]:
+no screenshot picture is in the repositories; CI opens every page, and only a local run compares pictures.
 
 ## Context
 
@@ -53,5 +54,6 @@ the web UI's pages and its light and dark switch onto it. S4 therefore needs D3'
 [ADR 0017]: 0017-built-in-dark-and-light-themes.md
 [ADR 0057]: 0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
 [ADR 0058]: 0058-each-repository-has-its-own-roadmap.md
+[ADR 0094]: 0094-screenshot-pictures-stay-out-of-the-repositories.md
 [ADR 0093]: 0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md
 [ADR 0070]: 0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md

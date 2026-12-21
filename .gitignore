@@ -35,3 +35,8 @@ Thumbs.db
 
 # Output of scripts/wine-process-probe.sh
 scripts/probe-output/
+
+# Playwright
+apps/desktop/test-results/
+apps/desktop/playwright-report/
+apps/desktop/e2e/__screenshots__/

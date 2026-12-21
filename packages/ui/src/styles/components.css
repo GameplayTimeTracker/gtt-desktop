@@ -10,8 +10,21 @@
  * - .icon-btn (IconButton.vue): an action whose icon says it all, with a tooltip of its name.
  */
 
+/*
+ * Inter, bundled so both UIs look the same on every system, and the screenshot tests show what users see
+ * (ADR 0093). One variable file holds every weight; italics are slanted by the browser. License: fonts/Inter-OFL.txt.
+ */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('../fonts/InterVariable.woff2') format('woff2');
+}
+
 body {
-  font-family: system-ui, sans-serif;
+  font-family: Inter, system-ui, sans-serif;
+  font-optical-sizing: auto;
   font-size: 1rem;
   line-height: 1.5;
 }

@@ -1,0 +1,127 @@
+// Every page of the desktop and the component gallery, in the built-in Dark and Light themes (ADR 0092, ADR 0094).
+// A test fails when the page logs an error, for example a command that the fake core does not answer. With
+// SCREENSHOTS_COMPARE=1 (scripts/screenshots.sh) it also compares each page with the picture in the ignored local
+// folder e2e/__screenshots__; CI does not compare, because no picture is in the repository. To take new pictures:
+// scripts/screenshots.sh --update.
+import { expect, test, type Page } from '@playwright/test'
+import { installFakeCore } from './fake-core'
+import { artSvg, fixturesFor, games, NOW, type Scenario } from './fixtures'
+
+type Scheme = 'dark' | 'light'
+
+async function openApp(page: Page, scheme: Scheme, scenario: Scenario = {}): Promise<string[]> {
+  const errors: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.context().route('http://asset.localhost/**', (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: artSvg(decodeURIComponent(new URL(route.request().url()).pathname.slice(1))),
+    }),
+  )
+  await page.clock.setFixedTime(NOW)
+  await page.emulateMedia({ colorScheme: scheme })
+  await page.addInitScript(installFakeCore, fixturesFor({ scheme, ...scenario }))
+  await page.goto('/')
+  await page.getByRole('heading', { name: 'Library', level: 1 }).waitFor()
+  return errors
+}
+
+const COMPARE = process.env.SCREENSHOTS_COMPARE === '1'
+
+/**
+ * Waits until the fonts and the pictures are in. Not `networkidle`: the dev server can keep a request open under load.
+ * The picture comparison itself waits until two shots in a row are the same.
+ */
+async function shoot(page: Page, errors: string[], name: string, fullPage = true): Promise<void> {
+  await page.evaluate(async () => {
+    await document.fonts.ready
+  })
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete))
+  if (COMPARE) await expect(page).toHaveScreenshot(`${name}.png`, { fullPage })
+  expect(errors).toEqual([])
+}
+
+const link = (page: Page, name: string) =>
+  page.getByRole('link', { name, exact: true }).first().click()
+/** A game's card link, whose name holds more than the game's name. */
+const openGame = (page: Page, name: string) => page.getByRole('link', { name }).first().click()
+
+for (const scheme of ['dark', 'light'] as const) {
+  test.describe(scheme, () => {
+    for (const layout of ['horizontal', 'vertical', 'compact'] as const) {
+      test(`library, ${layout} layout`, async ({ page }) => {
+        const errors = await openApp(page, scheme, { layout })
+        await shoot(page, errors, `${scheme}/library-${layout}`)
+      })
+    }
+
+    test('library, no games', async ({ page }) => {
+      const errors = await openApp(page, scheme, { empty: true, cloud: false })
+      await shoot(page, errors, `${scheme}/library-empty`)
+    })
+
+    test('library, the GTT 2 import offer', async ({ page }) => {
+      const errors = await openApp(page, scheme, { legacy: true })
+      await shoot(page, errors, `${scheme}/library-legacy-offer`)
+    })
+
+    test('game page', async ({ page }) => {
+      const errors = await openApp(page, scheme)
+      await openGame(page, games[0]!.name)
+      await page.getByRole('heading', { name: games[0]!.name, level: 1 }).waitFor()
+      await shoot(page, errors, `${scheme}/game`)
+    })
+
+    test('game page, never played, no images', async ({ page }) => {
+      const errors = await openApp(page, scheme)
+      await openGame(page, games[8]!.name)
+      await page.getByRole('heading', { name: games[8]!.name, level: 1 }).waitFor()
+      await shoot(page, errors, `${scheme}/game-plain`)
+    })
+
+    test('settings, connected to a server', async ({ page }) => {
+      const errors = await openApp(page, scheme)
+      await link(page, 'Settings')
+      await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
+      await shoot(page, errors, `${scheme}/settings`)
+    })
+
+    test('settings, no server', async ({ page }) => {
+      const errors = await openApp(page, scheme, { cloud: false })
+      await link(page, 'Settings')
+      await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
+      await shoot(page, errors, `${scheme}/settings-not-connected`)
+    })
+
+    for (const range of ['Week', 'Month', 'Year'] as const) {
+      test(`stats, ${range.toLowerCase()}`, async ({ page }) => {
+        const errors = await openApp(page, scheme)
+        await link(page, 'Stats')
+        await page.getByRole('heading', { name: 'Stats', level: 1 }).waitFor()
+        await page.getByRole('button', { name: range, exact: true }).click()
+        await shoot(page, errors, `${scheme}/stats-${range.toLowerCase()}`)
+      })
+    }
+
+    test('stats, no playtime', async ({ page }) => {
+      const errors = await openApp(page, scheme, { empty: true, cloud: false })
+      await link(page, 'Stats')
+      await page.getByRole('heading', { name: 'Stats', level: 1 }).waitFor()
+      await shoot(page, errors, `${scheme}/stats-empty`)
+    })
+
+    test('component gallery', async ({ page }) => {
+      const errors: string[] = []
+      page.on('console', (message) => message.type() === 'error' && errors.push(message.text()))
+      await page.goto(`/gallery.html?scheme=${scheme}`)
+      await page.getByRole('heading', { name: 'Component gallery' }).waitFor()
+      await shoot(page, errors, `${scheme}/gallery`)
+      await page.getByRole('button', { name: 'Confirmation' }).click()
+      await expect(page.getByRole('dialog')).toBeVisible()
+      await shoot(page, errors, `${scheme}/gallery-confirm`, false)
+    })
+  })
+}

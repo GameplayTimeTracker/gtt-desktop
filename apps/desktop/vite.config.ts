@@ -1,7 +1,7 @@
 import { noRawHtml } from '@gtt/ui/build/no-raw-html'
 import vue from '@vitejs/plugin-vue'
 import svgLoader from 'vite-svg-loader'
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 
 const DEV_CSP = [
   "default-src 'self'",
@@ -59,5 +59,7 @@ export default defineConfig({
 
   test: {
     environment: 'jsdom',
+    // The screenshot tests run in Playwright (playwright.config.ts), not here.
+    exclude: [...configDefaults.exclude, 'e2e/**'],
   },
 })

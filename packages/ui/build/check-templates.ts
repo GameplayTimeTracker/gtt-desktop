@@ -19,7 +19,7 @@ import { HTML_SINK, noRawHtml } from './no-raw-html.ts'
 // Skipped wherever they appear.
 const SKIP_ANYWHERE = new Set(['node_modules', '.git'])
 // Build output, skipped only directly inside a package (next to its package.json).
-const SKIP_IN_PACKAGE = new Set(['dist', 'coverage', '.vite'])
+const SKIP_IN_PACKAGE = new Set(['dist', 'coverage', '.vite', 'playwright-report', 'test-results'])
 // Repo-relative paths that are skipped: the Tauri crate (Rust, icons, generated schemas) and the checks
 // themselves, which describe the forbidden APIs.
 const SKIP_PATHS = new Set([
