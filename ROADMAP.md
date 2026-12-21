@@ -19,7 +19,7 @@ and then pairing with a GTT Cloud server and session sync (M6). The record of ea
 Left open from those milestones:
 
 - **The 3.0.0 release is not published.** The release notes and the [import guide](docs/guides/import-from-v2.md)
-  are written, and the release workflow has not run yet ([release checklist](docs/release/README.md)).
+  are written, and the release workflow has not run yet ([release checklist](docs/release/README.md)). It waits for D3, so that users first see the redesigned look ([ADR 0092]).
 - The Windows code paths are tested only by CI or not at all: junctions and reparse points, handle-based deletes, the
   NSIS installer and its update, the Windows Credential Manager with a refresh token, and the native dialogs and the
   browser opening on Windows.
@@ -107,6 +107,20 @@ real reverse proxy with TLS, the SSE feed seen by a second user while the deskto
 from a real server, a slow SVG's render time, clock skew between the desktop and the server for the picture times and
 for a timed private session beyond the 5-minute margin, and SGDB images through a real proxy with a real SGDB key.
 
+## D3: A visual redesign
+
+**Needs:** nothing. The server's web UI follows in S4, which pins the `@gtt/ui` commit of this milestone. The decisions
+are [ADR 0092].
+
+- A visual audit first: screenshots of every page of the desktop and of the web UI in both built-in themes, and a list
+  of the inconsistencies found (spacing, type sizes, button styles, empty states, icons). The owner marks what to
+  change and adds their own wishes; the agreed list becomes an ADR, and only that list is built.
+- Look and layout only: the tokens, type, spacing, the shared component classes and the icons in `@gtt/ui`, and the
+  layout and navigation of the desktop's pages. No new feature and no new flow.
+- Redesigned built-in Dark and Light themes, shared with the web UI. The token list may change; the theme editor and the
+  three library layouts stay and are restyled, and the contrast pairs cover the new tokens.
+- Playwright screenshot tests of every desktop page in Dark and Light, with a mocked core, in CI on Linux.
+
 ## Backlog
 
 These items are not scheduled. Each one needs its own design round before it is put into a milestone.
@@ -126,3 +140,4 @@ These items are not scheduled. Each one needs its own design round before it is 
 [ADR 0089]: docs/decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: docs/decisions/0091-d2-security-review-and-implementation-details.md
+[ADR 0092]: docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md

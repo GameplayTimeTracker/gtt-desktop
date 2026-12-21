@@ -213,7 +213,7 @@ and the totals of a user with years of history (M8 serves them from the rollup,
 
 Docs written before the split name M7 and M8. This table says which repository milestone holds that work now. M8's
 server part is split in S2 and S3, and its wire types in C2 and C3 ([ADR 0070](decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md)).
-C1, S1 and D1 are built, and so are C2, S2, C3 and S3. D2 is built too. S4 is not.
+C1, S1 and D1 are built, and so are C2, S2, C3 and S3. D2 is built too. D3, S4 and S5 are not.
 The design of C3 and S3 is in [ADR 0081](decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md)
 to [ADR 0087](decisions/0087-the-s3-web-ui.md), and its security review in [ADR 0088](decisions/0088-s3-security-review-and-implementation-details.md).
 
@@ -227,7 +227,8 @@ to [ADR 0087](decisions/0087-the-s3-web-ui.md), and its security review in [ADR 
 | M8: presence, the SSE feed, privacy, profiles, rankings, the rollup, user deletion             | S2         |
 | M8: profile pictures, the SGDB asset and image routes, the catalog merge, the audit log view    | S3         |
 | M8: presence from the desktop, private sessions and privacy from the tray, profile pictures, SGDB images through the proxy | D2 |
-| Before the first public cloud release: the image release workflow and the operator guide       | S4         |
+| A visual redesign of both UIs, before the first releases ([ADR 0092])                          | D3, S4     |
+| Before the first public cloud release: the image release workflow and the operator guide       | S5         |
 | Backlog                                                                                        | [Backlog](#backlog) |
 
 ## Backlog
@@ -240,3 +241,5 @@ The backlog items moved to the backlog of the repository that they change:
 | Launching Windows games through Wine on Linux         | `gtt-desktop`                               |
 | S3-compatible blob storage                            | `gtt-server`                                |
 | Federation and multiple servers                       | `gtt-server`, with the desktop part in `gtt-desktop` |
+
+[ADR 0092]: decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md

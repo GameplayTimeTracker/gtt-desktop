@@ -1,6 +1,6 @@
 # 0070: S2 splits into the social core (S2) and pictures, SGDB images and admin tools (S3); C2 splits the same way, and the first public release becomes S4
 
-**Status:** Accepted (2026-12-20). Amends [ADR 0058].
+**Status:** Accepted (2026-12-20). Amends [ADR 0058]. Amended by [ADR 0092](0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md).
 
 ## Context
 
