@@ -602,11 +602,11 @@ async fn store_privacy_round_trips_every_mode() {
     let until = 1_700_000_000_000;
     let cases = [
         (
-            privacy(protocol::Visibility::Public, PrivateSession::Off),
+            privacy(protocol::Visibility::Public, protocol::PrivateSession::Off),
             (Visibility::Public, PrivateSessionMode::Off, None),
         ),
         (
-            privacy(protocol::Visibility::Private, PrivateSession::On),
+            privacy(protocol::Visibility::Private, protocol::PrivateSession::On),
             (Visibility::Private, PrivateSessionMode::On, None),
         ),
         (
@@ -620,7 +620,7 @@ async fn store_privacy_round_trips_every_mode() {
         ),
         // Back to `off` clears the end.
         (
-            privacy(protocol::Visibility::Public, PrivateSession::Off),
+            privacy(protocol::Visibility::Public, protocol::PrivateSession::Off),
             (Visibility::Public, PrivateSessionMode::Off, None),
         ),
     ];
@@ -641,7 +641,7 @@ async fn store_privacy_round_trips_every_mode() {
         !accounts::store_privacy(
             &mut *conn(&core).await,
             CloudAccountId::generate(),
-            &privacy(protocol::Visibility::Public, PrivateSession::Off),
+            &privacy(protocol::Visibility::Public, protocol::PrivateSession::Off),
             1,
         )
         .await
@@ -709,8 +709,10 @@ fn is_private_at_follows_the_stored_settings() {
         privacy_session_until: None,
         privacy_read_at: None,
         picture_id: None,
+        privacy_private_until: None,
     };
-    let t = 10_000;
+    let t = 10_000_000;
+    let margin = accounts::PRIVATE_UNTIL_MARGIN_MS;
     let cases = [
         // (social, default, session, until, private)
         (true, None, None, None, false),
@@ -718,8 +720,11 @@ fn is_private_at_follows_the_stored_settings() {
         (true, Some(Private), Some(Off), None, true),
         (true, Some(Public), Some(On), None, true),
         (true, Some(Public), Some(Until), Some(t + 1), true),
-        (true, Some(Public), Some(Until), Some(t), false),
-        (true, Some(Public), Some(Until), Some(t - 1), false),
+        // A timed private session counts until its end plus the margin (clock skew).
+        (true, Some(Public), Some(Until), Some(t), true),
+        (true, Some(Public), Some(Until), Some(t - margin + 1), true),
+        (true, Some(Public), Some(Until), Some(t - margin), false),
+        (true, Some(Public), Some(Until), Some(t - margin - 1), false),
         (false, Some(Private), Some(On), None, false),
     ];
     for (social, default, session, until, private) in cases {
@@ -737,6 +742,82 @@ fn is_private_at_follows_the_stored_settings() {
             "{social} {default:?} {session:?} {until:?}"
         );
     }
+
+    // The local boundary: a start at or before the moment the desktop learned that it is public
+    // again is private; the settings alone say public.
+    let public = CloudAccount {
+        privacy_default: Some(Public),
+        privacy_session: Some(Off),
+        privacy_read_at: Some(1),
+        privacy_private_until: Some(t),
+        ..base.clone()
+    };
+    assert!(accounts::is_private_at(&public, t - 1));
+    assert!(accounts::is_private_at(&public, t));
+    assert!(!accounts::is_private_at(&public, t + 1));
+    assert!(!accounts::settings_private_at(&public, t - 1));
+    assert!(!accounts::is_private_at(
+        &CloudAccount {
+            social: false,
+            ..public
+        },
+        t - 1
+    ));
+}
+
+#[tokio::test]
+async fn store_privacy_sets_the_private_until_boundary_when_private_turns_public() {
+    let core = core().await;
+    let id = active(&core).await;
+    let settings = |default, session| protocol::PrivacySettings {
+        default_visibility: default,
+        private_session: session,
+        effective_visibility: protocol::Visibility::Public,
+    };
+    let store = async |s: &protocol::PrivacySettings, now| {
+        accounts::store_privacy(&mut *conn(&core).await, id, s, now)
+            .await
+            .expect("store")
+    };
+    // The first read, public: no boundary.
+    store(
+        &settings(protocol::Visibility::Public, protocol::PrivateSession::Off),
+        1_000,
+    )
+    .await;
+    assert_eq!(reread(&core, id).await.privacy_private_until, None);
+    // Private, then public again: the boundary is the moment of the public read.
+    store(
+        &settings(protocol::Visibility::Public, protocol::PrivateSession::On),
+        2_000,
+    )
+    .await;
+    assert_eq!(reread(&core, id).await.privacy_private_until, None);
+    store(
+        &settings(protocol::Visibility::Public, protocol::PrivateSession::Off),
+        3_000,
+    )
+    .await;
+    assert_eq!(reread(&core, id).await.privacy_private_until, Some(3_000));
+    // Public stays public: the boundary stays.
+    store(
+        &settings(protocol::Visibility::Public, protocol::PrivateSession::Off),
+        4_000,
+    )
+    .await;
+    assert_eq!(reread(&core, id).await.privacy_private_until, Some(3_000));
+    // A private default that turns public moves it.
+    store(
+        &settings(protocol::Visibility::Private, protocol::PrivateSession::Off),
+        5_000,
+    )
+    .await;
+    store(
+        &settings(protocol::Visibility::Public, protocol::PrivateSession::Off),
+        6_000,
+    )
+    .await;
+    assert_eq!(reread(&core, id).await.privacy_private_until, Some(6_000));
 }
 
 #[tokio::test]

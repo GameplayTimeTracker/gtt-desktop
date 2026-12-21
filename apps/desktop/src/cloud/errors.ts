@@ -43,6 +43,7 @@ const MESSAGES: Record<string, string> = {
     'This computer may not change your picture. Allow it in the web app’s Devices page.',
   'pictures.not_found': 'That picture is no longer in the history.',
   'pictures.unavailable': 'This server does not keep profile pictures.',
+  'pictures.busy': 'Another picture is being prepared. Try again in a moment.',
   'game.not_found': 'This game no longer exists. It may have been deleted.',
 }
 

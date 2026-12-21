@@ -181,7 +181,9 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
   (`PictureCropper`) shows the preview with a square frame that starts as the largest centred square. The frame
   moves by drag or the arrow keys, and resizes by its corner, the wheel, + and -, or Shift with the arrow keys. The
   preview can be smaller than the image, so the frame lives in preview pixels and **Save** scales it to image pixels
-  for `pictures_upload(token, crop)` (`cropGeometry.ts`). **Remove** asks first, in the page. **Show history** loads
+  for `pictures_upload(token, crop)` (`cropGeometry.ts`). The core uses a token for one upload only: after a failed
+  upload the crop step closes, the section shows the error, and the user picks the file again. Only
+  `pictures.busy` (another picked file is decoded or rendered now) keeps the crop step open. **Remove** asks first, in the page. **Show history** loads
   `pictures_history` (at most 5 thumbnails, the current one marked); a click on another one calls `pictures_pick`.
   Without a connection the history says "The history needs a connection to the server." The section reloads on
   `profile-changed`. The `pictures.*` codes have plain sentences in `errors.ts`.

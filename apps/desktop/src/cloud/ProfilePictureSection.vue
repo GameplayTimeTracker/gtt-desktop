@@ -91,11 +91,13 @@ async function save(crop: PictureCrop): Promise<void> {
   } catch (thrown) {
     const e = toIpcError(thrown)
     const sentence = describeCloudError(e, 'The picture could not be saved.')
-    if (e.code === 'pictures.choice_expired') {
+    if (e.code === 'pictures.busy') {
+      // The pick is still kept: the user can save again.
+      cropError.value = sentence
+    } else {
+      // The core takes the pick when an upload starts: after a failure, the user picks again.
       choice.value = null
       error.value = sentence
-    } else {
-      cropError.value = sentence
     }
   } finally {
     busy.value = false

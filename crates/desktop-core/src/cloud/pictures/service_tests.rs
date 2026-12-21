@@ -133,20 +133,105 @@ async fn a_refused_upload_changes_nothing() {
     assert_eq!(local(&core).await, (None, None));
     assert_eq!(row(&core).await, None);
     assert!(!pending(&core));
-    // The pick is still kept for another try.
+    // The token is used once: the user picks the file again.
+    server.with(|s| s.set_permissions(true, true));
     assert_eq!(
         cloud
-            .pictures_upload("not a token", crop(0, 0, 1))
+            .pictures_upload(&choice.token, crop(0, 0, 64))
             .await
             .unwrap_err()
             .code(),
         "pictures.choice_expired"
     );
-    server.with(|s| s.set_permissions(true, true));
+    let again = choose(&cloud, &png(64, 64)).await;
+    cloud
+        .pictures_upload(&again.token, crop(0, 0, 64))
+        .await
+        .expect("upload");
+}
+
+#[tokio::test]
+async fn a_pick_token_is_used_once_and_another_token_leaves_it_kept() {
+    let (_core, cloud, server) = paired().await;
+    let choice = choose(&cloud, &png(64, 64)).await;
+    // Another token takes nothing.
+    assert_eq!(
+        cloud
+            .pictures_upload(&Uuid::new_v4().to_string(), crop(0, 0, 1))
+            .await
+            .unwrap_err()
+            .code(),
+        "pictures.choice_expired"
+    );
+    // A failed upload uses the token too.
+    server.with(|s| s.fail("pictures-upload", 422, "validation.failed", None));
+    assert_eq!(
+        cloud
+            .pictures_upload(&choice.token, crop(0, 0, 64))
+            .await
+            .unwrap_err()
+            .code(),
+        "pictures.invalid"
+    );
+    assert_eq!(
+        cloud
+            .pictures_upload(&choice.token, crop(0, 0, 64))
+            .await
+            .unwrap_err()
+            .code(),
+        "pictures.choice_expired"
+    );
+    assert_eq!(writes(&server), 1, "one upload reached the server");
+}
+
+#[tokio::test]
+async fn a_second_render_while_one_runs_is_busy_and_keeps_the_pick() {
+    let (_core, cloud, server) = paired().await;
+    let choice = choose(&cloud, &png(64, 64)).await;
+    let shared = cloud.pictures_shared();
+    let slot = shared.render_slot().expect("free");
+    assert_eq!(
+        cloud
+            .pictures_upload(&choice.token, crop(0, 0, 64))
+            .await
+            .unwrap_err()
+            .code(),
+        "pictures.busy"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("picked");
+    std::fs::write(&path, png(8, 8)).unwrap();
+    assert_eq!(
+        cloud.pictures_choose(path).await.unwrap_err().code(),
+        "pictures.busy"
+    );
+    drop(slot);
     cloud
         .pictures_upload(&choice.token, crop(0, 0, 64))
         .await
-        .expect("upload");
+        .expect("the pick was kept");
+    assert_eq!(writes(&server), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fifo_is_refused_without_blocking() {
+    let (_core, cloud, _server) = paired().await;
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("picked");
+    store::tests::mkfifo(&fifo);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        cloud.pictures_choose(fifo.clone()),
+    )
+    .await
+    .expect("no block");
+    assert_eq!(result.unwrap_err().code(), "pictures.unsupported_type");
+    // The open with `O_NONBLOCK` does not block on a FIFO either.
+    assert_eq!(
+        super::read_picked(&fifo).unwrap_err().code(),
+        "pictures.unsupported_type"
+    );
 }
 
 #[tokio::test]

@@ -37,7 +37,7 @@ fn privacy_events(events: &mut broadcast::Receiver<CoreEvent>) -> Vec<PrivacySta
 }
 
 /// The payloads of the `privacy.update` rows.
-async fn privacy_rows(core: &Core) -> Vec<serde_json::Value> {
+async fn privacy_payloads(core: &Core) -> Vec<serde_json::Value> {
     let payloads: Vec<Option<String>> =
         sqlx::query_scalar("SELECT payload FROM sync_outbox WHERE kind = 'privacy.update'")
             .fetch_all(core.pool())
@@ -46,6 +46,15 @@ async fn privacy_rows(core: &Core) -> Vec<serde_json::Value> {
     payloads
         .into_iter()
         .map(|p| serde_json::from_str(&p.expect("payload")).expect("json"))
+        .collect()
+}
+
+/// The changes of the `privacy.update` rows (`PrivacyUpdate`).
+async fn privacy_rows(core: &Core) -> Vec<serde_json::Value> {
+    privacy_payloads(core)
+        .await
+        .into_iter()
+        .map(|p| p["update"].clone())
         .collect()
 }
 
@@ -181,10 +190,27 @@ async fn the_web_uis_change_shows_after_a_run_also_a_timed_private_session() {
         cloud.visibility_at(until - 1).await.expect("visibility"),
         Visibility::Private
     );
+    // The clocks may differ: private until the end plus the margin.
     assert_eq!(
         cloud.visibility_at(until).await.expect("visibility"),
+        Visibility::Private,
+        "at its end"
+    );
+    assert_eq!(
+        cloud
+            .visibility_at(until + accounts::PRIVATE_UNTIL_MARGIN_MS - 1)
+            .await
+            .expect("visibility"),
+        Visibility::Private,
+        "within the margin"
+    );
+    assert_eq!(
+        cloud
+            .visibility_at(until + accounts::PRIVATE_UNTIL_MARGIN_MS)
+            .await
+            .expect("visibility"),
         Visibility::Public,
-        "after its end"
+        "after the margin"
     );
 
     // The web UI ends it.
@@ -243,6 +269,11 @@ async fn the_toggle_offline_waits_in_one_row_and_the_next_run_sends_the_newest()
     assert_eq!(privacy_rows(&core).await, vec![on()]);
     assert!(patches(&server).is_empty());
     assert!(account(&core).await.privacy_read_at >= read_at);
+    assert_eq!(
+        privacy_payloads(&core).await[0]["base"],
+        "off",
+        "the server's mode that the desktop last read"
+    );
     assert_eq!(privacy_events(&mut events), vec![state]);
     let status = cloud.status().await.expect("status").expect("account");
     assert_eq!(status.pending_changes, 1, "the row counts as waiting");
@@ -256,6 +287,11 @@ async fn the_toggle_offline_waits_in_one_row_and_the_next_run_sends_the_newest()
         .expect("off, offline");
     assert!(!state.private_session_on && state.pending);
     assert_eq!(privacy_rows(&core).await, vec![off()]);
+    assert_eq!(
+        privacy_payloads(&core).await[0]["base"],
+        "off",
+        "a newer toggle keeps the base, not the local state"
+    );
 
     // Another 5xx, and the newest is on again.
     set_url(&core, &url).await;
@@ -269,15 +305,20 @@ async fn the_toggle_offline_waits_in_one_row_and_the_next_run_sends_the_newest()
         .expect("count");
     assert_eq!(rows, 1, "one row per account, its entity the account");
 
-    // The next run sends the newest change before any read, stores the answer and skips the read.
+    // The next run reads the server's state (the compare-and-set: still the base), sends the
+    // newest change, and stores its answer.
     let calls = server.with(|s| s.calls.len());
     assert_eq!(
         run(&cloud).await.outcome,
         RunOutcome::Done { errors: false }
     );
     let run_calls: Vec<&str> = server.with(|s| s.calls[calls..].to_vec());
-    assert!(run_calls.contains(&"privacy-patch"), "{run_calls:?}");
-    assert!(!run_calls.contains(&"privacy-get"), "{run_calls:?}");
+    let privacy: Vec<&str> = run_calls
+        .iter()
+        .copied()
+        .filter(|c| c.starts_with("privacy"))
+        .collect();
+    assert_eq!(privacy, ["privacy-get", "privacy-patch"], "{run_calls:?}");
     assert_eq!(patches(&server), vec![on()]);
     assert!(privacy_rows(&core).await.is_empty());
     let state = cloud.privacy().await.expect("privacy");
@@ -289,22 +330,24 @@ async fn the_toggle_offline_waits_in_one_row_and_the_next_run_sends_the_newest()
 
     // The run after it reads again.
     run(&cloud).await;
-    assert_eq!(server.with(|s| s.count("privacy-get")), 2);
+    assert_eq!(server.with(|s| s.count("privacy-get")), 3);
 }
 
 #[tokio::test]
-async fn a_waiting_row_is_sent_before_the_read_and_a_failed_one_blocks_the_read() {
+async fn a_waiting_row_is_sent_after_its_check_and_a_failed_one_blocks_the_read() {
     let (core, cloud, server) = social().await;
+    run(&cloud).await;
     server.with(|s| s.fail("privacy-patch", 503, "busy", None));
     cloud.set_private_session(true).await.expect("on, offline");
-    // The web UI changes something meanwhile; the waiting row is newer.
+    // The web UI changes the default meanwhile; the private session stays as the desktop read it,
+    // so the waiting row still applies.
     server.with(|s| s.set_privacy(protocol::Visibility::Private, PrivateSession::Off));
 
-    // A 500 on the row: it backs off, and the read waits for it.
+    // A 500 on the row: it backs off, and the stored state stays the local one.
     server.with(|s| s.fail("privacy-patch", 500, "internal", None));
     let report = run(&cloud).await;
     assert_eq!(report.outcome, RunOutcome::Done { errors: true });
-    assert_eq!(server.with(|s| s.count("privacy-get")), 0);
+    assert_eq!(server.with(|s| s.count("privacy-get")), 2, "the check");
     let (attempts,): (i64,) =
         sqlx::query_as("SELECT attempts FROM sync_outbox WHERE kind = 'privacy.update'")
             .fetch_one(core.pool())
@@ -314,7 +357,7 @@ async fn a_waiting_row_is_sent_before_the_read_and_a_failed_one_blocks_the_read(
     // In its backoff, the row is not sent, and nothing is read.
     run(&cloud).await;
     assert_eq!(server.with(|s| s.count("privacy-patch")), 2);
-    assert_eq!(server.with(|s| s.count("privacy-get")), 0);
+    assert_eq!(server.with(|s| s.count("privacy-get")), 2);
     assert!(cloud.privacy().await.expect("privacy").private_session_on);
     assert_eq!(
         cloud.privacy().await.expect("privacy").default_visibility,
@@ -322,7 +365,7 @@ async fn a_waiting_row_is_sent_before_the_read_and_a_failed_one_blocks_the_read(
         "the local state until the row is sent"
     );
 
-    // Due again: the PATCH comes first, and its answer (with the web UI's default) is stored.
+    // Due again: the check, then the PATCH, and its answer (with the web UI's default) is stored.
     sqlx::query("UPDATE sync_outbox SET next_attempt_at = 0")
         .execute(core.pool())
         .await
@@ -334,8 +377,12 @@ async fn a_waiting_row_is_sent_before_the_read_and_a_failed_one_blocks_the_read(
         .iter()
         .position(|c| *c == "privacy-patch")
         .expect("patch");
-    assert_eq!(run_calls[..patch_at], ["server-info"], "{run_calls:?}");
-    assert!(!run_calls.contains(&"privacy-get"));
+    assert_eq!(
+        run_calls[..patch_at],
+        ["server-info", "privacy-get"],
+        "{run_calls:?}"
+    );
+    assert_eq!(server.with(|s| s.count("privacy-get")), 3);
     let state = cloud.privacy().await.expect("privacy");
     assert!(state.private_session_on && !state.pending);
     assert_eq!(state.default_visibility, Some(Visibility::Private));
@@ -344,6 +391,7 @@ async fn a_waiting_row_is_sent_before_the_read_and_a_failed_one_blocks_the_read(
 #[tokio::test]
 async fn a_refused_row_is_a_rejection_and_the_read_restores_the_server_state() {
     let (core, cloud, server) = social().await;
+    run(&cloud).await;
     server.with(|s| s.fail("privacy-patch", 503, "busy", None));
     cloud.set_private_session(true).await.expect("on, offline");
     assert!(cloud.privacy().await.expect("privacy").private_session_on);
@@ -357,7 +405,7 @@ async fn a_refused_row_is_a_rejection_and_the_read_restores_the_server_state() {
     let run_calls: Vec<&str> = server.with(|s| s.calls[calls..].to_vec());
     assert_eq!(
         run_calls[..3],
-        ["server-info", "privacy-patch", "privacy-get"],
+        ["server-info", "privacy-get", "privacy-patch"],
         "{run_calls:?}"
     );
     assert!(privacy_rows(&core).await.is_empty());
@@ -437,4 +485,162 @@ async fn a_manual_session_added_while_private_is_private() {
             .expect("now"),
         Visibility::Private
     );
+}
+
+#[tokio::test]
+async fn an_offline_off_does_not_overwrite_a_newer_on_from_the_web_ui() {
+    let (core, cloud, server) = social().await;
+    // The desktop reads "on" (the web UI), then turns it off while the server cannot be reached.
+    server.with(|s| s.set_privacy(protocol::Visibility::Public, PrivateSession::On));
+    run(&cloud).await;
+    server.with(|s| s.fail("privacy-patch", 503, "busy", None));
+    let state = cloud
+        .set_private_session(false)
+        .await
+        .expect("off, offline");
+    assert!(!state.private_session_on && state.pending);
+    assert_eq!(privacy_payloads(&core).await[0]["base"], "on");
+
+    // The web UI turns it into a timed private session: another mode than the base.
+    let until = WireTime::now().unix_ms() + 3_600_000;
+    server.with(|s| {
+        s.set_privacy(
+            protocol::Visibility::Public,
+            PrivateSession::Until {
+                until: WireTime::from_unix_ms(until).expect("time"),
+            },
+        );
+    });
+    // The reconnect drops the row.
+    let patches_before = server.with(|s| s.count("privacy-patch"));
+    assert_eq!(
+        run(&cloud).await.outcome,
+        RunOutcome::Done { errors: false }
+    );
+    assert_eq!(
+        server.with(|s| s.count("privacy-patch")),
+        patches_before,
+        "no PATCH"
+    );
+    assert!(privacy_rows(&core).await.is_empty(), "the row is gone");
+    let refused = {
+        let id = account(&core).await.id;
+        let mut conn = core.pool().acquire().await.expect("acquire");
+        rejections::list(&mut conn, id).await.expect("rejections")
+    };
+    assert!(refused.is_empty(), "a dropped row is no rejection");
+    assert!(matches!(
+        server.with(|s| s.social.private_session),
+        PrivateSession::Until { .. }
+    ));
+    let state = cloud.privacy().await.expect("privacy");
+    assert!(state.private_session_on && state.private_now && !state.pending);
+}
+
+#[tokio::test]
+async fn an_offline_off_after_the_web_ui_turned_on_is_dropped() {
+    let (core, cloud, server) = social().await;
+    run(&cloud).await;
+    // Off as read; the user turns it on, then off, offline.
+    server.with(|s| {
+        s.fail("privacy-patch", 503, "busy", None);
+        s.fail("privacy-patch", 503, "busy", None);
+    });
+    cloud.set_private_session(true).await.expect("on, offline");
+    cloud
+        .set_private_session(false)
+        .await
+        .expect("off, offline");
+    assert_eq!(privacy_rows(&core).await, vec![off()]);
+    // The web UI turns it on meanwhile.
+    server.with(|s| s.set_privacy(protocol::Visibility::Public, PrivateSession::On));
+    let patches_before = server.with(|s| s.count("privacy-patch"));
+    run(&cloud).await;
+    assert_eq!(server.with(|s| s.count("privacy-patch")), patches_before);
+    assert_eq!(
+        server.with(|s| s.social.private_session),
+        PrivateSession::On,
+        "the server stays on"
+    );
+    assert!(privacy_rows(&core).await.is_empty());
+    let state = cloud.privacy().await.expect("privacy");
+    assert!(
+        state.private_session_on && !state.pending,
+        "the local state shows on"
+    );
+}
+
+#[tokio::test]
+async fn an_offline_toggle_before_the_first_read_is_dropped_at_its_check() {
+    let (core, cloud, server) = social().await;
+    server.with(|s| s.fail("privacy-patch", 503, "busy", None));
+    cloud
+        .set_private_session(false)
+        .await
+        .expect("off, offline");
+    assert_eq!(
+        privacy_payloads(&core).await[0]["base"],
+        serde_json::Value::Null
+    );
+    server.with(|s| s.set_privacy(protocol::Visibility::Public, PrivateSession::On));
+    run(&cloud).await;
+    assert_eq!(patches(&server), Vec::<serde_json::Value>::new());
+    assert!(cloud.privacy().await.expect("privacy").private_session_on);
+}
+
+#[tokio::test]
+async fn an_offline_on_before_the_first_read_is_always_sent() {
+    let (_core, cloud, server) = social().await;
+    server.with(|s| s.fail("privacy-patch", 503, "busy", None));
+    cloud.set_private_session(true).await.expect("on, offline");
+    server.with(|s| s.set_privacy(protocol::Visibility::Public, PrivateSession::Off));
+    run(&cloud).await;
+    assert_eq!(
+        patches(&server),
+        vec![serde_json::json!({ "private_session": { "mode": "on" } })]
+    );
+    assert!(cloud.privacy().await.expect("privacy").private_session_on);
+}
+
+#[tokio::test]
+async fn going_public_sets_the_local_boundary_for_sessions_that_started_before() {
+    let (core, cloud, server) = social().await;
+    run(&cloud).await;
+    cloud.set_private_session(true).await.expect("on");
+    let started = crate::db::now();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    // Offline: the local change sets the boundary too.
+    server.with(|s| s.fail("privacy-patch", 503, "busy", None));
+    cloud
+        .set_private_session(false)
+        .await
+        .expect("off, offline");
+    let boundary = account(&core).await.privacy_private_until.expect("set");
+    assert!(boundary > started);
+    assert_eq!(
+        cloud.visibility_at(started).await.expect("visibility"),
+        Visibility::Private
+    );
+    assert_eq!(
+        cloud.visibility_at(boundary + 1).await.expect("visibility"),
+        Visibility::Public
+    );
+    assert!(!cloud.privacy().await.expect("privacy").private_now);
+}
+
+#[tokio::test]
+async fn two_quick_toggles_deliver_their_events_in_order() {
+    let (core, cloud, _server) = social().await;
+    run(&cloud).await;
+    let mut events = core.events().subscribe();
+    for _ in 0..5 {
+        let (a, b) = tokio::join!(
+            cloud.set_private_session(true),
+            cloud.set_private_session(false)
+        );
+        a.expect("on");
+        b.expect("off");
+        let last = privacy_events(&mut events).pop().expect("an event");
+        assert_eq!(last, cloud.privacy().await.expect("privacy"));
+    }
 }

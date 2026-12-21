@@ -18,6 +18,15 @@ ALTER TABLE cloud_accounts ADD COLUMN privacy_session_until INTEGER
     CHECK ((privacy_session_until IS NOT NULL) = (privacy_session IS 'until'));
 -- When the desktop last stored the settings.
 ALTER TABLE cloud_accounts ADD COLUMN privacy_read_at INTEGER;
+-- The last time the stored settings went from private to public (the moment the desktop learned
+-- it is public): a session that started at or before it is private. NULL = never.
+ALTER TABLE cloud_accounts ADD COLUMN privacy_private_until INTEGER;
 -- The server's picture that the local file shows; NULL = none, or not known.
 ALTER TABLE cloud_accounts ADD COLUMN picture_id BLOB
     CHECK (picture_id IS NULL OR length(picture_id) = 16);
+
+-- 1 while the presence task may have a live entry on the server for the session: set when it first
+-- attempts a PUT, back to 0 when it sends the run's last DELETE. Crash recovery sends a DELETE only
+-- for a session with 1. Local bookkeeping: exports and imports do not copy it.
+ALTER TABLE game_session ADD COLUMN presence_sent INTEGER NOT NULL DEFAULT 0
+    CHECK (presence_sent IN (0, 1));

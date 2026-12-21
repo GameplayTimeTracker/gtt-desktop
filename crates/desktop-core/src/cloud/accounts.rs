@@ -147,7 +147,8 @@ macro_rules! account_columns {
          plain_http_acknowledged, session_sync, backfill_choice, save_storage, cloud_backups,
          cloud_backups_since, existing_snapshots_choice, uploads_paused, uploads_paused_at,
          last_connected_at, last_synced_at, created_at, updated_at, social, pictures,
-         privacy_default, privacy_session, privacy_session_until, privacy_read_at, picture_id"
+         privacy_default, privacy_session, privacy_session_until, privacy_read_at, picture_id,
+         privacy_private_until"
     };
 }
 
@@ -202,6 +203,10 @@ pub struct CloudAccount {
     pub privacy_read_at: Option<Timestamp>,
     /// The server's picture that the local file shows; `None` = none, or not known.
     pub picture_id: Option<RemoteId>,
+    /// The last time the stored settings went from private to public: the moment the desktop
+    /// learned that it is public. A session that started at or before it is private
+    /// ([`is_private_at`]). `None` = never.
+    pub privacy_private_until: Option<Timestamp>,
 }
 
 impl CloudAccount {
@@ -220,15 +225,21 @@ impl CloudAccount {
     }
 }
 
-/// Whether the desktop is private at `t` ([ADR 0090] § Privacy): the stored default is
-/// `private`, or the private session is `on`, or it is `until` an end after `t`. Without
-/// `social`, or before the first read of the settings, it is public. This is the server's rule
-/// ([ADR 0073]) over the last known settings.
+/// The margin after the end of a timed private session (`until`, from the server's clock) in
+/// which the desktop still counts as private: 5 minutes. The server and the desktop clocks can
+/// differ; a session that starts just after the end by the desktop's clock may still fall in the
+/// private session by the server's. Private for a little longer is the safe side.
+pub const PRIVATE_UNTIL_MARGIN_MS: Timestamp = 5 * 60 * 1000;
+
+/// Whether the stored settings make the desktop private at `t`: the stored default is
+/// `private`, or the private session is `on`, or it is `until` an end after `t` minus
+/// [`PRIVATE_UNTIL_MARGIN_MS`]. Without `social`, or before the first read of the settings, it is
+/// public. This is the server's rule ([ADR 0073]) over the last known settings, without the local
+/// boundary of [`is_private_at`].
 ///
 /// [ADR 0073]: ../../../../docs/decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
-/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 #[must_use]
-pub fn is_private_at(account: &CloudAccount, t: Timestamp) -> bool {
+pub fn settings_private_at(account: &CloudAccount, t: Timestamp) -> bool {
     if !account.social {
         return false;
     }
@@ -238,11 +249,29 @@ pub fn is_private_at(account: &CloudAccount, t: Timestamp) -> bool {
     default == Visibility::Private
         || match account.privacy_session {
             Some(PrivateSessionMode::On) => true,
-            Some(PrivateSessionMode::Until) => {
-                account.privacy_session_until.is_some_and(|until| until > t)
-            }
+            Some(PrivateSessionMode::Until) => account
+                .privacy_session_until
+                .is_some_and(|until| until.saturating_add(PRIVATE_UNTIL_MARGIN_MS) > t),
             Some(PrivateSessionMode::Off) | None => false,
         }
+}
+
+/// Whether a session that started at `t` is private ([ADR 0090] § Privacy): the stored settings
+/// make the desktop private at `t` ([`settings_private_at`]), or `t` is at or before
+/// `privacy_private_until`, the moment the desktop learned that it is public again. The second
+/// rule keeps a session private when the private state ended between its start and the time it
+/// is written (at `started_at + tracking.min_session_s`). Without `social` it is public.
+///
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[must_use]
+pub fn is_private_at(account: &CloudAccount, t: Timestamp) -> bool {
+    if !account.social {
+        return false;
+    }
+    settings_private_at(account, t)
+        || account
+            .privacy_private_until
+            .is_some_and(|boundary| t <= boundary)
 }
 
 /// What a pairing tells the desktop about its account ([ADR 0044] § After the callback).
@@ -499,8 +528,10 @@ pub async fn record_server_flags(
 }
 
 /// Stores the privacy settings that the server answered, or that the desktop applied locally
-/// ([ADR 0090] § Privacy), read at `now`. Returns `false` if there is no such account.
-/// `updated_at` stays: this is what the server said, not an edit.
+/// ([ADR 0090] § Privacy), read at `now`. When the stored settings made the desktop private at
+/// `now` and the new ones do not, `privacy_private_until` becomes `now` (never earlier than it
+/// was). Returns `false` if there is no such account. `updated_at` stays: this is what the server
+/// said, not an edit.
 ///
 /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 pub async fn store_privacy(
@@ -509,6 +540,9 @@ pub async fn store_privacy(
     settings: &PrivacySettings,
     now: Timestamp,
 ) -> CoreResult<bool> {
+    let Some(before) = get(&mut *conn, id).await? else {
+        return Ok(false);
+    };
     let default = match settings.default_visibility {
         protocol::Visibility::Public => Visibility::Public,
         protocol::Visibility::Private => Visibility::Private,
@@ -518,10 +552,31 @@ pub async fn store_privacy(
         PrivateSession::On => (PrivateSessionMode::On, None),
         PrivateSession::Until { until } => (PrivateSessionMode::Until, Some(until.unix_ms())),
     };
+    let after = CloudAccount {
+        privacy_default: Some(default),
+        privacy_session: Some(session),
+        privacy_session_until: until,
+        ..before.clone()
+    };
+    // Private by the settings before, public by the new ones: the desktop learns now that it is
+    // public. `social` is left out: it says nothing about the settings.
+    let turned_public = {
+        let settings_only = |account: &CloudAccount| CloudAccount {
+            social: true,
+            ..account.clone()
+        };
+        settings_private_at(&settings_only(&before), now)
+            && !settings_private_at(&settings_only(&after), now)
+    };
+    let private_until = if turned_public {
+        Some(before.privacy_private_until.map_or(now, |b| b.max(now)))
+    } else {
+        before.privacy_private_until
+    };
     let updated = sqlx::query(
         "UPDATE cloud_accounts
          SET privacy_default = ?2, privacy_session = ?3, privacy_session_until = ?4,
-             privacy_read_at = ?5
+             privacy_read_at = ?5, privacy_private_until = ?6
          WHERE id = ?1",
     )
     .bind(id)
@@ -529,6 +584,7 @@ pub async fn store_privacy(
     .bind(session)
     .bind(until)
     .bind(now)
+    .bind(private_until)
     .execute(conn)
     .await?
     .rows_affected();

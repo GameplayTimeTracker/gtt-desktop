@@ -595,7 +595,8 @@ mod sink {
         let row = core.sessions().get(first.session_id).await.expect("get");
         assert_eq!(row.visibility, Visibility::Public);
 
-        // Private until 50 000: a start before it is private, one at it is public.
+        // Private until 50 000: a start before it is private, and so is one in the margin after
+        // it (clock skew); one at the end plus the margin is public.
         private_until(&core, 50_000).await;
         sink.start(first).await.expect("repeated start");
         assert_eq!(
@@ -626,11 +627,35 @@ mod sink {
         })
         .await
         .expect("end");
-        let public = SessionStart {
+        let margin = SessionStart {
             session_id: SessionId::generate(),
             game_id: game,
             started_at: 50_000,
             last_activity_at: 60_000,
+        };
+        sink.start(margin).await.expect("start");
+        assert_eq!(
+            core.sessions()
+                .get(margin.session_id)
+                .await
+                .expect("get")
+                .visibility,
+            Visibility::Private
+        );
+        sink.end(SessionEnd {
+            session_id: margin.session_id,
+            game_id: game,
+            started_at: 50_000,
+            ended_at: 60_000,
+        })
+        .await
+        .expect("end");
+        let after = 50_000 + crate::cloud::accounts::PRIVATE_UNTIL_MARGIN_MS;
+        let public = SessionStart {
+            session_id: SessionId::generate(),
+            game_id: game,
+            started_at: after,
+            last_activity_at: after + 10_000,
         };
         sink.start(public).await.expect("start");
         assert_eq!(

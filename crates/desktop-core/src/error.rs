@@ -263,6 +263,8 @@ pub enum PictureFailure {
     NotFound,
     /// No account is connected with a server that keeps pictures.
     Unavailable,
+    /// Another picked file is decoded or rendered now; one runs at a time.
+    Busy,
 }
 
 impl PictureFailure {
@@ -277,6 +279,7 @@ impl PictureFailure {
             Self::ChoiceExpired => "choice_expired",
             Self::NotFound => "not_found",
             Self::Unavailable => "unavailable",
+            Self::Busy => "busy",
         }
     }
 
@@ -295,6 +298,7 @@ impl PictureFailure {
             Self::ChoiceExpired => "Choose the file again",
             Self::NotFound => "The server no longer has this picture",
             Self::Unavailable => "The server of this PC does not keep profile pictures",
+            Self::Busy => "Another picture is being prepared. Try again in a moment",
         }
     }
 }
@@ -1007,6 +1011,7 @@ mod tests {
             (PictureFailure::ChoiceExpired, "pictures.choice_expired"),
             (PictureFailure::NotFound, "pictures.not_found"),
             (PictureFailure::Unavailable, "pictures.unavailable"),
+            (PictureFailure::Busy, "pictures.busy"),
         ] {
             cases.push((CoreError::from(failure), code));
         }

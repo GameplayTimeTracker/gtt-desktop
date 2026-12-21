@@ -24,8 +24,10 @@
 //! mapped. The payload of the M6 kinds is `NULL`: the worker reads the row at send time, so the
 //! outbox holds no copy that can go stale. A `snapshot.upload` row starts with a `NULL` payload too;
 //! the upload step stores its open uploads there (`Progress` of `sync::upload`, [ADR 0068]). A
-//! `privacy.update` row holds the `PrivacyUpdate` JSON to send; a newer toggle replaces it
-//! ([`enqueue_replacing`], [ADR 0090] § Privacy), so one row per account carries the newest choice.
+//! `privacy.update` row holds the `PrivacyUpdate` JSON to send and the base of its compare-and-set
+//! (the server's private session mode that the desktop last read, `sync::privacy`); a newer
+//! toggle replaces the change and keeps the base ([`enqueue_replacing`], [ADR 0090] § Privacy), so
+//! one row per account carries the newest choice.
 //!
 //! **Rows that wait.** A `snapshot.upload` row waits, due and untouched, while the account has no
 //! save storage, its switch is off, its uploads are paused, or the game's `cloud_sync` is off
@@ -76,8 +78,10 @@ pub enum OutboxKind {
     #[serde(rename = "snapshot.upload")]
     #[sqlx(rename = "snapshot.upload")]
     SnapshotUpload,
-    /// Send the privacy change in the payload (a `PrivacyUpdate`) with `PATCH /api/v1/me/privacy`
-    /// ([ADR 0090] § Privacy). `entity_id` is the account's ID: one row per account.
+    /// Send the privacy change in the payload (a `PrivacyUpdate` with the base of its
+    /// compare-and-set) with `PATCH /api/v1/me/privacy`, while the server's private session mode
+    /// is still the base ([ADR 0090] § Privacy). `entity_id` is the account's ID: one row per
+    /// account.
     ///
     /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
     #[serde(rename = "privacy.update")]

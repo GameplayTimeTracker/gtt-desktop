@@ -117,7 +117,10 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn read_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    read_open_capped(File::open(path)?, cap)
+}
+
+fn read_open_capped(file: File, cap: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(cap + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > cap {
@@ -173,15 +176,46 @@ pub fn write_pending(data: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Reads the waiting original, at most 10 MiB; `None` when there is none.
 ///
+/// The store writes a regular file. Anything else at the path (a symbolic link, a FIFO, a
+/// folder) was not written by it: a symbolic link is removed (never its target) and counts as
+/// missing, and the file is opened without following a link (`O_NOFOLLOW` on Unix) and must be a
+/// regular file.
+///
 /// # Errors
 ///
-/// An I/O error, or `InvalidData` over the cap.
+/// An I/O error, `InvalidData` over the cap or for a path that is not a regular file.
 pub fn read_pending(data: &Path) -> io::Result<Option<Vec<u8>>> {
-    match read_capped(&pending_path(data), protocol::PICTURE_MAX_BYTES) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    let path = pending_path(data);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            tracing::warn!("the pending picture is a symbolic link; it is removed");
+            remove_pending(data);
+            return Ok(None);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // No link is followed, and a FIFO does not block the open.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the pending picture is not a regular file",
+        ));
+    }
+    read_open_capped(file, protocol::PICTURE_MAX_BYTES).map(Some)
 }
 
 /// Removes the waiting original; a missing file is no error. A failure is logged.
@@ -206,7 +240,7 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -277,5 +311,48 @@ mod tests {
         }
         remove_pending(&data);
         assert_eq!(read_pending(&data).unwrap(), None);
+    }
+
+    /// Makes a FIFO at `path`: opening it for reading blocks until a writer comes.
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    pub(crate) fn mkfifo(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL");
+        // SAFETY: a valid NUL-terminated path.
+        let result = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(result, 0, "mkfifo");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_at_the_pending_path_is_removed_and_never_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join(PENDING[0])).unwrap();
+        let target = dir.path().join("secret");
+        std::fs::write(&target, b"not a picture").unwrap();
+        std::os::unix::fs::symlink(&target, pending_path(&data)).unwrap();
+        assert_eq!(read_pending(&data).unwrap(), None);
+        assert!(
+            std::fs::symlink_metadata(pending_path(&data)).is_err(),
+            "the link is gone"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"not a picture",
+            "the target stays"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_the_pending_path_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join(PENDING[0])).unwrap();
+        mkfifo(&pending_path(&data));
+        let error = read_pending(&data).expect_err("a FIFO");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

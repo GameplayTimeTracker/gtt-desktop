@@ -28,6 +28,8 @@
 //! **The sync** sends a waiting row first, then compares (`sync/picture.rs`).
 //!
 //! **One change at a time**: the user's changes and the sync step take [`PicturesShared`]'s lock.
+//! The decoding and rendering of a picked file run before it, one at a time (a second one is
+//! `pictures.busy`), and a pick's token is used by one upload only.
 //!
 //! [ADR 0014]: ../../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0089]: ../../../../../docs/decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
@@ -45,6 +47,7 @@ mod service_tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -94,6 +97,19 @@ pub(crate) struct PicturesShared {
     chosen: Mutex<Option<Chosen>>,
     /// The 512-pixel PNGs of the last history read, by picture.
     history: Mutex<HashMap<Uuid, Arc<Vec<u8>>>>,
+    /// A picked file is decoded or rendered now ([`RenderSlot`]): one at a time.
+    rendering: Arc<AtomicBool>,
+}
+
+/// The one render of a picked file that may run ([`PicturesShared::rendering`]). It moves into
+/// the blocking work, so that the slot stays taken until the work ends, also when the caller's
+/// future is dropped; dropping it frees the slot.
+struct RenderSlot(Arc<AtomicBool>);
+
+impl Drop for RenderSlot {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl PicturesShared {
@@ -108,6 +124,14 @@ impl PicturesShared {
     /// The lock of a picture change.
     pub(crate) async fn change(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.change.lock().await
+    }
+
+    /// The render slot, or `pictures.busy` while another render of a picked file runs.
+    fn render_slot(&self) -> CoreResult<RenderSlot> {
+        self.rendering
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| RenderSlot(Arc::clone(&self.rendering)))
+            .map_err(|_| PictureFailure::Busy.into())
     }
 }
 
@@ -262,9 +286,24 @@ fn crop_query(crop: Option<PictureCrop>) -> Vec<(&'static str, String)> {
 }
 
 /// Reads a picked file, at most 10 MiB. Blocks.
-fn read_picked(path: &Path) -> CoreResult<Vec<u8>> {
+///
+/// Only a regular file is read: the path is checked before it is opened, so that a FIFO or a
+/// device never blocks a thread of the blocking pool, and on Unix it is opened with `O_NONBLOCK`
+/// (a FIFO put in its place meanwhile does not block the open either) and checked again through
+/// the handle.
+pub(super) fn read_picked(path: &Path) -> CoreResult<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(path)?;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(PictureFailure::UnsupportedType.into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(PictureFailure::UnsupportedType.into());
     }
@@ -725,12 +764,15 @@ impl Cloud {
     ///
     /// # Errors
     ///
-    /// `pictures.too_large`, `pictures.unsupported_type`, `pictures.invalid`; `internal.io` when
-    /// the file cannot be read.
+    /// `pictures.too_large`, `pictures.unsupported_type` (also for anything but a regular file),
+    /// `pictures.invalid`; `pictures.busy` while another picked file is decoded or rendered;
+    /// `internal.io` when the file cannot be read.
     ///
     /// [ADR 0014]: ../../../../../docs/decisions/0014-file-paths-from-native-pickers.md
     pub async fn pictures_choose(&self, path: PathBuf) -> CoreResult<PictureChoice> {
+        let slot = self.pictures_shared().render_slot()?;
         let (bytes, prepared) = blocking(move || {
+            let _slot = slot;
             let bytes = read_picked(&path)?;
             let prepared = pipeline::prepare(&bytes)?;
             Ok((bytes, prepared))
@@ -754,8 +796,8 @@ impl Cloud {
         })
     }
 
-    /// The kept pick of `token`.
-    fn chosen(&self, token: &str) -> CoreResult<Chosen> {
+    /// Takes the kept pick of `token`: a token is used once. Another token leaves the pick kept.
+    fn take_chosen(&self, token: &str) -> CoreResult<Chosen> {
         let token = Uuid::try_parse(token).map_err(|_| PictureFailure::ChoiceExpired)?;
         let mut chosen = self.pictures_shared().chosen();
         if chosen
@@ -764,30 +806,42 @@ impl Cloud {
         {
             *chosen = None;
         }
-        chosen
-            .as_ref()
-            .filter(|c| c.token == token)
-            .cloned()
-            .ok_or_else(|| PictureFailure::ChoiceExpired.into())
+        if chosen.as_ref().is_some_and(|c| c.token == token) {
+            chosen
+                .take()
+                .ok_or_else(|| PictureFailure::ChoiceExpired.into())
+        } else {
+            Err(PictureFailure::ChoiceExpired.into())
+        }
     }
 
     /// Uploads the pick of `token` with its crop square (in the image's own pixels; clamped into
     /// the image as the web UI does). See the module docs for what happens when the server cannot
     /// be reached.
     ///
+    /// The token is used once: the pick is taken when the upload starts, so after a failed upload
+    /// the user picks the file again. The crop is rendered before the change lock is taken (a
+    /// slow SVG never holds up the sync's picture step), one render at a time.
+    ///
     /// # Errors
     ///
-    /// `pictures.unavailable`, `pictures.choice_expired`; the server's refusals:
+    /// `pictures.unavailable`, `pictures.choice_expired`, `pictures.busy` while another picked
+    /// file is decoded or rendered (the pick stays kept); the server's refusals:
     /// `pictures.upload_not_allowed` (`403`), `pictures.too_large` (`413`),
     /// `pictures.unsupported_type` (`415`), `pictures.invalid` (`422`); `cloud.bad_response`,
     /// `cloud.server_error`, `cloud.needs_reauth`.
     pub async fn pictures_upload(&self, token: &str, crop: PictureCrop) -> CoreResult<()> {
         let account = self.picture_account().await?;
-        let chosen = self.chosen(token)?;
+        let slot = self.pictures_shared().render_slot()?;
+        let chosen = self.take_chosen(token)?;
         let crop = PictureCrop::from(pipeline::clamp_square(crop, chosen.width, chosen.height));
-        let _change = self.pictures_shared().change().await;
         let bytes = Arc::clone(&chosen.bytes);
-        let png = blocking(move || pipeline::render_crop(&bytes, crop)).await?;
+        let png = blocking(move || {
+            let _slot = slot;
+            pipeline::render_crop(&bytes, crop)
+        })
+        .await?;
+        let _change = self.pictures_shared().change().await;
         let change = match self
             .upload_picture(chosen.format, &chosen.bytes, Some(crop))
             .await
@@ -819,10 +873,6 @@ impl Cloud {
             Err(error) => return Err(refusal(error)),
         };
         self.apply_picture(account.id, change).await?;
-        let mut kept = self.pictures_shared().chosen();
-        if kept.as_ref().is_some_and(|c| c.token == chosen.token) {
-            *kept = None;
-        }
         Ok(())
     }
 

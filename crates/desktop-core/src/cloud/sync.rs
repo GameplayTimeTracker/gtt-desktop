@@ -9,9 +9,10 @@
 //!
 //! 1. `server-info`: a version that does not match pauses the worker with the error code as the
 //!    reason, and touches no data. Only **Sync now** and the next start check again.
-//! 2. Privacy, only with `social` ([`privacy`], [ADR 0090] § Privacy): a waiting
-//!    `privacy.update` row is sent first (`PATCH /api/v1/me/privacy`), else the settings are read
-//!    (`GET`); the answer is stored on the account.
+//! 2. Privacy, only with `social` ([`privacy`], [ADR 0090] § Privacy): the settings are read
+//!    (`GET /api/v1/me/privacy`) and stored on the account. A due `privacy.update` row is a
+//!    compare-and-set: it is sent (`PATCH`) only when the server's private session mode is still
+//!    the one the desktop read before the offline toggle; otherwise it is dropped.
 //! 3. `game.resolve` rows, 200 per call: `mapped` writes the mapping (and copies the user game's
 //!    SGDB ID to a local game that has none), `needs_decision` drops the row (the game then
 //!    "needs identifying": not deleted, not mapped, no `game.resolve` row), `rejected` drops the

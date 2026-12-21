@@ -1343,7 +1343,8 @@ pub(crate) async fn pictures_status(core: State<'_, Core>) -> IpcResult<Pictures
 /// `pictures_upload`, the image's own width and height (the crop square is in these pixels) and
 /// a PNG preview as a `data:` URL; `null` when the user cancels or a picker is already open. The
 /// page never gets the path or the file's bytes. `pictures.too_large`,
-/// `pictures.unsupported_type`, `pictures.invalid`.
+/// `pictures.unsupported_type` (also anything but a regular file), `pictures.invalid`,
+/// `pictures.busy` while another picked file is decoded or rendered.
 ///
 /// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 #[tauri::command]
@@ -1359,7 +1360,9 @@ pub(crate) async fn pictures_choose_via_picker(
 
 /// Uploads the picked file with its crop square (`x`, `y`, `size` in the image's own pixels;
 /// clamped into the image). When the server cannot be reached, the change applies locally and
-/// waits in the outbox. `pictures.choice_expired` (no pick, a newer one, or over 10 minutes),
+/// waits in the outbox. A token is used once: after a failed upload the user picks the file
+/// again. `pictures.choice_expired` (no pick, a newer one, over 10 minutes, or already used),
+/// `pictures.busy` while another picked file is rendered (the pick stays kept),
 /// `pictures.unavailable`, `pictures.upload_not_allowed`, `pictures.too_large`,
 /// `pictures.unsupported_type`, `pictures.invalid`, the `cloud.*` codes.
 #[tauri::command]

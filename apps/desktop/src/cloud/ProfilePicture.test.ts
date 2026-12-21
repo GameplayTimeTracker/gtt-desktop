@@ -199,7 +199,7 @@ describe('ProfilePictureSection', () => {
     expect(commands.picturesUpload).not.toHaveBeenCalled()
   })
 
-  it('shows a choose error in the section and an upload error in the crop step', async () => {
+  it('shows a choose error in the section and a busy upload in the crop step', async () => {
     commands.picturesStatus.mockResolvedValue(ok(status()))
     commands.picturesChooseViaPicker.mockResolvedValueOnce(fail('pictures.too_large'))
     await mountSection()
@@ -208,14 +208,28 @@ describe('ProfilePictureSection', () => {
     expect(alerts()).toEqual(['The file is too large. Use a picture of at most 10 MiB.'])
 
     commands.picturesChooseViaPicker.mockResolvedValueOnce(ok(choice()))
-    commands.picturesUpload.mockResolvedValueOnce(fail('cloud.unreachable'))
+    commands.picturesUpload.mockResolvedValueOnce(fail('pictures.busy'))
     await button('Change…').trigger('click')
     await flushPromises()
     await loadPreview(1000, 500)
     await button('Save').trigger('click')
     await flushPromises()
     expect(document.querySelector('.crop')).not.toBeNull()
-    expect(alerts().at(-1)).toContain('GTT cannot reach the server')
+    expect(alerts().at(-1)).toBe('Another picture is being prepared. Try again in a moment.')
+  })
+
+  it('closes the crop step after a failed upload: the pick is used', async () => {
+    commands.picturesStatus.mockResolvedValue(ok(status()))
+    commands.picturesChooseViaPicker.mockResolvedValue(ok(choice()))
+    commands.picturesUpload.mockResolvedValue(fail('pictures.invalid'))
+    await mountSection()
+    await button('Change…').trigger('click')
+    await flushPromises()
+    await loadPreview(1000, 500)
+    await button('Save').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('.crop')).toBeNull()
+    expect(alerts()).toEqual(['GTT cannot read this file as a picture. Choose another file.'])
   })
 
   it('closes the crop step when the choice expired', async () => {

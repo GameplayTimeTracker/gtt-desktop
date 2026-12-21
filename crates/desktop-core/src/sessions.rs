@@ -107,6 +107,9 @@ pub struct RecoveredSession {
     pub game_id: GameId,
     /// The visibility it was written with at its start.
     pub visibility: Visibility,
+    /// The presence task attempted a `PUT` for it and sent no last `DELETE`
+    /// (`game_session.presence_sent`): the server may still show it live.
+    pub presence_sent: bool,
 }
 
 /// What crash recovery did on startup.
@@ -759,31 +762,35 @@ impl Sessions {
     /// [ADR 0013]: ../../docs/decisions/0013-sessions-written-at-minimum-length.md
     pub(crate) async fn recover_crashed(&self) -> CoreResult<Recovery> {
         let mut tx = self.pool.begin().await?;
-        let discarded: Vec<(SessionId, GameId, Visibility)> = sqlx::query_as(
+        let discarded: Vec<(SessionId, GameId, Visibility, bool)> = sqlx::query_as(
             "DELETE FROM game_session
              WHERE ended_at IS NULL AND (last_activity_at IS NULL OR last_activity_at <= started_at)
-             RETURNING id, game_id, visibility",
+             RETURNING id, game_id, visibility, presence_sent",
         )
         .fetch_all(&mut *tx)
         .await?;
         let now = db::now();
-        let closed: Vec<(SessionId, GameId, Visibility)> = sqlx::query_as(
+        let closed: Vec<(SessionId, GameId, Visibility, bool)> = sqlx::query_as(
             "UPDATE game_session SET ended_at = last_activity_at, updated_at = ?1
              WHERE ended_at IS NULL
-             RETURNING id, game_id, visibility",
+             RETURNING id, game_id, visibility, presence_sent",
         )
         .bind(now)
         .fetch_all(&mut *tx)
         .await?;
-        let recovered = |rows: Vec<(SessionId, GameId, Visibility)>| -> Vec<RecoveredSession> {
-            rows.into_iter()
-                .map(|(session_id, game_id, visibility)| RecoveredSession {
-                    session_id,
-                    game_id,
-                    visibility,
-                })
-                .collect()
-        };
+        let recovered =
+            |rows: Vec<(SessionId, GameId, Visibility, bool)>| -> Vec<RecoveredSession> {
+                rows.into_iter()
+                    .map(
+                        |(session_id, game_id, visibility, presence_sent)| RecoveredSession {
+                            session_id,
+                            game_id,
+                            visibility,
+                            presence_sent,
+                        },
+                    )
+                    .collect()
+            };
         let (closed, discarded) = (recovered(closed), recovered(discarded));
         let closed_ids: Vec<SessionId> = closed.iter().map(|s| s.session_id).collect();
         // The closed sessions ended: `session.upsert`, in the same transaction (ADR 0047). The
@@ -1229,6 +1236,13 @@ mod tests {
             .execute(core.pool())
             .await
             .expect("private");
+        // The presence task sent a `PUT` for these.
+        sqlx::query("UPDATE game_session SET presence_sent = 1 WHERE id IN (?1, ?2)")
+            .bind(with_heartbeat)
+            .bind(zero_length)
+            .execute(core.pool())
+            .await
+            .expect("presence");
 
         let recovery = core.sessions().recover_crashed().await.expect("recover");
         assert_eq!(
@@ -1237,18 +1251,20 @@ mod tests {
                 session_id: with_heartbeat,
                 game_id: a,
                 visibility: Visibility::Public,
+                presence_sent: true,
             }]
         );
-        // The game and the visibility of a discarded session are read as it is deleted.
+        // The game, the visibility and the presence of a discarded session are read as it is
+        // deleted.
         let mut reported = recovery
             .discarded
             .iter()
-            .map(|s| (s.session_id, s.game_id, s.visibility))
+            .map(|s| (s.session_id, s.game_id, s.visibility, s.presence_sent))
             .collect::<Vec<_>>();
         reported.sort_by_key(|r| r.0);
         let mut want = vec![
-            (zero_length, b, Visibility::Public),
-            (no_heartbeat, c, Visibility::Private),
+            (zero_length, b, Visibility::Public, true),
+            (no_heartbeat, c, Visibility::Private, false),
         ];
         want.sort_by_key(|r| r.0);
         assert_eq!(reported, want);
@@ -1325,11 +1341,13 @@ mod tests {
                     session_id: running.id,
                     game_id: game,
                     visibility: Visibility::Public,
+                    presence_sent: false,
                 },
                 RecoveredSession {
                     session_id: zero.id,
                     game_id: other,
                     visibility: Visibility::Private,
+                    presence_sent: false,
                 },
             )
         };

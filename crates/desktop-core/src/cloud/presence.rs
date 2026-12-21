@@ -8,8 +8,9 @@
 //! never wait for it: it is a side effect of their events, and it never takes the run lock.
 //!
 //! **A run sends presence** only when, at `session-started`, the account is `active`, `social`
-//! is `true`, the session's stored visibility is `public`, and the privacy state is public now
-//! ([`Cloud::visibility_at`]). Otherwise the run is silenced from the start: no `PUT`, no
+//! is `true`, session sync is `on` (with session sync off the user chose not to share play), the
+//! session's stored visibility is `public`, and the stored settings are not private now
+//! ([`Cloud::private_now`]). Otherwise the run is silenced from the start: no `PUT`, no
 //! `DELETE`, also after the private session ends. A public run sends
 //! `PUT /api/v1/presence/{local_game_id}` with `{ started_at, visibility: "public" }` at once and
 //! then every [`PresenceTiming::heartbeat`] (60 s), and one `DELETE` at `session-ended` when a
@@ -17,9 +18,24 @@
 //! the server may have stored it, and a `DELETE` is harmless (`204`, also when nothing is live).
 //! A game without a mapping on the account sends nothing; its next heartbeat looks again.
 //!
-//! **Turning private** (`privacy-changed` with `private_now`, a `PresenceAck` with `private`, or a
-//! heartbeat that finds the desktop private now): every run that sent a `PUT` gets one `DELETE`
-//! at once and is silenced; a run that sent nothing is silenced without a call.
+//! **Before the first `PUT` of a run** the task reads the privacy settings from the server
+//! ([`Cloud::read_privacy_for_presence`], under the privacy lock; the stored state while a
+//! `privacy.update` row waits). The stored settings can be up to one sync interval old, or never
+//! read. Settings that were never read count as "no presence". A read that fails sends no `PUT`:
+//! the next heartbeat reads again; a read that says private turns the runs private. One read
+//! serves the first `PUT`s of the runs due in the same heartbeat pass.
+//!
+//! **Right before each `PUT`**, after the token bucket, the task checks the stored settings again
+//! (local, cheap): when they are private now, it turns private instead of sending.
+//!
+//! **Turning private** (`privacy-changed` with `private_now`, a `PresenceAck` with `private`, a
+//! heartbeat or a resync after missed events that finds the desktop private now, or session sync
+//! turned off): every run that sent a `PUT` gets one `DELETE` at once and is silenced; a run that
+//! sent nothing is silenced without a call.
+//!
+//! **`game_session.presence_sent`** is `1` from the first `PUT` attempt of a run until its last
+//! `DELETE` was sent (at its end or when it turned private), so that crash recovery knows which
+//! sessions may have a live entry on the server.
 //!
 //! **Answers.** `409 games.not_mapped` clears the game's mapping and queues `game.resolve`, as the
 //! session upsert does; the run stays and tries at its next heartbeat. `422`, `404`, `403` and
@@ -37,17 +53,20 @@
 //!
 //! **The account.** Every call first reads the account: when it is gone, not `active` (Disconnect,
 //! `needs_reauth`), without `social`, or another account than the run's, every run is silenced and
-//! the waiting `DELETE`s are dropped. A disconnected device has no token to send them with, and the
+//! the waiting `DELETE`s are dropped. Session sync off turns the runs private (their `DELETE`s
+//! still go). A disconnected device has no token to send them with, and the
 //! server removes its entries after 3 minutes without a heartbeat.
 //!
 //! **Restarts.** At its start, the task takes what crash recovery closed or discarded
-//! ([`Cloud::take_recovery`]) and sends one `DELETE` per game of a recovered `public` session, when
-//! the account is `active` and `social`. At shutdown ([`Cloud::stop_presence`], after the tracker
+//! ([`Cloud::take_recovery`]) and sends one `DELETE` per game of a recovered session with
+//! `presence_sent = 1`, when the account is `active` and `social`. At shutdown ([`Cloud::stop_presence`], after the tracker
 //! has stopped) it sends the `DELETE`s of its runs that sent a `PUT` and are not silenced, at the
 //! same time, with [`PresenceTiming::shutdown`] (2 s) for all of them, before the pool closes.
 //!
 //! **Missed events.** A lagged receiver reads the running sessions from the database: a run whose
-//! session no longer runs is ended, and a running session without a run is started.
+//! session no longer runs is ended, and a running session without a run is started. Then it
+//! checks the stored settings, and turns private when they are private now (a missed
+//! `privacy-changed`).
 //!
 //! [ADR 0079]: ../../../../docs/decisions/0079-s2-security-review-and-implementation-details.md
 //! [ADR 0089]: ../../../../docs/decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
@@ -65,7 +84,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use super::accounts::{self, AccountStatus, CloudAccount};
+use super::accounts::{self, AccountStatus, CloudAccount, SessionSync};
 use super::http::{HttpError, MAX_RETRY_AFTER, Request};
 use super::outbox::{self, OutboxKind};
 use super::sync::ApiError;
@@ -190,6 +209,8 @@ struct Run {
 struct Delete {
     game: GameId,
     account: CloudAccountId,
+    /// The session whose `presence_sent` goes back to `0` once the `DELETE` was sent.
+    session: SessionId,
     since: Instant,
 }
 
@@ -298,12 +319,32 @@ fn presence_path(game: GameId) -> String {
     format!("/api/v1/presence/{}", game.as_uuid())
 }
 
-/// The account, when it can send presence: `active` and `social`.
+/// The account, when it can send presence calls: `active` and `social`. A `PUT` also needs
+/// session sync on ([`shares_play`]); a `DELETE` does not.
 async fn sending_account(cloud: &Cloud) -> CoreResult<Option<CloudAccount>> {
     Ok(cloud
         .current_account()
         .await?
         .filter(|account| account.status == AccountStatus::Active && account.social))
+}
+
+/// Whether the user shares play: session sync is on. With session sync off, presence sends no
+/// `PUT` (the user chose not to share play), as without `social`.
+fn shares_play(account: &CloudAccount) -> bool {
+    account.session_sync == SessionSync::On
+}
+
+/// Sets `game_session.presence_sent` of `session`. A failure is logged: at worst crash recovery
+/// sends one `DELETE` too many, or one too few for an entry that the server drops after 3 minutes.
+async fn set_presence_sent(pool: &sqlx::SqlitePool, session: SessionId, sent: bool) {
+    let result = sqlx::query("UPDATE game_session SET presence_sent = ?2 WHERE id = ?1")
+        .bind(session)
+        .bind(sent)
+        .execute(pool)
+        .await;
+    if let Err(error) = result {
+        tracing::warn!(code = %CoreError::from(error).code(), "cannot record the presence of a session");
+    }
 }
 
 /// The state of the task.
@@ -314,6 +355,9 @@ struct Presence {
     /// No call before this (`429`).
     wait_until: Option<Instant>,
     bucket: Bucket,
+    /// The privacy read of the current heartbeat pass, for the first `PUT`s in it: `None` = not
+    /// read yet in this pass.
+    pass_read: Option<Option<bool>>,
 }
 
 impl Presence {
@@ -324,6 +368,7 @@ impl Presence {
             deletes: Vec::new(),
             wait_until: None,
             bucket: Bucket::new(&timing),
+            pass_read: None,
         }
     }
 
@@ -362,24 +407,24 @@ impl Presence {
         self.deletes.clear();
     }
 
-    /// Whether `account` can still send: the current account is it, `active` and `social`.
-    /// Silences everything when not.
-    async fn account_ok(&mut self, cloud: &Cloud, account: CloudAccountId) -> bool {
+    /// The account, when `account` can still send: the current account is it, `active` and
+    /// `social`. Silences everything when not.
+    async fn account_ok(&mut self, cloud: &Cloud, account: CloudAccountId) -> Option<CloudAccount> {
         match sending_account(cloud).await {
-            Ok(Some(current)) if current.id == account => true,
+            Ok(Some(current)) if current.id == account => Some(current),
             Ok(_) => {
                 self.drop_account();
-                false
+                None
             }
             Err(error) => {
                 tracing::warn!(code = %error.code(), "cannot read the cloud account for presence");
-                false
+                None
             }
         }
     }
 
-    /// The task's start: a `DELETE` per game of a public session that crash recovery closed or
-    /// discarded.
+    /// The task's start: a `DELETE` per game of a session that crash recovery closed or discarded
+    /// and for which a `PUT` was attempted (`presence_sent`).
     async fn recover(&mut self, cloud: &Cloud, recovery: Recovery) {
         let account = match sending_account(cloud).await {
             Ok(Some(account)) => account,
@@ -392,10 +437,11 @@ impl Presence {
         let mut games = HashSet::new();
         let since = Instant::now();
         for session in recovery.closed.iter().chain(&recovery.discarded) {
-            if session.visibility == Visibility::Public && games.insert(session.game_id) {
+            if session.presence_sent && games.insert(session.game_id) {
                 self.deletes.push(Delete {
                     game: session.game_id,
                     account: account.id,
+                    session: session.session_id,
                     since,
                 });
             }
@@ -469,8 +515,11 @@ impl Presence {
                     .bind(session_id)
                     .fetch_optional(cloud.pool())
                     .await?;
-            let public = stored == Some(Visibility::Public)
-                && cloud.visibility_at(db::now()).await? == Visibility::Public;
+            // Settings that were never read do not silence the run: the read before its first
+            // `PUT` decides then.
+            let public = shares_play(&account)
+                && stored == Some(Visibility::Public)
+                && !cloud.private_now().await?;
             Ok((Some(account.id), public))
         };
         let (account, public) = match decision.await {
@@ -511,6 +560,7 @@ impl Presence {
             self.deletes.push(Delete {
                 game,
                 account: run.account,
+                session: run.session_id,
                 since: Instant::now(),
             });
         }
@@ -530,6 +580,7 @@ impl Presence {
                 self.deletes.push(Delete {
                     game: *game,
                     account: run.account,
+                    session: run.session_id,
                     since: now,
                 });
             }
@@ -569,6 +620,24 @@ impl Presence {
         for (session, game, started_at) in running {
             self.started(cloud, session, game, started_at).await;
         }
+        // A missed `privacy-changed`: the stored settings say it.
+        match cloud.private_now().await {
+            Ok(true) => self.turn_private("the desktop is private now (missed events)"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(code = %error.code(), "cannot read the privacy state for presence");
+            }
+        }
+    }
+
+    /// Moves the next heartbeat of `games` one heartbeat on: nothing was sent now.
+    fn postpone(&mut self, games: &[(GameId, Instant)]) {
+        let next = Instant::now() + self.timing.heartbeat;
+        for (game, _) in games {
+            if let Some(run) = self.runs.get_mut(game) {
+                run.next_beat = next;
+            }
+        }
     }
 
     /// The `PUT` of every run whose heartbeat is due.
@@ -585,20 +654,35 @@ impl Presence {
         }
         due.sort_by_key(|(_, at)| *at);
         // A heartbeat that finds the desktop private now turns the runs private (a missed event).
-        match cloud.visibility_at(db::now()).await {
-            Ok(Visibility::Private) => {
+        match cloud.private_now().await {
+            Ok(true) => {
                 self.turn_private("the desktop is private now");
                 return;
             }
-            Ok(Visibility::Public) => {}
+            Ok(false) => {}
             Err(error) => {
                 tracing::warn!(code = %error.code(), "cannot read the privacy state for presence");
+                self.postpone(&due);
                 return;
             }
         }
+        self.pass_read = None;
         for (game, _) in due {
             self.beat(cloud, game).await;
         }
+        self.pass_read = None;
+    }
+
+    /// The privacy read before the first `PUT` of a run: one per heartbeat pass. `Some(true)`:
+    /// the server's settings are public; `Some(false)`: private (or never read); `None`: no
+    /// answer.
+    async fn first_put_read(&mut self, cloud: &Cloud) -> Option<bool> {
+        if let Some(read) = self.pass_read {
+            return read;
+        }
+        let read = cloud.read_privacy_for_presence().await;
+        self.pass_read = Some(read);
+        read
     }
 
     /// One heartbeat of `game`.
@@ -615,7 +699,11 @@ impl Presence {
         if self.waiting() {
             return;
         }
-        if !self.account_ok(cloud, run.account).await {
+        let Some(account) = self.account_ok(cloud, run.account).await else {
+            return;
+        };
+        if !shares_play(&account) {
+            self.turn_private("session sync is off");
             return;
         }
         let mapped = async {
@@ -648,9 +736,42 @@ impl Presence {
             query: &[],
             max_body: Some(ACK_MAX_ANSWER),
         };
+        if !run.sent {
+            // The first `PUT` of the run: the server's settings decide, not the stored ones.
+            match self.first_put_read(cloud).await {
+                Some(true) => {}
+                Some(false) => {
+                    self.turn_private("the server's privacy settings are private");
+                    return;
+                }
+                None => {
+                    tracing::debug!(%game, "no presence before the privacy settings are read");
+                    return;
+                }
+            }
+        }
         self.bucket.take().await;
-        if let Some(run) = self.runs.get_mut(&game) {
-            run.sent = true;
+        // The bucket may have waited: a change of the stored settings meanwhile counts.
+        match cloud.private_now().await {
+            Ok(false) => {}
+            Ok(true) => {
+                self.turn_private("the desktop is private now");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(code = %error.code(), "cannot read the privacy state for presence");
+                return;
+            }
+        }
+        let Some(current) = self.runs.get_mut(&game) else {
+            return;
+        };
+        if current.silenced {
+            return;
+        }
+        if !current.sent {
+            current.sent = true;
+            set_presence_sent(cloud.pool(), run.session_id, true).await;
         }
         let result = cloud.api::<PresenceAck, _>(&request, Some(&body)).await;
         let (outcome, ack) = answer(result, self.timing.default_retry);
@@ -726,7 +847,7 @@ impl Presence {
             if self.waiting() {
                 return;
             }
-            if !self.account_ok(cloud, delete.account).await {
+            if self.account_ok(cloud, delete.account).await.is_none() {
                 return;
             }
             self.bucket.take().await;
@@ -734,7 +855,11 @@ impl Presence {
             let result = cloud.api_empty(Method::DELETE, &path).await;
             // Removed only after the call: a shutdown in the middle sends it again.
             self.deletes.remove(0);
-            match answer(result, self.timing.default_retry).0 {
+            let outcome = answer(result, self.timing.default_retry).0;
+            if !matches!(outcome, Answer::Limited(_)) {
+                set_presence_sent(cloud.pool(), delete.session, false).await;
+            }
+            match outcome {
                 Answer::Limited(wait) => {
                     self.deletes.insert(0, delete);
                     self.limited(wait);
@@ -758,20 +883,20 @@ impl Presence {
     /// same time, within [`PresenceTiming::shutdown`].
     async fn shutdown(&mut self, cloud: &Cloud) {
         let deadline = Instant::now() + self.timing.shutdown;
-        let mut games: Vec<(GameId, CloudAccountId)> = self
+        let mut games: Vec<(GameId, CloudAccountId, SessionId)> = self
             .deletes
             .drain(..)
-            .map(|delete| (delete.game, delete.account))
+            .map(|delete| (delete.game, delete.account, delete.session))
             .collect();
         games.extend(
             self.runs
                 .iter()
                 .filter(|(_, run)| run.sent && !run.silenced)
-                .map(|(game, run)| (*game, run.account)),
+                .map(|(game, run)| (*game, run.account, run.session_id)),
         );
         self.runs.clear();
         let mut seen = HashSet::new();
-        games.retain(|(game, _)| seen.insert(*game));
+        games.retain(|(game, _, _)| seen.insert(*game));
         if games.is_empty() || self.waiting() {
             return;
         }
@@ -780,7 +905,7 @@ impl Presence {
             return;
         };
         let mut calls = JoinSet::new();
-        for (game, run_account) in games {
+        for (game, run_account, session) in games {
             if run_account != account.id {
                 continue;
             }
@@ -794,6 +919,7 @@ impl Presence {
                 if let Err(error) = cloud.api_empty(Method::DELETE, &path).await {
                     tracing::debug!(?error, %game, "a presence DELETE of the shutdown failed");
                 }
+                set_presence_sent(cloud.pool(), session, false).await;
             });
         }
         if tokio::time::timeout_at(deadline, calls.join_all())

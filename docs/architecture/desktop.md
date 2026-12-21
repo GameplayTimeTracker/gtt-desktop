@@ -279,8 +279,9 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     (empty unless the account is `active`, the server has save storage and cloud backups are on), for the add-game step.
   - Privacy ([ADR 0089] § 3, [ADR 0090] § Privacy). `cloud_privacy()` returns `{ available, private_now,
     private_session_on, default_visibility, until, pending }`: `available` while the account is `active` and its
-    server has the social core, `private_session_on` for the tray's check mark (`on`, or `until` an end in the future),
-    `pending` while a `privacy.update` row waits. `cloud_set_private_session(on)` sends the change at once and returns
+    server has the social core, `private_now` from the stored settings (a timed private session counts until its end
+    plus 5 minutes, for clock skew), `private_session_on` for the tray's check mark (`on`, or `until` an end in the
+    future), `pending` while a `privacy.update` row waits. `cloud_set_private_session(on)` sends the change at once and returns
     the new state; when the server cannot be reached, the change applies locally and waits in the outbox
     (`pending: true`). It gives `cloud.not_connected` without the social core.
   - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,

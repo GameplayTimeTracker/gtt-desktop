@@ -50,6 +50,7 @@ Table cloud_accounts {
   privacy_session varchar [null, note: 'off | on | until (CHECK); the private session of those settings; NULL = never read']
   privacy_session_until timestamp [null, note: 'the end of a timed private session; set exactly when privacy_session = until (CHECK)']
   privacy_read_at timestamp [null, note: 'when the desktop last stored the privacy settings']
+  privacy_private_until timestamp [null, note: 'the last time the stored settings went from private to public; a session that started at or before it is private; NULL = never']
   picture_id uuid [null, note: 'the server\'s picture that the local file shows; NULL = none or not known']
 
   indexes {
@@ -82,6 +83,7 @@ Table game_session {
   last_activity_at timestamp [note: 'heartbeat; used for crash recovery']
   source varchar [not null, default: 'tracked', note: 'tracked | manual | imported']
   visibility varchar [not null, default: 'public', note: 'snapshot of the privacy mode at session start']
+  presence_sent boolean [not null, default: false, note: 'a presence PUT was attempted and its last DELETE not sent yet; crash recovery sends a DELETE only for 1; local, not exported']
   created_at timestamp [not null]
   updated_at timestamp
 
@@ -297,7 +299,8 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 | `backup_snapshot.skipped_count`                  | added     | The snapshot list shows that a snapshot left files out ([ADR 0028])                     |
 | `game_backup_config.cloud_sync`, `backup_snapshot.cloud_synced_at` | added (0010) | Cloud columns: migration 0007 left them out, migration 0010 (D1) adds them. `cloud_sync` defaults to on, under a global switch ([ADR 0067]) |
 | `cloud_accounts.save_storage`, `cloud_backups`, `cloud_backups_since`, `existing_snapshots_choice`, `uploads_paused`, `uploads_paused_at` | added (0010) | The global Cloud backups switch, its one-time modal and the upload pauses belong to the server connection ([ADR 0067], [ADR 0068]) |
-| `cloud_accounts.social`, `pictures`, `privacy_default`, `privacy_session`, `privacy_session_until`, `privacy_read_at`, `picture_id` | added (0011) | The server's social and picture flags, the last privacy settings and the server's picture belong to the server connection ([ADR 0090]) |
+| `cloud_accounts.social`, `pictures`, `privacy_default`, `privacy_session`, `privacy_session_until`, `privacy_read_at`, `privacy_private_until`, `picture_id` | added (0011) | The server's social and picture flags, the last privacy settings, the local private-until boundary and the server's picture belong to the server connection ([ADR 0090]) |
+| `game_session.presence_sent`                     | added (0011) | Crash recovery ends only the live entries that a run may have left on the server ([ADR 0090]) |
 | `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
 | `sync_outbox`                                    | new       | Offline-first sync ([sync.md](../architecture/sync.md))                                 |
 | `cloud_accounts.session_sync`                    | added     | The backfill choice **None**, and the session sync toggle in Settings → Cloud ([ADR 0047]) |
@@ -380,10 +383,15 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 - **Social (migration 0011).** Migration 0011 adds the D2 columns of `cloud_accounts` ([ADR 0090]). `social` and
   `pictures` are the last `ServerInfo` flags that a sync run or a pairing read, as `save_storage` is. The four
   `privacy_*` columns hold the last privacy settings that the desktop read or wrote; they are `NULL` until the first
-  read. `privacy_session_until` is set exactly when `privacy_session` is `until` (a CHECK). The desktop is private at a
-  time `t` when `privacy_default` is `private`, or `privacy_session` is `on`, or it is `until` and
-  `privacy_session_until` is after `t`; without `social`, or before the first read, it is public. `picture_id` is the
-  server's picture that the local file shows. No data is converted: no build was released ([ADR 0089]).
+  read. `privacy_session_until` is set exactly when `privacy_session` is `until` (a CHECK). `privacy_private_until` is
+  the moment the stored settings last went from private to public (a read or the toggle, online or offline); `NULL`
+  until then. A session that starts at a time `t` is private when `privacy_default` is `private`, or
+  `privacy_session` is `on`, or it is `until` and `privacy_session_until` plus 5 minutes (a margin for clock skew) is
+  after `t`, or `t` is at or before `privacy_private_until`; without `social`, or before the first read, it is public.
+  `picture_id` is the server's picture that the local file shows. `game_session.presence_sent` (`0` or `1`, a CHECK)
+  is `1` from the first presence `PUT` attempt of a run until its last `DELETE` was sent; crash recovery sends a
+  `DELETE` only for a recovered session with `1`. It is local bookkeeping: exports and imports do not copy it, and an
+  imported session has `0`. No data is converted: no build was released ([ADR 0089]).
 - M3 added no migration.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md

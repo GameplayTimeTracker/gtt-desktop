@@ -10,11 +10,21 @@
 //! the menu was built with, on a task of its own, and rebuilds the menu afterwards: a failed call
 //! shows the stored state again, and its error code is logged.
 //!
+//! **One refresh at a time.** Refreshes are serialized by an async mutex, and the check mark that a
+//! click reads (`PRIVATE_SHOWN`) is stored in the same locked step as the `set_menu` that applies
+//! it, only when it was applied. So two concurrent refreshes cannot leave the menu showing one
+//! state and the flag holding another. The click reads this flag, not the clicked
+//! `CheckMenuItem`'s `is_checked()`: muda flips the mark itself on a click, and whether the event
+//! arrives before or after the flip depends on the platform; the item would also have to be kept
+//! from the menu that was built. The flag is exactly what was shown.
+//!
 //! A left click shows the window where the platform reports tray clicks (Windows). Linux
 //! AppIndicator reports no clicks and always opens the menu, which then has to do everything.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::sync::Mutex;
 
 use desktop_core::Core;
 use desktop_core::cloud::PrivacyState;
@@ -31,15 +41,19 @@ const MENU_QUIT: &str = "quit";
 const MENU_PRIVATE: &str = "private_session";
 
 /// The check mark of "Private session" in the menu now. Muda flips a check item's mark itself on
-/// a click, so the click reads this instead.
+/// a click, so the click reads this instead. Written only by a refresh, under [`REFRESH`],
+/// together with the `set_menu` that shows it.
 static PRIVATE_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// One refresh of the menu at a time.
+static REFRESH: Mutex<()> = Mutex::const_new(());
 
 /// Game names longer than this are cut in the menu.
 const MAX_NAME_CHARS: usize = 48;
 
 /// Creates the tray icon with the app icon and a menu without running games.
 pub(crate) fn create(app: &AppHandle<Wry>) -> tauri::Result<()> {
-    let menu = build_menu(app, &menu_model(&[], None))?;
+    let (menu, _) = build_menu(app, &menu_model(&[], None))?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Gameplay Time Tracker")
         .menu(&menu)
@@ -67,9 +81,10 @@ pub(crate) fn create(app: &AppHandle<Wry>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Rebuilds the menu from the running sessions. Does nothing once the app is quitting: the
-/// database is closing then.
+/// Rebuilds the menu from the running sessions and the privacy state, one refresh at a time.
+/// Does nothing once the app is quitting: the database is closing then.
 pub(crate) async fn refresh(app: &AppHandle<Wry>) {
+    let _one_at_a_time = REFRESH.lock().await;
     if !lifecycle::is_running(app) {
         return;
     }
@@ -94,9 +109,12 @@ pub(crate) async fn refresh(app: &AppHandle<Wry>) {
         return;
     };
     let entries = menu_model(&playing, privacy);
-    let result = build_menu(app, &entries).and_then(|menu| tray.set_menu(Some(menu)));
-    if let Err(error) = result {
-        tracing::warn!(%error, "cannot update the tray menu");
+    let result = build_menu(app, &entries)
+        .and_then(|(menu, private_shown)| tray.set_menu(Some(menu)).map(|()| private_shown));
+    match result {
+        // The flag follows the menu that is shown, in the same locked step.
+        Ok(private_shown) => PRIVATE_SHOWN.store(private_shown, Ordering::Relaxed),
+        Err(error) => tracing::warn!(%error, "cannot update the tray menu"),
     }
 }
 
@@ -179,7 +197,8 @@ fn menu_model(playing: &[String], privacy: Option<PrivacyState>) -> Vec<Entry> {
     entries
 }
 
-fn build_menu(app: &AppHandle<Wry>, entries: &[Entry]) -> tauri::Result<Menu<Wry>> {
+/// The menu of `entries`, and the check mark of "Private session" in it (`false` without it).
+fn build_menu(app: &AppHandle<Wry>, entries: &[Entry]) -> tauri::Result<(Menu<Wry>, bool)> {
     let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::with_capacity(entries.len());
     let mut private_shown = false;
     for entry in entries {
@@ -216,8 +235,7 @@ fn build_menu(app: &AppHandle<Wry>, entries: &[Entry]) -> tauri::Result<Menu<Wry
     }
     let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(AsRef::as_ref).collect();
     let menu = Menu::with_items(app, &refs)?;
-    PRIVATE_SHOWN.store(private_shown, Ordering::Relaxed);
-    Ok(menu)
+    Ok((menu, private_shown))
 }
 
 /// A game name as menu text: cut to [`MAX_NAME_CHARS`], with `&` escaped. Menus treat `&` as the
