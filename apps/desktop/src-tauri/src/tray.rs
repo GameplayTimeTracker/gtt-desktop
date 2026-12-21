@@ -1,17 +1,25 @@
 //! The tray icon (ADR 0001: the app keeps running in the tray, so tracking continues).
 //!
-//! Menu: "Show Gameplay Time Tracker", one disabled "Playing: <name>" line per running game, and
-//! "Quit". The menu is rebuilt from the database on each session or games event, by the event
+//! Menu: "Show Gameplay Time Tracker", one disabled "Playing: <name>" line per running game, the
+//! checkable "Private session" item while the cloud account is `active` and its server has the
+//! social core (ADR 0089 § 3, ADR 0090 § The tray), and "Quit". The menu is rebuilt from the
+//! database on each session, games, `cloud-sync-changed` or `privacy-changed` event, by the event
 //! forwarder (see `events`), so it never drifts from what is stored.
+//!
+//! A click on "Private session" calls the core's toggle with the opposite of the check mark that
+//! the menu was built with, on a task of its own, and rebuilds the menu afterwards: a failed call
+//! shows the stored state again, and its error code is logged.
 //!
 //! A left click shows the window where the platform reports tray clicks (Windows). Linux
 //! AppIndicator reports no clicks and always opens the menu, which then has to do everything.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use desktop_core::Core;
+use desktop_core::cloud::PrivacyState;
 use desktop_core::error::CoreResult;
-use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
@@ -20,13 +28,18 @@ use crate::{lifecycle, window};
 const TRAY_ID: &str = "main";
 const MENU_SHOW: &str = "show";
 const MENU_QUIT: &str = "quit";
+const MENU_PRIVATE: &str = "private_session";
+
+/// The check mark of "Private session" in the menu now. Muda flips a check item's mark itself on
+/// a click, so the click reads this instead.
+static PRIVATE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Game names longer than this are cut in the menu.
 const MAX_NAME_CHARS: usize = 48;
 
 /// Creates the tray icon with the app icon and a menu without running games.
 pub(crate) fn create(app: &AppHandle<Wry>) -> tauri::Result<()> {
-    let menu = build_menu(app, &[])?;
+    let menu = build_menu(app, &menu_model(&[], None))?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Gameplay Time Tracker")
         .menu(&menu)
@@ -34,6 +47,7 @@ pub(crate) fn create(app: &AppHandle<Wry>) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW => window::show(app),
             MENU_QUIT => lifecycle::quit(app),
+            MENU_PRIVATE => toggle_private_session(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -69,10 +83,18 @@ pub(crate) async fn refresh(app: &AppHandle<Wry>) {
             return;
         }
     };
+    let privacy = match core.cloud().privacy().await {
+        Ok(privacy) => Some(privacy),
+        Err(error) => {
+            tracing::warn!(code = %error.code(), "cannot read the privacy state for the tray");
+            None
+        }
+    };
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let result = build_menu(app, &playing).and_then(|menu| tray.set_menu(Some(menu)));
+    let entries = menu_model(&playing, privacy);
+    let result = build_menu(app, &entries).and_then(|menu| tray.set_menu(Some(menu)));
     if let Err(error) = result {
         tracing::warn!(%error, "cannot update the tray menu");
     }
@@ -98,34 +120,104 @@ async fn playing(core: &Core) -> CoreResult<Vec<String>> {
         .collect())
 }
 
-fn build_menu(app: &AppHandle<Wry>, playing: &[String]) -> tauri::Result<Menu<Wry>> {
-    let show = MenuItem::with_id(
-        app,
-        MENU_SHOW,
-        "Show Gameplay Time Tracker",
-        true,
-        None::<&str>,
-    )?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
-    let lines = playing
-        .iter()
-        .map(|name| {
-            let text = format!("Playing: {}", menu_text(name));
-            MenuItem::new(app, text, false, None::<&str>)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
+/// The private session toggle: the opposite of the check mark shown, on a task of its own, then
+/// the menu again from the stored state.
+fn toggle_private_session(app: &AppHandle<Wry>) {
+    let on = !PRIVATE_SHOWN.load(Ordering::Relaxed);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(core) = app.try_state::<Core>() {
+            match core.cloud().set_private_session(on).await {
+                Ok(state) => {
+                    tracing::info!(
+                        on,
+                        pending = state.pending,
+                        "the private session changed from the tray"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(code = %error.code(), on, "the private session did not change");
+                }
+            }
+        }
+        refresh(&app).await;
+    });
+}
 
-    let mut items: Vec<&dyn IsMenuItem<Wry>> = vec![&show];
-    let separator_top;
-    if !lines.is_empty() {
-        separator_top = PredefinedMenuItem::separator(app)?;
-        items.push(&separator_top);
-        items.extend(lines.iter().map(|line| line as &dyn IsMenuItem<Wry>));
+/// One entry of the tray menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Entry {
+    Show,
+    Separator,
+    /// A disabled line with this text.
+    Playing(String),
+    PrivateSession {
+        checked: bool,
+    },
+    Quit,
+}
+
+/// The menu's entries: Show, the running games, "Private session" while the toggle is available
+/// (`privacy` is `None` when it cannot be read), and Quit.
+fn menu_model(playing: &[String], privacy: Option<PrivacyState>) -> Vec<Entry> {
+    let mut entries = vec![Entry::Show];
+    if !playing.is_empty() {
+        entries.push(Entry::Separator);
+        entries.extend(
+            playing
+                .iter()
+                .map(|name| Entry::Playing(format!("Playing: {}", menu_text(name)))),
+        );
     }
-    let separator = PredefinedMenuItem::separator(app)?;
-    items.push(&separator);
-    items.push(&quit);
-    Menu::with_items(app, &items)
+    entries.push(Entry::Separator);
+    if let Some(privacy) = privacy.filter(|privacy| privacy.available) {
+        entries.push(Entry::PrivateSession {
+            checked: privacy.private_session_on,
+        });
+    }
+    entries.push(Entry::Quit);
+    entries
+}
+
+fn build_menu(app: &AppHandle<Wry>, entries: &[Entry]) -> tauri::Result<Menu<Wry>> {
+    let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::with_capacity(entries.len());
+    let mut private_shown = false;
+    for entry in entries {
+        let item: Box<dyn IsMenuItem<Wry>> = match entry {
+            Entry::Show => Box::new(MenuItem::with_id(
+                app,
+                MENU_SHOW,
+                "Show Gameplay Time Tracker",
+                true,
+                None::<&str>,
+            )?),
+            Entry::Separator => Box::new(PredefinedMenuItem::separator(app)?),
+            Entry::Playing(text) => Box::new(MenuItem::new(app, text, false, None::<&str>)?),
+            Entry::PrivateSession { checked } => {
+                private_shown = *checked;
+                Box::new(CheckMenuItem::with_id(
+                    app,
+                    MENU_PRIVATE,
+                    "Private session",
+                    true,
+                    *checked,
+                    None::<&str>,
+                )?)
+            }
+            Entry::Quit => Box::new(MenuItem::with_id(
+                app,
+                MENU_QUIT,
+                "Quit",
+                true,
+                None::<&str>,
+            )?),
+        };
+        items.push(item);
+    }
+    let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(AsRef::as_ref).collect();
+    let menu = Menu::with_items(app, &refs)?;
+    PRIVATE_SHOWN.store(private_shown, Ordering::Relaxed);
+    Ok(menu)
 }
 
 /// A game name as menu text: cut to [`MAX_NAME_CHARS`], with `&` escaped. Menus treat `&` as the
@@ -142,6 +234,45 @@ fn menu_text(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_shows_private_session_above_quit_only_while_available() {
+        let playing = vec!["Tom & Jerry".to_owned()];
+        assert_eq!(
+            menu_model(&playing, None),
+            vec![
+                Entry::Show,
+                Entry::Separator,
+                Entry::Playing("Playing: Tom && Jerry".to_owned()),
+                Entry::Separator,
+                Entry::Quit,
+            ]
+        );
+        let unavailable = PrivacyState {
+            private_session_on: true,
+            ..PrivacyState::default()
+        };
+        assert_eq!(
+            menu_model(&[], Some(unavailable)),
+            vec![Entry::Show, Entry::Separator, Entry::Quit]
+        );
+        for checked in [false, true] {
+            let state = PrivacyState {
+                available: true,
+                private_session_on: checked,
+                ..PrivacyState::default()
+            };
+            assert_eq!(
+                menu_model(&[], Some(state)),
+                vec![
+                    Entry::Show,
+                    Entry::Separator,
+                    Entry::PrivateSession { checked },
+                    Entry::Quit,
+                ]
+            );
+        }
+    }
 
     #[test]
     fn menu_text_escapes_mnemonics_and_cuts_long_names() {

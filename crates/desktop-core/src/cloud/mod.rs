@@ -9,6 +9,7 @@
 //!   listener.
 //! - [`sync`]: the sync worker, its runs (with the snapshot uploads), the backfill and the session
 //!   sync setting; [`sync::privacy`]: the privacy state and the private session toggle.
+//! - [`presence`]: the presence task, the live session of a public run ([ADR 0090]).
 //! - [`identify`]: the Identify game flow (candidates, user games, `:map`).
 //! - [`backups`]: the cloud backups switches and the existing snapshots ([ADR 0067]).
 //! - [`restore`]: the server snapshots of a game, and the cloud restore ([ADR 0068]).
@@ -27,6 +28,7 @@
 //! [ADR 0045]: ../../../docs/decisions/0045-game-identity-and-mapping.md
 //! [ADR 0047]: ../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 //! [ADR 0068]: ../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+//! [ADR 0090]: ../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 //! [ADR 0067]: ../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
 pub mod accounts;
@@ -37,6 +39,7 @@ pub(crate) mod loopback;
 pub mod mapping;
 pub mod outbox;
 pub(crate) mod pkce;
+pub(crate) mod presence;
 pub mod proxy;
 pub mod rejections;
 pub mod restore;
@@ -52,6 +55,8 @@ mod e2e_tests;
 mod fake_server;
 #[cfg(test)]
 mod fake_server_tests;
+#[cfg(test)]
+mod presence_tests;
 #[cfg(test)]
 mod privacy_tests;
 #[cfg(test)]

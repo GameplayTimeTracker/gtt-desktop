@@ -1354,14 +1354,8 @@ mod tests {
                 .code(),
             "session.not_found"
         );
-        // The cloud service keeps what recovery did, once, for the presence task.
-        assert_eq!(
-            core.cloud().take_recovery(),
-            Some(Recovery {
-                closed: vec![running],
-                discarded: vec![zero],
-            })
-        );
+        // The presence task took what recovery did when the core opened (its content is tested
+        // with `Sessions::recover_crashed` and in `cloud::presence_tests`).
         assert_eq!(core.cloud().take_recovery(), None);
         core.shutdown().await;
     }

@@ -33,6 +33,7 @@ fn timing() -> Timing {
         pending_lifetime: Duration::from_secs(600),
         sync: super::sync::SyncTiming::default(),
         restore: super::restore::RestoreTiming::default(),
+        presence: super::presence::PresenceTiming::default(),
     }
 }
 

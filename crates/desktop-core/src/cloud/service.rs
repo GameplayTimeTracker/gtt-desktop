@@ -50,6 +50,7 @@ use super::loopback::{Callback, Loopback, LoopbackError, LoopbackLimits};
 use super::mapping;
 use super::outbox::{self, Jitter, SystemJitter};
 use super::pkce::{PairingSecrets, authorize_url};
+use super::presence::{PresenceShared, PresenceTiming};
 use super::restore::RestoreTiming;
 use super::sync::{SyncShared, SyncTiming};
 use super::url::{ServerUrl, normalize};
@@ -81,6 +82,8 @@ pub(crate) struct Timing {
     pub(crate) sync: SyncTiming,
     /// The stall limit and the longest wait of a cloud restore's downloads.
     pub(crate) restore: RestoreTiming,
+    /// The presence task's heartbeat, token bucket and shutdown time.
+    pub(crate) presence: PresenceTiming,
 }
 
 impl Default for Timing {
@@ -94,6 +97,7 @@ impl Default for Timing {
             pending_lifetime: Duration::from_secs(10 * 60),
             sync: SyncTiming::default(),
             restore: RestoreTiming::default(),
+            presence: PresenceTiming::default(),
         }
     }
 }
@@ -281,6 +285,8 @@ pub(super) struct Inner {
     /// What crash recovery closed or discarded at this start, until the presence task takes it
     /// ([`Cloud::take_recovery`]).
     recovery: Mutex<Option<Recovery>>,
+    /// The presence task ([`Cloud::start_presence`]).
+    presence: PresenceShared,
 }
 
 /// What [`Cloud::prepare`] found out before the dialog.
@@ -351,6 +357,7 @@ impl Cloud {
                 sync: SyncShared::default(),
                 data_folder,
                 recovery: Mutex::default(),
+                presence: PresenceShared::default(),
             }),
         }
     }
@@ -389,6 +396,10 @@ impl Cloud {
         &self.inner.sync
     }
 
+    pub(super) fn presence_shared(&self) -> &PresenceShared {
+        &self.inner.presence
+    }
+
     pub(super) fn data_folder(&self) -> &std::path::Path {
         &self.inner.data_folder
     }
@@ -408,10 +419,6 @@ impl Cloud {
     /// What crash recovery closed or discarded at this start, each session with its game and
     /// visibility; `None` once taken. The presence task takes it once at its start and sends a
     /// `DELETE` for each public session.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the presence task (D2) takes it")
-    )]
     pub(crate) fn take_recovery(&self) -> Option<Recovery> {
         self.inner
             .recovery

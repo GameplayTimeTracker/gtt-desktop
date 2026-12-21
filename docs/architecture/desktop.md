@@ -6,7 +6,9 @@ GTT Desktop is a single process ([ADR 0001]). The Tauri shell starts the `deskto
 the webview and talks to the core only through typed Tauri commands (request/response) and events (push).
 
 The app keeps running in the system tray when the window is closed, so tracking continues. Quitting from the tray
-stops tracking. `tauri-plugin-single-instance` is required: two instances would track every session twice.
+stops tracking. The tray menu lists the running games, has the checkable **Private session** item above **Quit** while
+the cloud account is `active` and its server has the social core ([ADR 0089] § 3, [ADR 0090] § The tray), and is
+rebuilt from the stored state on the session, games, `cloud-sync-changed` and `privacy-changed` events. `tauri-plugin-single-instance` is required: two instances would track every session twice.
 
 | Module      | What it does                                                                  |
 |-------------|-------------------------------------------------------------------------------|
@@ -25,7 +27,7 @@ stops tracking. `tauri-plugin-single-instance` is required: two instances would 
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
 | `backups`   | Save snapshots, restore, retention, blob garbage collection and the backups root ([ADR 0028], [ADR 0029], [ADR 0030]) |
-| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker, the snapshot upload and the cloud restore ([sync.md](sync.md), [ADR 0068]) |
+| `cloud`     | The cloud account, pairing, game mapping, the sync outbox and its worker, the snapshot upload and the cloud restore ([sync.md](sync.md), [ADR 0068]); the privacy state and the presence task, which sends the live session of a public run ([ADR 0090]) |
 | `events`    | The internal broadcast bus; the shell forwards it to the webview              |
 
 The shell, not the core, opens external links ([ADR 0033]), the cloud's authorize page ([ADR 0044]) and drives the

@@ -31,8 +31,8 @@ them and behind the user's own totals; disabling and deleting users, with the pu
 `0004`; `social` in `server-info`; `cloud-server rebuild-totals`; and the privacy, now playing, profile, rankings and
 delete-account pages of the web UI. A security review of the whole milestone closed its gaps ([ADR 0079]): a live
 session stays private after its row goes stale, a stream slot lives in the task that writes the stream, users who are
-private at the upgrade get a period, and a deletion cannot be cancelled once the purge is due. The desktop side (D2)
-is not built: nothing sends presence or sets the private session from the tray yet.
+private at the upgrade get a period, and a deletion cannot be cancelled once the purge is due. The desktop side came
+with D2 ([ADR 0090]): the desktop sends presence for a public run and sets the private session from the tray.
 
 S3 built the second half of M8 ([ADR 0081] to [ADR 0088]): profile pictures (a crop at upload, a history of 5, WebP
 files in four sizes on the data volume), the asset and image routes of the SGDB proxy with the image cache and the admin

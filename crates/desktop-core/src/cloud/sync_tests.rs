@@ -62,6 +62,7 @@ pub(super) fn timing() -> Timing {
             max_wait: Duration::from_millis(200),
             ..super::restore::RestoreTiming::default()
         },
+        presence: super::presence::PresenceTiming::default(),
     }
 }
 

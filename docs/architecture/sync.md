@@ -346,14 +346,17 @@ the other.
   ([cloud.md § Presence](cloud.md#presence-and-public-stats)). A tracked session takes the privacy state at its
   `started_at` as its visibility, a manual session the state when it is added ([ADR 0090]). Built on both sides; the
   desktop side in D2.
-- **Presence** (the server side is built in S2, the desktop side comes with D2): for each running game whose session
+- **Presence** (the server side is built in S2, the desktop side in D2): for each running game whose session
   is public, the desktop sends `PUT /api/v1/presence/{local_game_id}` at the start and every 60 s, and `DELETE` at the
   end ([ADR 0072], [ADR 0075]). **A private run sends nothing**: a game whose session starts while the user is private
   sends no `PUT` and no `DELETE` for its whole run, and when the user turns private while a public game runs, the
   desktop sends `DELETE` at once and nothing more for that run ([ADR 0089]). The server answers with the stored
   visibility; an answer of `private` counts as turning private. The server limits a device to 30 presence calls at once
   and then one every 2 s ([ADR 0079]); the desktop keeps the same limit itself, and one call a minute per running game
-  is far below it. The desktop sends nothing when `server-info.social` is `false`.
+  is far below it. The desktop sends nothing when `server-info.social` is `false`. One task of the desktop sends it,
+  from the core's start to its shutdown; it never waits in the outbox and never blocks the tracker or a sync run. At
+  its start it sends a `DELETE` for each public session that crash recovery closed, and at shutdown the `DELETE`s of
+  its running public games, with 2 s for all of them ([ADR 0090] § Presence).
 - Themes and desktop settings do not sync in v1.
 
 ## Failure matrix
@@ -388,8 +391,8 @@ matrix, as built, and [ADR 0069] give the details.
 | Mapping deleted on the server (`not_mapped`, `games.not_mapped`, or `404` on the commit) | Clear the local mapping and run game mapping again. The rows wait in the outbox. |
 | `privacy.update` refused with a `4xx` other than `401`, `429` | Drop it into `sync_rejection`; the run then reads the server's settings. |
 | The private session toggle with no answer, `429` or a `5xx` | Store the requested state at once and write the `privacy.update` row (its payload replaced by a newer toggle). Any other error answer is shown, and nothing is stored. |
-| `409 games.not_mapped` on a presence `PUT` (D2, not built) | Resolve the game again, as in the row above, then send the next heartbeat. |
-| `429` on a presence call (D2, not built)  | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
+| `409 games.not_mapped` on a presence `PUT` (D2) | Resolve the game again, as in the row above, then send the next heartbeat. |
+| `429` on a presence call (D2)  | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md

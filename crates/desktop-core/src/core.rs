@@ -166,9 +166,11 @@ struct Lifecycle {
 
 impl Core {
     /// Opens the database file, runs the migrations, makes sure the local user exists, recovers
-    /// the sessions that a crash left running, and starts the cloud sync worker ([ADR 0047]).
+    /// the sessions that a crash left running, and starts the cloud sync worker ([ADR 0047]) and
+    /// the presence task ([ADR 0090]).
     ///
     /// [ADR 0047]: ../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+    /// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
     pub async fn open(config: CoreConfig) -> CoreResult<Self> {
         let pool = db::open(&config.db_path).await?;
         let images = ImageStore::new(config.effective_images_root());
@@ -184,14 +186,17 @@ impl Core {
         )
         .await?;
         core.inner.cloud.start_sync();
+        // After the service exists and before tracking starts: it takes the recovery's result.
+        core.inner.cloud.start_presence();
         Ok(core)
     }
 
     /// [`open`](Self::open) on a new, empty database in a temporary folder
     /// ([`db::open_temporary`]), with secrets in an in-memory credential store. For tests: they
     /// never touch the OS credential store. The folder is removed when the last handle drops.
-    /// It has no images root: asset writes fail with `internal.unexpected`. The sync worker does
-    /// not start; a test that wants it calls `cloud().start_sync()`.
+    /// It has no images root: asset writes fail with `internal.unexpected`. The sync worker and
+    /// the presence task do not start; a test that wants them calls `cloud().start_sync()` or
+    /// `cloud().start_presence()`.
     pub async fn open_temporary() -> CoreResult<Self> {
         let (pool, folder) = db::open_temporary().await?;
         let backups = default_db_backups_root(&folder.db_path());
@@ -557,11 +562,14 @@ impl Core {
         self.shutdown_with(ShutdownMode::Full).await;
     }
 
-    /// Stops the tracker, then (in [`ShutdownMode::Full`]) runs the database backup on exit, then
-    /// closes the database pool and waits for the connections to finish.
+    /// Stops the tracker, then the presence task, then (in [`ShutdownMode::Full`]) runs the
+    /// database backup on exit, then closes the database pool and waits for the connections to
+    /// finish.
     ///
     /// The tracker ends its running sessions first and writes their ends (`session-ended` is
     /// emitted for each), so the backup holds them and the pool closes only after the last write.
+    /// The presence task then sends the `DELETE`s of its runs that sent a `PUT`, with 2 s for all
+    /// of them ([`Cloud::stop_presence`]).
     /// The backup runs only when `data.backup_db_on_exit` is on and the last one is a day old; it
     /// gets no time of its own (the caller's timeout covers it), and a failure is logged and never
     /// stops the shutdown ([ADR 0026]). Every clone of this handle is affected: later calls fail
@@ -583,6 +591,9 @@ impl Core {
         if let Some(tracking) = lifecycle.tracking.take() {
             tracking.stop().await;
         }
+        // After the tracker, before the pool closes: the presence `DELETE`s of the running
+        // public games, 2 s for all of them (ADR 0090 § Presence, Restarts).
+        self.inner.cloud.stop_presence().await;
         if mode == ShutdownMode::Full {
             self.inner.db_backups.on_exit(&self.inner.settings).await;
         }

@@ -708,6 +708,33 @@ impl Cloud {
         }
     }
 
+    /// [`api`](Self::api) for a call whose answer has no body that matters (`204`): the presence
+    /// `DELETE`.
+    pub(crate) async fn api_empty(&self, method: Method, path: &str) -> Result<(), ApiError> {
+        let (server, token) = self.access_token().await.map_err(ApiError::Core)?;
+        match self
+            .client()
+            .call_empty(method.clone(), &server, path, Some(&token))
+            .await
+        {
+            Err(error) if error.has_status(401) => {
+                tracing::info!(
+                    code = error.code().unwrap_or("none"),
+                    path,
+                    "the server refused the access token; refreshing once"
+                );
+                drop(token);
+                self.refresh().await.map_err(ApiError::Core)?;
+                let (server, token) = self.access_token().await.map_err(ApiError::Core)?;
+                self.client()
+                    .call_empty(method, &server, path, Some(&token))
+                    .await
+                    .map_err(ApiError::Http)
+            }
+            other => other.map_err(ApiError::Http),
+        }
+    }
+
     /// **Sync now**: a run now, also after a version pause, without waiting for the worker's
     /// backoff. It waits for a run that is in progress. The result shows in `cloud_status` and
     /// `cloud-sync-changed`.

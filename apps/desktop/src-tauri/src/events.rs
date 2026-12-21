@@ -172,8 +172,13 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
 /// What the shell itself does on an event.
 async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
     match event {
-        // The tray lists the running games by name.
-        CoreEvent::SessionStarted(_) | CoreEvent::SessionEnded(_) | CoreEvent::GamesChanged(_) => {
+        // The tray lists the running games by name, and shows **Private session** with its check
+        // mark while the account is active and its server has the social core.
+        CoreEvent::SessionStarted(_)
+        | CoreEvent::SessionEnded(_)
+        | CoreEvent::GamesChanged(_)
+        | CoreEvent::CloudSyncChanged(_)
+        | CoreEvent::PrivacyChanged(_) => {
             tray::refresh(app).await;
         }
         CoreEvent::SettingsChanged(changed) => {
@@ -196,8 +201,6 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::ThemeChanged(_) => window::apply_theme(app).await,
         CoreEvent::AssetsChanged(_)
         | CoreEvent::BackupsChanged(_)
-        | CoreEvent::BackupProgress(_)
-        | CoreEvent::CloudSyncChanged(_)
-        | CoreEvent::PrivacyChanged(_) => {}
+        | CoreEvent::BackupProgress(_) => {}
     }
 }
