@@ -142,6 +142,16 @@ pub struct CloudSyncChanged {
 /// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 pub type PrivacyChanged = PrivacyState;
 
+/// `profile-changed`: the profile picture changed, on this PC or from the server, or its change
+/// waits for the server or was sent ([ADR 0090] § Pictures). The UI calls `pictures_status`.
+///
+/// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ProfileChanged {
+    /// `local_users.avatar_updated_at` after the change.
+    pub updated_at: Option<Timestamp>,
+}
+
 /// An event from the core. In JSON: `{ "event": "session-started", "payload": { … } }`. The
 /// `event` value is the IPC event name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -157,6 +167,7 @@ pub enum CoreEvent {
     BackupProgress(BackupProgress),
     CloudSyncChanged(CloudSyncChanged),
     PrivacyChanged(PrivacyChanged),
+    ProfileChanged(ProfileChanged),
 }
 
 impl CoreEvent {
@@ -174,6 +185,7 @@ impl CoreEvent {
             Self::BackupProgress(_) => "backup-progress",
             Self::CloudSyncChanged(_) => "cloud-sync-changed",
             Self::PrivacyChanged(_) => "privacy-changed",
+            Self::ProfileChanged(_) => "profile-changed",
         }
     }
 }
@@ -235,6 +247,12 @@ impl From<CloudSyncChanged> for CoreEvent {
 impl From<PrivacyChanged> for CoreEvent {
     fn from(payload: PrivacyChanged) -> Self {
         Self::PrivacyChanged(payload)
+    }
+}
+
+impl From<ProfileChanged> for CoreEvent {
+    fn from(payload: ProfileChanged) -> Self {
+        Self::ProfileChanged(payload)
     }
 }
 
@@ -401,6 +419,15 @@ mod tests {
         assert_eq!(json["event"], event.name());
         assert_eq!(json["payload"]["operation"], "gc");
         assert_eq!(json["payload"]["game_id"], serde_json::Value::Null);
+        let event = CoreEvent::from(ProfileChanged {
+            updated_at: Some(5),
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(
+            json,
+            serde_json::json!({ "event": "profile-changed", "payload": { "updated_at": 5 } })
+        );
+        assert_eq!(json["event"], event.name());
         let event = CoreEvent::from(CloudSyncChanged {
             status: Some(AccountStatus::NeedsReauth),
             pending: 3,

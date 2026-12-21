@@ -18,6 +18,8 @@ pelite.workspace = true
 protocol.workspace = true
 # The cloud client (ADR 0044, ADR 0047): rustls, no system proxy, no redirects, capped bodies.
 reqwest.workspace = true
+# The SVG profile pictures, without text (ADR 0090 § Pictures).
+resvg.workspace = true
 # `min_desktop_version` of `server-info`.
 semver.workspace = true
 serde.workspace = true

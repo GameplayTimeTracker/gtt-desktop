@@ -96,6 +96,12 @@
     "allow-cloud-restorable-user-games",
     "allow-cloud-privacy",
     "allow-cloud-set-private-session",
+    "allow-pictures-status",
+    "allow-pictures-choose-via-picker",
+    "allow-pictures-upload",
+    "allow-pictures-remove",
+    "allow-pictures-history",
+    "allow-pictures-pick",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

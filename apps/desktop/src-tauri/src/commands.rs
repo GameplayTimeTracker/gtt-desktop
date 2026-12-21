@@ -56,7 +56,8 @@ use desktop_core::backups::{
 use desktop_core::cloud::{
     BackfillChoice, CloudRejection, CloudRestored, CloudSnapshotPage, CloudStatus, ConnectOutcome,
     ExistingSnapshots, ExistingSnapshotsChoice, ForgetOutcome, GameCandidates, GameCloudMapping,
-    MapChoice, MapOutcome, PrivacyState, UnidentifiedGame, UserGame,
+    MapChoice, MapOutcome, PictureChoice, PictureCrop, PictureHistoryItem, PicturesStatus,
+    PrivacyState, UnidentifiedGame, UserGame,
 };
 use desktop_core::error::{CoreError, CoreResult, ErrorPayload};
 use desktop_core::games::{
@@ -179,6 +180,12 @@ pub(crate) fn collect() -> Commands<Wry> {
         cloud_restorable_user_games,
         cloud_privacy,
         cloud_set_private_session,
+        pictures_status,
+        pictures_choose_via_picker,
+        pictures_upload,
+        pictures_remove,
+        pictures_history,
+        pictures_pick,
     ]
 }
 
@@ -1310,6 +1317,75 @@ pub(crate) async fn cloud_set_private_session(
     on: bool,
 ) -> IpcResult<PrivacyState> {
     ipc(core.cloud().set_private_session(on).await)
+}
+
+/// The profile picture section ([ADR 0090] § Pictures): whether it shows (`available`: an
+/// `active` account whose server keeps pictures), the absolute path of the local picture for the
+/// asset protocol (`null` without one), whether a change waits for the server, and
+/// `avatar_updated_at`. `profile-changed` tells the UI to call it again.
+///
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[tauri::command]
+pub(crate) async fn pictures_status(core: State<'_, Core>) -> IpcResult<PicturesStatus> {
+    ipc(core.cloud().pictures_status().await)
+}
+
+/// **Change…**: opens the native file picker over the window (JPEG, PNG, WebP and SVG files), and
+/// has the core read and check the picked file ([ADR 0014]). Returns the token for
+/// `pictures_upload`, the image's own width and height (the crop square is in these pixels) and
+/// a PNG preview as a `data:` URL; `null` when the user cancels or a picker is already open. The
+/// page never gets the path or the file's bytes. `pictures.too_large`,
+/// `pictures.unsupported_type`, `pictures.invalid`.
+///
+/// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+#[tauri::command]
+pub(crate) async fn pictures_choose_via_picker(
+    window: WebviewWindow<Wry>,
+    core: State<'_, Core>,
+) -> IpcResult<Option<PictureChoice>> {
+    let Some(path) = crate::picker::pick_picture_file(&window).await else {
+        return Ok(None);
+    };
+    ipc(core.cloud().pictures_choose(path).await.map(Some))
+}
+
+/// Uploads the picked file with its crop square (`x`, `y`, `size` in the image's own pixels;
+/// clamped into the image). When the server cannot be reached, the change applies locally and
+/// waits in the outbox. `pictures.choice_expired` (no pick, a newer one, or over 10 minutes),
+/// `pictures.unavailable`, `pictures.upload_not_allowed`, `pictures.too_large`,
+/// `pictures.unsupported_type`, `pictures.invalid`, the `cloud.*` codes.
+#[tauri::command]
+pub(crate) async fn pictures_upload(
+    core: State<'_, Core>,
+    token: String,
+    crop: PictureCrop,
+) -> IpcResult<()> {
+    ipc(core.cloud().pictures_upload(&token, crop).await)
+}
+
+/// **Remove**: no picture. When the server cannot be reached, the removal applies locally and
+/// waits in the outbox. `pictures.unavailable`, `pictures.upload_not_allowed`, the `cloud.*`
+/// codes.
+#[tauri::command]
+pub(crate) async fn pictures_remove(core: State<'_, Core>) -> IpcResult<()> {
+    ipc(core.cloud().pictures_remove().await)
+}
+
+/// The server's picture history, newest first (at most 5), each with a 128-pixel PNG preview as a
+/// `data:` URL and whether it is current. Needs the server: `cloud.unreachable`,
+/// `cloud.bad_response`, `pictures.unavailable`.
+#[tauri::command]
+pub(crate) async fn pictures_history(core: State<'_, Core>) -> IpcResult<Vec<PictureHistoryItem>> {
+    ipc(core.cloud().pictures_history().await)
+}
+
+/// Makes a picture of the history current. When the server cannot be reached, a picture of the
+/// last `pictures_history` read applies locally and waits in the outbox; another one is
+/// `cloud.unreachable`. `pictures.not_found`, `pictures.unavailable`,
+/// `pictures.upload_not_allowed`.
+#[tauri::command]
+pub(crate) async fn pictures_pick(core: State<'_, Core>, id: uuid::Uuid) -> IpcResult<()> {
+    ipc(core.cloud().pictures_pick(id).await)
 }
 
 #[cfg(test)]

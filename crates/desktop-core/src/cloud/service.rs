@@ -287,6 +287,8 @@ pub(super) struct Inner {
     recovery: Mutex<Option<Recovery>>,
     /// The presence task ([`Cloud::start_presence`]).
     presence: PresenceShared,
+    /// The profile picture's state ([`super::pictures`]).
+    pictures: super::pictures::PicturesShared,
 }
 
 /// What [`Cloud::prepare`] found out before the dialog.
@@ -358,6 +360,7 @@ impl Cloud {
                 data_folder,
                 recovery: Mutex::default(),
                 presence: PresenceShared::default(),
+                pictures: super::pictures::PicturesShared::default(),
             }),
         }
     }
@@ -425,6 +428,16 @@ impl Cloud {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    /// The picture state: the latest pick and the cached history.
+    pub(super) fn pictures_shared(&self) -> &super::pictures::PicturesShared {
+        &self.inner.pictures
+    }
+
+    /// The local user of this install.
+    pub(super) fn local_user(&self) -> LocalUserId {
+        self.inner.local_user_id
     }
 
     /// The account of this install, if any.
@@ -852,6 +865,10 @@ impl Cloud {
         })
         .await;
         let (id, queued) = stored?;
+        if replace.is_some() {
+            // Another user's account: the picture was the old user's ([ADR 0090] § Pictures).
+            self.forget_picture().await;
+        }
         if let Some(old) = replace
             && let Err(error) = self
                 .inner
@@ -973,7 +990,8 @@ impl Cloud {
 
     /// **Forget server** ([ADR 0044]): only while disconnected or `needs_reauth`, and after the
     /// user approves `confirmer`'s native dialog, which names the server and the waiting
-    /// changes. Deletes the account with its mappings and outbox, and its stored token.
+    /// changes. Deletes the account with its mappings and outbox, and its stored token, and the
+    /// local profile picture with its time and its pending original ([ADR 0090] § Pictures).
     ///
     /// # Errors
     ///
@@ -981,6 +999,7 @@ impl Cloud {
     /// (the row is gone all the same).
     ///
     /// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+    /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
     pub async fn forget<C: BackupConfirmer>(&self, confirmer: &C) -> CoreResult<ForgetOutcome> {
         let account = self.require_account().await?;
         if account.status == AccountStatus::Active {
@@ -1007,6 +1026,8 @@ impl Cloud {
         .await?;
         self.clear_access();
         self.pairing().pending = None;
+        // The picture is the profile of that server's user ([ADR 0090] § Pictures).
+        self.forget_picture().await;
         let cleared = self
             .inner
             .secrets

@@ -14,6 +14,7 @@
 //! - [`backups`]: the cloud backups switches and the existing snapshots ([ADR 0067]).
 //! - [`restore`]: the server snapshots of a game, and the cloud restore ([ADR 0068]).
 //! - [`proxy`]: the server's SGDB proxy as an `SgdbSource`.
+//! - [`pictures`]: the profile picture, its image pipeline and its sync ([ADR 0090]).
 //!
 //! The repositories have no network. Every function takes the caller's connection, so that a
 //! change and its outbox row commit in one transaction:
@@ -27,6 +28,7 @@
 //! [ADR 0044]: ../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 //! [ADR 0045]: ../../../docs/decisions/0045-game-identity-and-mapping.md
 //! [ADR 0047]: ../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+//! [ADR 0090]: ../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 //! [ADR 0068]: ../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
 //! [ADR 0090]: ../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 //! [ADR 0067]: ../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
@@ -38,6 +40,7 @@ pub mod identify;
 pub(crate) mod loopback;
 pub mod mapping;
 pub mod outbox;
+pub mod pictures;
 pub(crate) mod pkce;
 pub(crate) mod presence;
 pub mod proxy;
@@ -78,6 +81,7 @@ pub use self::backups::ExistingSnapshots;
 pub use self::identify::{GameCandidates, MapChoice, MapOutcome, UnidentifiedGame};
 pub use self::mapping::GameMapping;
 pub use self::outbox::{Jitter, OutboxEntry, OutboxKind, SystemJitter};
+pub use self::pictures::{PictureChoice, PictureFormat, PictureHistoryItem, PicturesStatus};
 pub use self::proxy::CloudSgdb;
 pub use self::rejections::{MAX_REJECTIONS_PER_ACCOUNT, Rejection};
 pub use self::restore::{CLOUD_SNAPSHOTS_PAGE, CloudRestored, CloudSnapshot, CloudSnapshotPage};
@@ -87,6 +91,8 @@ pub use self::service::{
 pub use self::sync::CloudRejection;
 pub use self::sync::privacy::PrivacyState;
 pub use self::url::{ServerUrl, normalize};
+/// The crop square of a picture upload, in the image's own pixels.
+pub use protocol::PictureCrop;
 /// One of the user's games on the server, as the identify commands return it.
 pub use protocol::UserGame;
 

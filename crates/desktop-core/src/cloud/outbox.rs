@@ -18,6 +18,7 @@
 //! | the global switch turns on                    | `snapshot.upload` | that account: the newest snapshot of each game ([`newest_snapshots`]) |
 //! | the cloud backups modal is answered **Upload** | `snapshot.upload` | that account: the existing snapshots ([ADR 0067]) |
 //! | the private session toggle while the server cannot be reached | `privacy.update` | that account (`active`, `social`); `entity_id` is the account's ID |
+//! | a picture change that the server cannot take now | `profile.update` | the `active` account with `pictures` (`cloud::pictures`) |
 //!
 //! Running sessions never go in. A session of a soft-deleted game does: it waits until the game is
 //! mapped. The payload of the M6 kinds is `NULL`: the worker reads the row at send time, so the
@@ -52,8 +53,7 @@ use crate::error::CoreResult;
 use crate::ids::{CloudAccountId, GameId, OutboxEntryId, SessionId, SnapshotId};
 use crate::model::Timestamp;
 
-/// What an outbox row asks the worker to do. A later task adds `profile.update`; the table
-/// already allows it.
+/// What an outbox row asks the worker to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "TEXT")]
 pub enum OutboxKind {
@@ -83,6 +83,15 @@ pub enum OutboxKind {
     #[serde(rename = "privacy.update")]
     #[sqlx(rename = "privacy.update")]
     PrivacyUpdate,
+    /// Send the local user's (`entity_id`) picture change that the server could not take at
+    /// once ([ADR 0090] § Pictures). The payload is `{ "action": "upload", "content_type",
+    /// "crop" }`, `{ "action": "pick", "picture_id" }` or `{ "action": "remove" }`, replaced by
+    /// the newest change; an upload's original waits in `<data>/cloud/pending-picture`.
+    ///
+    /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+    #[serde(rename = "profile.update")]
+    #[sqlx(rename = "profile.update")]
+    ProfileUpdate,
 }
 
 impl OutboxKind {
@@ -95,6 +104,7 @@ impl OutboxKind {
             Self::GameResolve => "game.resolve",
             Self::SnapshotUpload => "snapshot.upload",
             Self::PrivacyUpdate => "privacy.update",
+            Self::ProfileUpdate => "profile.update",
         }
     }
 }

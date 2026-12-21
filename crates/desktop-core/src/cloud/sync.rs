@@ -24,6 +24,8 @@
 //! 6. Snapshot uploads, oldest snapshot first, one blob at a time, within a time budget
 //!    ([`upload`], [ADR 0068]). A `403` for the permission or the quota pauses the uploads on the
 //!    account instead of failing a row; the other steps are not affected.
+//! 7. The profile picture, only with `server-info.pictures`: a waiting `profile.update` row, then
+//!    the comparison of the times (`picture`, [ADR 0090] § Pictures).
 //!
 //! The access token comes from [`Cloud::access_token`] only when there is something to send.
 //! Every call goes through [`Cloud::api`]: a `401` refreshes once and retries once, and a refresh
@@ -67,6 +69,7 @@ use super::outbox::{self, OutboxKind};
 use super::url::ServerUrl;
 use super::{Cloud, mapping, rejections};
 
+mod picture;
 pub mod privacy;
 mod upload;
 
@@ -843,7 +846,8 @@ impl Cloud {
         let mut conn = self.pool().acquire().await?;
         let now = db::now();
         Ok(has_sendable(&mut conn, account, now).await?
-            || upload::has_due_upload(&mut conn, account, now).await?)
+            || upload::has_due_upload(&mut conn, account, now).await?
+            || super::pictures::has_due_row(&mut conn, account, now).await?)
     }
 
     async fn next_wake(&self, account: CloudAccountId) -> Option<Duration> {
@@ -873,6 +877,7 @@ impl Cloud {
         self.tombstone_step(account, context).await?;
         self.upsert_step(account, context).await?;
         self.upload_step(account.id, trigger, context).await?;
+        self.picture_step(account, context).await?;
         Ok(())
     }
 

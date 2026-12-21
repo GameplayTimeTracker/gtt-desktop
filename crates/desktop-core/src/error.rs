@@ -241,6 +241,70 @@ impl CloudFailure {
     }
 }
 
+/// Why a profile picture change failed ([ADR 0090] § Pictures). The second part of a
+/// `pictures.*` code; the first three are the server's own codes for the same failures.
+///
+/// [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PictureFailure {
+    /// The file is not a PNG, JPEG, WebP or SVG image (by its bytes), or the server says so
+    /// (`415`).
+    UnsupportedType,
+    /// The image is damaged, a side is 0 or over 8192 pixels, or an SVG breaks a limit; or the
+    /// server says so (`422`).
+    Invalid,
+    /// The file is over 10 MiB, an SVG over 1 MiB, or the server says so (`413`).
+    TooLarge,
+    /// The server does not let this PC change the picture (`403 devices.upload_not_allowed`).
+    UploadNotAllowed,
+    /// The picked file is no longer kept: no pick, a newer pick, or over 10 minutes ago.
+    ChoiceExpired,
+    /// The server has no such picture in the history (`404`).
+    NotFound,
+    /// No account is connected with a server that keeps pictures.
+    Unavailable,
+}
+
+impl PictureFailure {
+    /// The name used in error codes.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedType => "unsupported_type",
+            Self::Invalid => "invalid",
+            Self::TooLarge => "too_large",
+            Self::UploadNotAllowed => "upload_not_allowed",
+            Self::ChoiceExpired => "choice_expired",
+            Self::NotFound => "not_found",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// The text for the user.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::UnsupportedType => {
+                "This file type is not supported. Use a JPEG, PNG, WebP or SVG file"
+            }
+            Self::Invalid => {
+                "The image cannot be used: it is damaged, or larger than 8192×8192 pixels"
+            }
+            Self::TooLarge => "The file is larger than 10 MiB (an SVG file: 1 MiB)",
+            Self::UploadNotAllowed => "The server does not allow this PC to change the picture",
+            Self::ChoiceExpired => "Choose the file again",
+            Self::NotFound => "The server no longer has this picture",
+            Self::Unavailable => "The server of this PC does not keep profile pictures",
+        }
+    }
+}
+
+impl From<PictureFailure> for CoreError {
+    fn from(failure: PictureFailure) -> Self {
+        Self::Pictures { failure }
+    }
+}
+
 /// An error from the desktop core.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -310,6 +374,10 @@ pub enum CoreError {
         failure: CloudFailure,
         details: Option<serde_json::Value>,
     },
+
+    /// A profile picture change failed ([`PictureFailure`]). The message is a fixed text.
+    #[error("{}", failure.message())]
+    Pictures { failure: PictureFailure },
 
     /// The launcher could not start a game. `details` names the launch config
     /// (`launch_config_id`), or the game (`game_id`) for [`LaunchFailure::NoLaunchConfig`]. The
@@ -505,6 +573,7 @@ impl CoreError {
             Self::GameNotDeleted { .. } => "game.not_deleted".to_owned(),
             Self::CloudAccountExists => "cloud.account_exists".to_owned(),
             Self::Cloud { failure, .. } => format!("cloud.{}", failure.as_str()),
+            Self::Pictures { failure } => format!("pictures.{}", failure.as_str()),
             Self::Launch { failure, .. } => format!("launcher.{}", failure.as_str()),
             Self::ReadOnly { entity, .. } => format!("{}.read_only", entity.as_str()),
             Self::Database(_) => "internal.database".to_owned(),
@@ -924,6 +993,20 @@ mod tests {
             ),
             (BackupFailure::RootRejected, "backups.root_rejected"),
             (BackupFailure::MoveFailed, "backups.move_failed"),
+        ] {
+            cases.push((CoreError::from(failure), code));
+        }
+        for (failure, code) in [
+            (PictureFailure::UnsupportedType, "pictures.unsupported_type"),
+            (PictureFailure::Invalid, "pictures.invalid"),
+            (PictureFailure::TooLarge, "pictures.too_large"),
+            (
+                PictureFailure::UploadNotAllowed,
+                "pictures.upload_not_allowed",
+            ),
+            (PictureFailure::ChoiceExpired, "pictures.choice_expired"),
+            (PictureFailure::NotFound, "pictures.not_found"),
+            (PictureFailure::Unavailable, "pictures.unavailable"),
         ] {
             cases.push((CoreError::from(failure), code));
         }

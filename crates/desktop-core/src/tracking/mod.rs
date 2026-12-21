@@ -323,7 +323,8 @@ async fn supervise(
                     | CoreEvent::BackupsChanged(_)
                     | CoreEvent::BackupProgress(_)
                     | CoreEvent::CloudSyncChanged(_)
-                    | CoreEvent::PrivacyChanged(_),
+                    | CoreEvent::PrivacyChanged(_)
+                    | CoreEvent::ProfileChanged(_),
                 ) => {}
                 Err(RecvError::Lagged(missed)) => {
                     tracing::info!(missed, "tracking missed core events; reloading its settings and matchers");

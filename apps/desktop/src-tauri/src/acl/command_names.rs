@@ -102,4 +102,10 @@ pub const COMMANDS: &[&str] = &[
     "cloud_restorable_user_games",
     "cloud_privacy",
     "cloud_set_private_session",
+    "pictures_status",
+    "pictures_choose_via_picker",
+    "pictures_upload",
+    "pictures_remove",
+    "pictures_history",
+    "pictures_pick",
 ];

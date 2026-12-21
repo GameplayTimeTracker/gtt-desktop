@@ -284,6 +284,9 @@ impl Core {
         );
         // The presence task takes it at its start ([ADR 0090] § Presence, Restarts).
         cloud.keep_recovery(recovery);
+        if let Some(images) = &images {
+            cloud.set_picture_root(images.root().to_path_buf());
+        }
         let assets = Assets::new(
             pool.clone(),
             events.clone(),

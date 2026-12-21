@@ -96,6 +96,14 @@ pub(crate) struct CloudSyncChangedEvent(core_events::CloudSyncChanged);
 #[tauri_specta(event_name = "privacy-changed")]
 pub(crate) struct PrivacyChangedEvent(core_events::PrivacyChanged);
 
+/// `profile-changed`: the profile picture changed, here or from the server, or its waiting change
+/// was sent. The UI calls `pictures_status`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(transparent)]
+#[specta(transparent)]
+#[tauri_specta(event_name = "profile-changed")]
+pub(crate) struct ProfileChangedEvent(core_events::ProfileChanged);
+
 /// `core-resync`: events were missed. Reload everything: running sessions, games and settings.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "core-resync")]
@@ -116,6 +124,7 @@ pub(crate) fn collect() -> Events {
         crate::updater::UpdateStatus,
         CloudSyncChangedEvent,
         PrivacyChangedEvent,
+        ProfileChangedEvent,
     ]
 }
 
@@ -163,6 +172,7 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::BackupProgress(payload) => BackupProgressEvent(payload).emit(app),
         CoreEvent::CloudSyncChanged(payload) => CloudSyncChangedEvent(payload).emit(app),
         CoreEvent::PrivacyChanged(payload) => PrivacyChangedEvent(payload).emit(app),
+        CoreEvent::ProfileChanged(payload) => ProfileChangedEvent(payload).emit(app),
     };
     if let Err(error) = result {
         tracing::warn!(event = event.name(), %error, "cannot send an event to the webview");
@@ -201,6 +211,7 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::ThemeChanged(_) => window::apply_theme(app).await,
         CoreEvent::AssetsChanged(_)
         | CoreEvent::BackupsChanged(_)
-        | CoreEvent::BackupProgress(_) => {}
+        | CoreEvent::BackupProgress(_)
+        | CoreEvent::ProfileChanged(_) => {}
     }
 }

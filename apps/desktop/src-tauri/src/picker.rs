@@ -157,6 +157,34 @@ pub(crate) async fn pick_image_file(
     }
 }
 
+/// Lets the user pick a profile picture (**Change…**, [ADR 0089] § 1), in a picker that is modal
+/// to `window` and shows JPEG, PNG, WebP and SVG files. The same rules as [`pick_game_file`]: the
+/// page sets no option, one picker at a time, `None` on cancel. The core reads and checks the
+/// file; its path never reaches the page.
+///
+/// [ADR 0089]: ../../../../docs/decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+pub(crate) async fn pick_picture_file(window: &WebviewWindow<Wry>) -> Option<PathBuf> {
+    let _guard = begin()?;
+    let builder = window
+        .dialog()
+        .file()
+        .set_title("Choose a profile picture")
+        .set_parent(window)
+        .add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "svg"]);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.ok().flatten()?;
+    match picked.into_path() {
+        Ok(path) => Some(path),
+        Err(error) => {
+            tracing::warn!(%error, "the picker returned no local path");
+            None
+        }
+    }
+}
+
 /// Lets the user choose where to save a JSON export (`transfer_export_via_picker`), in a save
 /// dialog that is modal to `window`. It offers `file_name` (`gtt-export-<UTC date>.json`, from the
 /// core) and shows JSON files. The page sets no option.

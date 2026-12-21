@@ -416,9 +416,15 @@ impl CloudClient {
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|value| value.to_str().ok())
             .and_then(ContentRange::parse);
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         Ok(Download {
             status: status.as_u16(),
             content_length: response.content_length(),
+            content_type,
             content_range,
             response,
             stall,
@@ -433,6 +439,8 @@ pub(crate) struct Download {
     pub(crate) status: u16,
     /// `Content-Length`, when the server sent it.
     pub(crate) content_length: Option<u64>,
+    /// `Content-Type`, when the server sent one that is text (the picture downloads check it).
+    pub(crate) content_type: Option<String>,
     /// `Content-Range` of a `206`, when it parses.
     pub(crate) content_range: Option<ContentRange>,
     response: reqwest::Response,

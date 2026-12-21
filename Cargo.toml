@@ -71,6 +71,10 @@ zeroize = "1.9.2"
 # PNG, JPEG, WebP and ICO (ICO needs `bmp` for its BMP entries; the core never decodes a standalone
 # BMP). No `rayon`, no AVIF, TIFF, GIF or EXR decoders: every decoder is attack surface.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+# Rasterizes the SVG profile pictures (ADR 0089 § 1, ADR 0090 § Pictures); re-exports usvg, roxmltree and tiny-skia.
+# No default features: no text (so no font database and no font parser), no system fonts, no memory-mapped fonts,
+# no SVGZ (no gzip bomb) and no raster images (an image inside an SVG is never decoded). The server's version.
+resvg = { version = "0.50.0", default-features = false }
 # PE resources, for the icon of an `.exe`. No `mmap`: the core reads only the headers and the
 # resource section into memory, with caps.
 pelite = { version = "0.10.0", default-features = false, features = ["std"] }

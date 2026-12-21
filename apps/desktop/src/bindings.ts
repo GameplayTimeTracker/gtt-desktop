@@ -488,6 +488,53 @@ export const commands = {
 	 * `cloud.server_error`.
 	 */
 	cloudSetPrivateSession: (on: boolean, options?: InvokeOptions) => typedError<PrivacyState_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_set_private_session", { on }, options)),
+	/**
+	 * The profile picture section ([ADR 0090] § Pictures): whether it shows (`available`: an
+	 * `active` account whose server keeps pictures), the absolute path of the local picture for the
+	 * asset protocol (`null` without one), whether a change waits for the server, and
+	 * `avatar_updated_at`. `profile-changed` tells the UI to call it again.
+	 * 
+	 * [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+	 */
+	picturesStatus: (options?: InvokeOptions) => typedError<PicturesStatus_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("pictures_status", undefined, options)),
+	/**
+	 * **Change…**: opens the native file picker over the window (JPEG, PNG, WebP and SVG files), and
+	 * has the core read and check the picked file ([ADR 0014]). Returns the token for
+	 * `pictures_upload`, the image's own width and height (the crop square is in these pixels) and
+	 * a PNG preview as a `data:` URL; `null` when the user cancels or a picker is already open. The
+	 * page never gets the path or the file's bytes. `pictures.too_large`,
+	 * `pictures.unsupported_type`, `pictures.invalid`.
+	 * 
+	 * [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
+	 */
+	picturesChooseViaPicker: (options?: InvokeOptions) => typedError<PictureChoice | null, ErrorPayload_Serialize>(__TAURI_INVOKE("pictures_choose_via_picker", undefined, options)),
+	/**
+	 * Uploads the picked file with its crop square (`x`, `y`, `size` in the image's own pixels;
+	 * clamped into the image). When the server cannot be reached, the change applies locally and
+	 * waits in the outbox. `pictures.choice_expired` (no pick, a newer one, or over 10 minutes),
+	 * `pictures.unavailable`, `pictures.upload_not_allowed`, `pictures.too_large`,
+	 * `pictures.unsupported_type`, `pictures.invalid`, the `cloud.*` codes.
+	 */
+	picturesUpload: (token: string, crop: PictureCrop, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("pictures_upload", { token, crop }, options)),
+	/**
+	 * **Remove**: no picture. When the server cannot be reached, the removal applies locally and
+	 * waits in the outbox. `pictures.unavailable`, `pictures.upload_not_allowed`, the `cloud.*`
+	 * codes.
+	 */
+	picturesRemove: (options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("pictures_remove", undefined, options)),
+	/**
+	 * The server's picture history, newest first (at most 5), each with a 128-pixel PNG preview as a
+	 * `data:` URL and whether it is current. Needs the server: `cloud.unreachable`,
+	 * `cloud.bad_response`, `pictures.unavailable`.
+	 */
+	picturesHistory: (options?: InvokeOptions) => typedError<PictureHistoryItem[], ErrorPayload_Serialize>(__TAURI_INVOKE("pictures_history", undefined, options)),
+	/**
+	 * Makes a picture of the history current. When the server cannot be reached, a picture of the
+	 * last `pictures_history` read applies locally and waits in the outbox; another one is
+	 * `cloud.unreachable`. `pictures.not_found`, `pictures.unavailable`,
+	 * `pictures.upload_not_allowed`.
+	 */
+	picturesPick: (id: string, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("pictures_pick", { id }, options)),
 };
 
 /** Events */
@@ -499,6 +546,7 @@ export const events = {
 	coreResync: makeEvent<CoreResync, CoreResync>("core-resync"),
 	gamesChanged: makeEvent<GamesChangedEvent, GamesChangedEvent>("games-changed"),
 	privacyChanged: makeEvent<PrivacyChangedEvent_Serialize, PrivacyChangedEvent_Deserialize>("privacy-changed"),
+	profileChanged: makeEvent<ProfileChangedEvent_Serialize, ProfileChangedEvent_Deserialize>("profile-changed"),
 	sessionEnded: makeEvent<SessionEndedEvent, SessionEndedEvent>("session-ended"),
 	sessionStarted: makeEvent<SessionStartedEvent, SessionStartedEvent>("session-started"),
 	settingsChanged: makeEvent<SettingsChangedEvent, SettingsChangedEvent>("settings-changed"),
@@ -2332,6 +2380,74 @@ export type PathIssue =
 /**  The program was not in the import review: the library changed while the review was open. */
 "not_reviewed";
 
+/**  A picked file, ready for the crop step (`pictures_choose`). */
+export type PictureChoice = {
+	/**  Names the pick in `pictures_upload`. */
+	token: string,
+	/**
+	 *  The image's own width in pixels: after the EXIF orientation, an SVG's intrinsic size. The
+	 *  crop square is in these pixels.
+	 */
+	width: number,
+	height: number,
+	/**  A PNG of at most 1024 pixels on the longer side, as a `data:image/png;base64,` URL. */
+	preview: string,
+	format: PictureFormat,
+};
+
+/**
+ *  The crop square of an upload, in pixels of the image as it is shown: after the EXIF orientation, and for an SVG in
+ *  its intrinsic size. A square that reaches past the image is moved into it and shrunk to fit, not refused.
+ */
+export type PictureCrop = {
+	/**  The left edge. */
+	x: number,
+	/**  The top edge. */
+	y: number,
+	/**  The side of the square; at least 1. */
+	size: number,
+};
+
+/**  The format of a picked picture, from its bytes. */
+export type PictureFormat = "png" | "jpeg" | "webp" | "svg";
+
+/**  A picture of the server's history (`pictures_history`). */
+export type PictureHistoryItem = {
+	id: string,
+	created_at: number,
+	/**  The server's current picture. */
+	current: boolean,
+	/**  A 128-pixel PNG as a `data:image/png;base64,` URL. */
+	preview: string,
+};
+
+/**  The picture section's state (`pictures_status`). */
+export type PicturesStatus = PicturesStatus_Serialize | PicturesStatus_Deserialize;
+
+/**  The picture section's state (`pictures_status`). */
+export type PicturesStatus_Deserialize = {
+	/**  The account is connected (`active`) and its server keeps pictures: the section shows. */
+	available: boolean,
+	/**  The absolute path of the local picture, for the asset protocol; `None` without one. */
+	picture_file?: string | null,
+	/**  A change waits for the server. */
+	pending: boolean,
+	/**  `local_users.avatar_updated_at`. */
+	updated_at?: number | null,
+};
+
+/**  The picture section's state (`pictures_status`). */
+export type PicturesStatus_Serialize = {
+	/**  The account is connected (`active`) and its server keeps pictures: the section shows. */
+	available: boolean,
+	/**  The absolute path of the local picture, for the asset protocol; `None` without one. */
+	picture_file: string | null,
+	/**  A change waits for the server. */
+	pending: boolean,
+	/**  `local_users.avatar_updated_at`. */
+	updated_at: number | null,
+};
+
 /**
  *  `privacy-changed`: the privacy state changed (the toggle, a sync run, the server's `social`
  *  flag). The payload is what `cloud_privacy` returns.
@@ -2395,6 +2511,54 @@ export type PrivacyState_Serialize = {
 	until: number | null,
 	/**  A `privacy.update` row waits for the server. */
 	pending: boolean,
+};
+
+/**
+ *  `profile-changed`: the profile picture changed, on this PC or from the server, or its change
+ *  waits for the server or was sent ([ADR 0090] § Pictures). The UI calls `pictures_status`.
+ * 
+ *  [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+ */
+export type ProfileChanged = ProfileChanged_Serialize | ProfileChanged_Deserialize;
+
+/**
+ *  `profile-changed`: the profile picture changed, here or from the server, or its waiting change
+ *  was sent. The UI calls `pictures_status`.
+ */
+export type ProfileChangedEvent = ProfileChangedEvent_Serialize | ProfileChangedEvent_Deserialize;
+
+/**
+ *  `profile-changed`: the profile picture changed, here or from the server, or its waiting change
+ *  was sent. The UI calls `pictures_status`.
+ */
+export type ProfileChangedEvent_Deserialize = ProfileChanged_Deserialize;
+
+/**
+ *  `profile-changed`: the profile picture changed, here or from the server, or its waiting change
+ *  was sent. The UI calls `pictures_status`.
+ */
+export type ProfileChangedEvent_Serialize = ProfileChanged_Serialize;
+
+/**
+ *  `profile-changed`: the profile picture changed, on this PC or from the server, or its change
+ *  waits for the server or was sent ([ADR 0090] § Pictures). The UI calls `pictures_status`.
+ * 
+ *  [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+ */
+export type ProfileChanged_Deserialize = {
+	/**  `local_users.avatar_updated_at` after the change. */
+	updated_at?: number | null,
+};
+
+/**
+ *  `profile-changed`: the profile picture changed, on this PC or from the server, or its change
+ *  waits for the server or was sent ([ADR 0090] § Pictures). The UI calls `pictures_status`.
+ * 
+ *  [ADR 0090]: ../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+ */
+export type ProfileChanged_Serialize = {
+	/**  `local_users.avatar_updated_at` after the change. */
+	updated_at: number | null,
 };
 
 /**  What `games_purge_via_dialog` did. */
