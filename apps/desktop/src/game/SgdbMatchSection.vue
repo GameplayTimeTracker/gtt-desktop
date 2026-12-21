@@ -3,10 +3,10 @@
 // the page never sets it by itself: the user searches, picks one result, and reads the wrong-pick warning before
 // the page calls `assets_set_sgdb_id`. A refresh by name never stores an ID. Shown only when an API key is saved or
 // the cloud account's server has the SGDB proxy on.
+import { ConfirmDialog } from '@gtt/ui/components'
 import CheckIcon from '@gtt/ui/icons/check.svg?component'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
-import XIcon from '@gtt/ui/icons/x.svg?component'
-import { nextTick, ref, useId } from 'vue'
+import { ref, useId } from 'vue'
 import { commands, type SgdbCandidate_Serialize as Candidate } from '../bindings'
 import { toIpcError, unwrap } from '../ipc'
 import type { GameDetail } from '../models'
@@ -31,8 +31,6 @@ const busy = ref<string | null>(null)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
 
-const confirmButton = ref<HTMLButtonElement | null>(null)
-
 const describe = (candidate: Candidate): string =>
   candidate.year === null ? candidate.name : `${candidate.name} (${candidate.year})`
 
@@ -51,12 +49,11 @@ async function search(): Promise<void> {
   }
 }
 
-async function choose(candidate: Candidate): Promise<void> {
+/** Opens the confirmation modal, with the warning (ADR 0093). */
+function choose(candidate: Candidate): void {
   error.value = null
   notice.value = null
   pending.value = candidate
-  await nextTick()
-  confirmButton.value?.focus()
 }
 
 async function confirm(): Promise<void> {
@@ -141,7 +138,8 @@ async function removeMatch(): Promise<void> {
 
     <p v-if="busy" class="muted" role="status">{{ busy }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <!-- While the confirmation is open, it shows the error itself. -->
+    <p v-if="error && !pending" class="alert" role="alert">{{ error }}</p>
 
     <p v-if="results !== null && results.length === 0" class="muted" role="status">
       SteamGridDB found no game with this name.
@@ -167,7 +165,16 @@ async function removeMatch(): Promise<void> {
       </li>
     </ul>
 
-    <div v-if="pending" class="confirm" role="group" aria-label="Confirm the SteamGridDB match">
+    <ConfirmDialog
+      v-if="pending"
+      title="Use this SteamGridDB match?"
+      confirm-label="Confirm match"
+      :icon="CheckIcon"
+      :busy="busy !== null"
+      :error="error"
+      @confirm="confirm"
+      @cancel="pending = null"
+    >
       <p>
         Use <strong>{{ describe(pending) }}</strong> as the SteamGridDB match for “{{ game.name }}”?
       </p>
@@ -176,28 +183,7 @@ async function removeMatch(): Promise<void> {
         <input :id="ids.download" v-model="alsoDownload" type="checkbox" />
         <label :for="ids.download">Also download its icon and hero image</label>
       </div>
-      <div class="form-actions">
-        <button
-          ref="confirmButton"
-          type="button"
-          class="btn btn--positive"
-          :disabled="busy !== null"
-          @click="confirm"
-        >
-          <CheckIcon class="icon" />
-          Confirm match
-        </button>
-        <button
-          type="button"
-          class="btn btn--quiet"
-          :disabled="busy !== null"
-          @click="pending = null"
-        >
-          <XIcon class="icon" />
-          Choose another
-        </button>
-      </div>
-    </div>
+    </ConfirmDialog>
   </section>
 </template>
 
@@ -231,16 +217,6 @@ async function removeMatch(): Promise<void> {
 .meta {
   display: flex;
   gap: 0.5rem;
-}
-
-.confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  padding: 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-background);
 }
 
 .check {

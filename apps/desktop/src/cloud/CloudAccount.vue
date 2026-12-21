@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ConfirmDialog } from '@gtt/ui/components'
 import { computed, ref, useId } from 'vue'
 import { commands, type CloudStatus_Serialize as CloudStatus } from '../bindings'
 import { formatRelative } from '../format'
@@ -212,28 +213,24 @@ async function forget(): Promise<void> {
       <ConnectForm change-address label="Sign in at the new address" @done="urlChanged" />
     </div>
 
-    <div v-if="confirmingDisconnect" class="confirm" role="group" aria-label="Confirm">
+    <ConfirmDialog
+      v-if="confirmingDisconnect"
+      :title="`Disconnect from ${status.server_url}?`"
+      confirm-label="Disconnect"
+      negative
+      :busy="busy"
+      :error="error"
+      @confirm="disconnect"
+      @cancel="confirmingDisconnect = false"
+    >
       <p>
-        Disconnect from {{ status.server_url }}? GTT stops uploading sessions. Your sessions, the
-        game mappings and the {{ waiting }} stay on this computer.
+        GTT stops uploading sessions. Your sessions, the game mappings and the {{ waiting }} stay on
+        this computer.
       </p>
-      <div class="form-actions">
-        <button type="button" class="btn btn--negative" :disabled="busy" @click="disconnect">
-          Disconnect
-        </button>
-        <button
-          type="button"
-          class="btn btn--quiet"
-          :disabled="busy"
-          @click="confirmingDisconnect = false"
-        >
-          Cancel
-        </button>
-      </div>
-    </div>
+    </ConfirmDialog>
 
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <p v-if="error && !confirmingDisconnect" class="alert" role="alert">{{ error }}</p>
   </div>
 </template>
 
@@ -264,15 +261,6 @@ async function forget(): Promise<void> {
   overflow-wrap: anywhere;
 }
 .banner,
-.confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  padding: 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-background);
-}
 .toggle__row {
   display: flex;
   align-items: center;

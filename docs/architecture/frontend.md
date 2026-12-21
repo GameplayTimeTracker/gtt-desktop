@@ -243,7 +243,7 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
 - **Connected.** The server address, the display name, the status, "N changes waiting" and the last sync, **Sync
   now**, a toggle for session sync, **Upload all history**, **Change address** (`https` only; a new pairing, so the
   user signs in again in the browser, with a native dialog that names the old and the new server), and
-  **Disconnect**, with a confirmation in the page (it keeps every waiting change). A refresh token in the fallback file
+  **Disconnect**, after the confirmation modal (it keeps every waiting change). A refresh token in the fallback file
   shows the same warning as the SGDB key.
 - **Profile picture** (`ProfilePictureSection`; [ADR 0090] § Pictures). It shows below the account, only while
   `pictures_status` says `available`. It shows the local picture as an asset URL of `picture_file` (or the initial of

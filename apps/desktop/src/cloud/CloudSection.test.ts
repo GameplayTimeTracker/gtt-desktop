@@ -246,8 +246,10 @@ describe('the account', () => {
     await button('Cancel').trigger('click')
     expect(commands.cloudDisconnect).not.toHaveBeenCalled()
     await button('Disconnect').trigger('click')
-    const buttons = [...document.querySelectorAll('.confirm button')]
-    ;(buttons[0] as HTMLButtonElement).click()
+    // The confirmation modal (ADR 0093) has its own Disconnect.
+    await button('Disconnect', document.querySelector<HTMLElement>('[role="dialog"]')!).trigger(
+      'click',
+    )
     await flushPromises()
     expect(commands.cloudDisconnect).toHaveBeenCalled()
   })

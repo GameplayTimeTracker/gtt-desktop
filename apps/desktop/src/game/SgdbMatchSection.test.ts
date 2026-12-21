@@ -170,8 +170,8 @@ describe('choosing a match', () => {
     expect(matchText()).toContain(WARNING)
     expect(commands.assetsSetSgdbId).not.toHaveBeenCalled()
     expect(commands.assetsRefresh).not.toHaveBeenCalled()
-    // The safe next step has the focus.
-    expect(document.activeElement).toBe(button('Confirm match').element)
+    // The confirmation modal starts on Cancel (ADR 0093).
+    expect(document.activeElement).toBe(button('Cancel').element)
   })
 
   it('applies the match after the confirmation, then downloads its images', async () => {
@@ -211,10 +211,10 @@ describe('choosing a match', () => {
     expect(commands.assetsSetSgdbId).toHaveBeenCalledWith('g1', 7)
   })
 
-  it('changes nothing when the user chooses another', async () => {
+  it('changes nothing when the user cancels', async () => {
     await open()
     await choose('Hades (2020)')
-    await button('Choose another').trigger('click')
+    await button('Cancel').trigger('click')
     expect(hasButton('Confirm match')).toBe(false)
     expect(matchText()).not.toContain(WARNING)
     expect(commands.assetsSetSgdbId).not.toHaveBeenCalled()
