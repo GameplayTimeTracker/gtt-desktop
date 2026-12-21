@@ -318,7 +318,7 @@ the other.
 
 ## Profile and settings
 
-- **Profile picture** (the server side is built in S3, the desktop side comes with D2, [ADR 0083], [ADR 0089],
+- **Profile picture** (built in S3 on the server and in D2 on the desktop, [ADR 0083], [ADR 0089],
   [ADR 0090]): last write wins, by `profile_picture_updated_at`, which the server sets at every change, an upload, a
   pick or a removal ([cloud.md § Profile pictures](cloud.md#profile-pictures)). The desktop syncs only when
   `server-info.pictures` is `true`.
@@ -359,8 +359,7 @@ the other.
     so without the boundary a game that started in a private session that ended a few seconds later would be written
     `public`.
 
-  Built on both sides; the desktop side in D2.
-- **Presence** (the server side is built in S2, the desktop side in D2): for each running game whose session
+- **Presence** (built in S2 on the server and in D2 on the desktop): for each running game whose session
   is public, the desktop sends `PUT /api/v1/presence/{local_game_id}` at the start and every 60 s, and `DELETE` at the
   end ([ADR 0072], [ADR 0075]). **A private run sends nothing**: a game whose session starts while the user is private
   sends no `PUT` and no `DELETE` for its whole run, and when the user turns private while a public game runs, the
@@ -382,8 +381,9 @@ the other.
 
 ## Failure matrix
 
-The server side of every row below is built (S1). The desktop (D1) behaves as the rows say; [ADR 0068] § The failure
-matrix, as built, and [ADR 0069] give the details.
+The server side of every row below is built (S1 to S3). The desktop behaves as the rows say: D1 for the sync rows
+([ADR 0068] § The failure matrix, as built, and [ADR 0069] give the details), and D2 for the privacy, picture and
+presence rows ([ADR 0090], [ADR 0091]).
 
 | Situation                                 | Behavior                                                                      |
 |-------------------------------------------|-------------------------------------------------------------------------------|
@@ -410,10 +410,11 @@ matrix, as built, and [ADR 0069] give the details.
 | A download that drops                     | Resume with one `Range` request, up to 3 times. A blob must arrive within 60 s plus its size at 64 KiB/s, else the restore fails with `cloud.unreachable` and stores nothing. |
 | A blob or manifest that fails a check     | `cloud.bad_response`. The restore stores nothing and deletes its temporary files. |
 | Mapping deleted on the server (`not_mapped`, `games.not_mapped`, or `404` on the commit) | Clear the local mapping and run game mapping again. The rows wait in the outbox. |
+| `403`, `415` or `422` on a `profile.update` | Drop the row into `sync_rejection`, delete its pending file and set `avatar_updated_at` to `NULL`, so the server's picture wins in the same run. |
 | `privacy.update` refused with a `4xx` other than `401`, `429` | Drop it into `sync_rejection`; the run then reads the server's settings. |
 | The private session toggle with no answer, `429` or a `5xx` | Store the requested state at once and write the `privacy.update` row (its payload replaced by a newer toggle). Any other error answer is shown, and nothing is stored. |
-| `409 games.not_mapped` on a presence `PUT` (D2) | Resolve the game again, as in the row above, then send the next heartbeat. |
-| `429` on a presence call (D2)  | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
+| `409 games.not_mapped` on a presence `PUT` | Resolve the game again, as in the row above, then send the next heartbeat. |
+| `429` on a presence call | Wait `Retry-After`. The next heartbeat sends the state again, so nothing waits in the outbox. |
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
 [ADR 0010]: ../decisions/0010-rankings-count-every-source.md
@@ -434,3 +435,4 @@ matrix, as built, and [ADR 0069] give the details.
 [ADR 0083]: ../decisions/0083-profile-pictures-files-conversion-history-and-sync.md
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+[ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md

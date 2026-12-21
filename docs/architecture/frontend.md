@@ -187,7 +187,7 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
   `pictures_history` (at most 5 thumbnails, the current one marked); a click on another one calls `pictures_pick`.
   Without a connection the history says "The history needs a connection to the server." The section reloads on
   `profile-changed`. The `pictures.*` codes have plain sentences in `errors.ts`.
-- **Private session** (`PrivateSessionSwitch`; [ADR 0089] § 1, [ADR 0090] § Privacy). A switch that shows only while
+- **Private session** (`PrivateSessionSwitch`; [ADR 0089] § 3, [ADR 0090] § Privacy). A switch that shows only while
   `cloud_privacy` says `available`. It is checked while `private_session_on`, and a change calls
   `cloud_set_private_session(on)`. The page shows what the core stored: "Waiting to sync" while `pending`, "Private
   until <local time>" for a timed session from the web UI, and the default visibility as text ("Your profile is public

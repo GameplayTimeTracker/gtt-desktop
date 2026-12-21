@@ -81,6 +81,32 @@ S2 and S3 (the server's social core, and its profile pictures and SGDB images). 
 - SGDB icons and heroes through the cloud proxy when the server offers it, as search and game lookup already do
   ([desktop.md](docs/architecture/desktop.md), [cloud.md § SGDB proxy](docs/architecture/cloud.md#steamgriddb-proxy)).
 
+**Done.** The desktop pins `gtt-common` `v0.4.0`, and migration 0011 stores the server's `social` and `pictures` flags,
+the last privacy settings and the server's picture on the account ([ADR 0089], [ADR 0090]). Privacy: every sync run
+reads the settings, the tray's checkable **Private session** item and the same switch in Settings → Cloud send
+`{ "mode": "on" }` or `{ "mode": "off" }` at once, and an offline change waits in a `privacy.update` row; a waiting
+**off** is a compare-and-set, so it never ends a private session that the web UI started later. A tracked session takes
+the privacy of its start, also when its row is written after the user turned public. Presence: a run sends a `PUT` at
+its start and every 60 s and a `DELETE` at its end, only when it starts public; a private run sends no call at all, a run
+whose user turns private gets one `DELETE` and nothing more, and the first `PUT` of each run waits for a fresh read of
+the server's privacy. It keeps the device limit itself, handles `409 games.not_mapped` and `429`, sends no presence
+while session sync is **None** (an open question for the owner), and clears its live sessions after a crash and at
+shutdown. The profile picture: a section in Settings → Cloud with **Change…** (the native picker, then a crop step like
+the web UI's), **Remove** and the history; the core decodes JPEG, PNG and WebP with its limits and EXIF orientation,
+rasterizes SVG with `resvg` and the server's checks, gives the page only PNG previews, and uploads the original with the
+crop. Every sync compares the times, last write wins, and an offline change waits in a `profile.update` row. SGDB icons
+and heroes come through the cloud proxy first, then the user's key. A local end-to-end test against the real server
+covers presence for a public run, no request at all for a private one (through a recording proxy), the toggle's round
+trip with the web UI, and a picture changed on the desktop and read through the web routes; it ran and passed
+([guide](docs/guides/e2e-save-sync.md)). A security review of the whole milestone closed its gaps: a privacy read
+before the first presence call, the start's privacy kept locally, a 5-minute margin on a timed private session, the
+compare-and-set, one picture render at a time with single-use pick tokens, and picked or pending files that are never a
+FIFO or a link ([ADR 0091]). Not tested: the tray, the native picker and the picture section on Windows and macOS
+(Windows only through CI), the crop step in the real webview, presence and pictures against a real server behind a
+real reverse proxy with TLS, the SSE feed seen by a second user while the desktop plays, very large or hostile pictures
+from a real server, a slow SVG's render time, clock skew between the desktop and the server for the picture times and
+for a timed private session beyond the 5-minute margin, and SGDB images through a real proxy with a real SGDB key.
+
 ## Backlog
 
 These items are not scheduled. Each one needs its own design round before it is put into a milestone.
@@ -96,3 +122,7 @@ These items are not scheduled. Each one needs its own design round before it is 
 - **Several servers.** Connecting one desktop install to several servers at the same time. The schema allows several
   `cloud_accounts`, but nothing is designed beyond that. The server part, sharing catalog data between servers, is in
   the server's backlog.
+
+[ADR 0089]: docs/decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+[ADR 0090]: docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+[ADR 0091]: docs/decisions/0091-d2-security-review-and-implementation-details.md

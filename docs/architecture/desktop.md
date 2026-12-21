@@ -284,6 +284,23 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     future), `pending` while a `privacy.update` row waits. `cloud_set_private_session(on)` sends the change at once and returns
     the new state; when the server cannot be reached, the change applies locally and waits in the outbox
     (`pending: true`). It gives `cloud.not_connected` without the social core.
+  - Profile picture ([ADR 0089] § 1, [ADR 0090] § Pictures, [ADR 0091]). `pictures_status()` returns `{ available,
+    picture_file, pending, updated_at }`: `available` while the account is `active` and its server keeps pictures,
+    `picture_file` the absolute path of the local picture for the asset protocol (`null` without one), `pending` while a
+    `profile.update` row waits. `pictures_choose_via_picker()` opens the native file picker (JPEG, PNG, WebP or SVG),
+    has the core read and check the file, and returns `{ token, width, height, preview, format }` or `null` when the
+    user cancels. The `preview` is a PNG of at most 1024 pixels on the longer side as a `data:` URL that the core
+    encoded from pixels it decoded or rendered itself; the page never gets a path, bytes or SVG markup. `width` and
+    `height` are the image's own size (after the EXIF orientation; an SVG's intrinsic size), and the crop square is in
+    these pixels. The core keeps the one latest pick in memory for 10 minutes. `pictures_upload(token, crop)` sends it
+    with the crop `{ x, y, size }` (clamped into the image); a token works once, and a second render at the same time
+    gives `pictures.busy`. `pictures_remove()` removes the picture. `pictures_history()` returns the server's pictures
+    (at most 5, newest first) as `{ id, created_at, current, preview }` with a 128-pixel preview, and needs the server.
+    `pictures_pick(id)` makes one current; offline it works only for a picture of the last `pictures_history` read.
+    An upload, a pick and a removal go to the server at once, and apply locally and wait in the outbox when the
+    server cannot be reached. The codes are `pictures.unavailable`, `pictures.upload_not_allowed`,
+    `pictures.too_large`, `pictures.unsupported_type`, `pictures.invalid`, `pictures.busy`,
+    `pictures.choice_expired` and `pictures.not_found`, besides the `cloud.*` codes.
   - Cloud errors have the code `cloud.<name>` ([§ Errors](#errors)). `cloud_connect_begin`,
     `cloud_account_change_url`, `cloud_connect_replace`, `cloud_forget`, `cloud_restore` and `cloud_game_map` (when it
     replaces a mapping) open native dialogs in the shared slot, and a busy slot gives `declined`.
@@ -304,6 +321,7 @@ may listen to them and may not emit any.
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
 | `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error, save_storage, cloud_backups, uploads_paused, cloud_backups_prompt }` (`status` is `null` without an account; `last_synced_at`, `paused_reason`, `last_error` and `uploads_paused` are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
 | `privacy-changed`  | `{ available, private_now, private_session_on, default_visibility, until, pending }`, as `cloud_privacy` returns it | The privacy state changed: the toggle, a sync run that read or sent the settings, or the server's `social` flag ([ADR 0090]) |
+| `profile-changed`  | `{ updated_at }` (`avatar_updated_at`, or `null`) | The profile picture changed, here or from the server, or its waiting change was sent. The UI calls `pictures_status` ([ADR 0090]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
 
 **Live clock.** The core does not send ticks. On `session-started`, the UI starts a local timer and shows
@@ -799,7 +817,7 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
    - An image file (PNG, JPEG, WebP or ICO by its content, at most 20 MiB) is decoded.
    - An icon theme name (from a `.desktop` file, Linux only) is looked up in the `hicolor` theme, PNG sizes from
      512×512 down to 32×32, under `$XDG_DATA_HOME/icons` and at most 16 `$XDG_DATA_DIRS` entries, then
-     `/usr/share/pixmaps`. SVG icons are skipped: the core has no rasteriser.
+     `/usr/share/pixmaps`. SVG icons are skipped: the asset pipeline does not rasterize SVG (only the profile picture pipeline does, [ADR 0089] § 1).
    - A native ELF program has no icon. Every path is checked as text first, like a typed launch target ([ADR 0014]).
      It must name a regular file before it is opened, so a device node is never opened; then it is opened without
      blocking, and the opened handle must be a regular file too.
@@ -1721,3 +1739,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+[ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md

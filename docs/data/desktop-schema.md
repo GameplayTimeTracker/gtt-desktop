@@ -14,7 +14,7 @@ The connection runs with `PRAGMA journal_mode = WAL`, `foreign_keys = ON` and `b
 Table local_users {
   id uuid [primary key]
   username varchar [unique, null]
-  avatar_path varchar [null, note: 'relative to images/']
+  avatar_path varchar [null, note: 'relative to images/; exactly profile/avatar.<hash8>.png (ADR 0090)']
   avatar_updated_at timestamp [null]
   is_deleted boolean [not null, default: false]
   active_theme_profile_id uuid [null, note: 'NULL = System: built-in Dark or Light, following the OS']
@@ -228,7 +228,7 @@ Table sync_outbox {
   cloud_account_id uuid [not null]
   kind varchar [not null, note: 'session.upsert | session.delete | snapshot.upload | game.resolve | profile.update | privacy.update']
   entity_id uuid [not null]
-  payload text [null, note: 'JSON (CHECK json_valid); NULL for the M6 kinds, whose data is read from the database at send time; snapshot.upload holds upload progress']
+  payload text [null, note: 'JSON (CHECK json_valid); NULL for the M6 kinds, whose data is read from the database at send time; snapshot.upload holds upload progress; profile.update holds the picture action; privacy.update holds the change and its base (ADR 0090, ADR 0091)']
   attempts int [not null, default: 0]
   next_attempt_at timestamp [not null]
   last_error text [null]
@@ -392,6 +392,21 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   is `1` from the first presence `PUT` attempt of a run until its last `DELETE` was sent; crash recovery sends a
   `DELETE` only for a recovered session with `1`. It is local bookkeeping: exports and imports do not copy it, and an
   imported session has `0`. No data is converted: no build was released ([ADR 0089]).
+- **The outbox kinds of D2.** Both kinds have one row per account: the unique index `(cloud_account_id, kind,
+  entity_id)` coalesces them, and a newer change replaces the payload of the waiting row (attempts back to 0, due now).
+  - `privacy.update`: `entity_id` is the account's ID. The payload is `{ "update": PrivacyUpdate, "base": "off" | "on" |
+    "until" | null }`. `update` is the `PATCH /api/v1/me/privacy` body, for example
+    `{ "private_session": { "mode": "on" } }`. `base` is the server's private session mode that the desktop last read
+    before the first offline toggle (`null` when it had never read it); a newer offline toggle keeps it. A waiting
+    `off` is sent only while the server's mode is still `base` ([ADR 0091]).
+  - `profile.update`: `entity_id` is the local user's ID. The payload is the picture action, tagged by `action`:
+    `{ "action": "upload", "content_type": "image/jpeg", "crop": { "x": 0, "y": 0, "size": 512 } }` (the original's type),
+    `{ "action": "pick", "picture_id": "<uuid>" }` or `{ "action": "remove" }`. The original of an `upload` waits in
+    the file `<data>/cloud/pending-picture` (`0600` on Unix); one file, so one upload row.
+- **The local picture.** `local_users.avatar_path` is `NULL` or exactly `profile/avatar.<hash8>.png` (relative to the
+  images folder; `<hash8>` is 8 lowercase hex digits of the content hash). The core uses no other value. A PNG of at
+  most 512 by 512 pixels. `avatar_updated_at` is the time of the last change: the server's `updated_at` after an
+  exchange, or the later of the local clock and the last server time plus 1 ms for an offline change ([ADR 0090]).
 - M3 added no migration.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
@@ -416,3 +431,4 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+[ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md

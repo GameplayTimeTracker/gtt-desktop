@@ -31,8 +31,7 @@ them and behind the user's own totals; disabling and deleting users, with the pu
 `0004`; `social` in `server-info`; `cloud-server rebuild-totals`; and the privacy, now playing, profile, rankings and
 delete-account pages of the web UI. A security review of the whole milestone closed its gaps ([ADR 0079]): a live
 session stays private after its row goes stale, a stream slot lives in the task that writes the stream, users who are
-private at the upgrade get a period, and a deletion cannot be cancelled once the purge is due. The desktop side came
-with D2 ([ADR 0090]): the desktop sends presence for a public run and sets the private session from the tray.
+private at the upgrade get a period, and a deletion cannot be cancelled once the purge is due. The desktop side is built in D2, below.
 
 S3 built the second half of M8 ([ADR 0081] to [ADR 0088]): profile pictures (a crop at upload, a history of 5, WebP
 files in four sizes on the data volume), the asset and image routes of the SGDB proxy with the image cache and the admin
@@ -42,8 +41,12 @@ status, catalog and audit pages of the web UI. A security review of the whole mi
 picture conversion runs in a worker process with a CPU limit, a memory limit and a kill after 10 s; the SVG copies are
 counted; a raster is copied less; an SGDB image hit is streamed; a fold ends the admin unlocks of both user games; an
 `/api/` answer is `no-store` unless the handler marked it cacheable; each upstream SGDB call costs one unit of the
-user's limit; and the CSP allows `blob:` images for the crop step. The desktop side (D2) is not built: nothing syncs
-the picture from the desktop yet.
+user's limit; and the CSP allows `blob:` images for the crop step.
+
+D2 built the desktop side of M8 ([ADR 0089] to [ADR 0091]): presence for a public run (a private run sends nothing),
+the privacy state with the tray's **Private session** toggle and its offline outbox row, the profile picture with a
+crop step and its two-way sync, and SGDB icons and heroes through the proxy. The desktop pins `gtt-common` `v0.4.0` and
+stores `social` and `pictures` from `server-info`. The sections below say what each route's desktop client does.
 
 This document still names the milestones M7 and M8, the names from before the split ([ADR 0058]):
 
@@ -52,6 +55,7 @@ This document still names the milestones M7 and M8, the names from before the sp
 | M7        | S1             | Built  | Save storage: uploads, snapshots, versioning, the trash, retention, downloads, quotas, admin access to saves; enforcing the per-device permissions; the saves pages and the admin storage pages of the web UI |
 | M8        | S2             | Built ([ADR 0071] to [ADR 0079]) | Presence and public stats, privacy and the private session, rankings, the rollup, disabled and deleted users; the social pages of the web UI |
 | M8        | S3             | Built ([ADR 0081] to [ADR 0088]) | Profile pictures, the asset and image routes of the SGDB proxy, the catalog merge, the audit log view ([ADR 0070]); the pictures, SGDB status, catalog and audit pages of the web UI |
+| M8        | D2 (desktop)   | Built ([ADR 0089] to [ADR 0091]) | The desktop side of presence, privacy and the private session, profile pictures and the SGDB images; no section of its own: it is described with each |
 
 ## HTTP surface
 
@@ -252,8 +256,7 @@ with `must_change_password` gets `403 auth.password_change_required` on all of t
   private session from the tray. A stolen device token can make the user more or less private. It can already send
   sessions and presence, and it cannot read anything that the user hides. A cookie `PATCH` still gets the full CSRF
   check. A user who vanished during the call (a purge) gets `401` on both methods.
-- The feed, the stream, profiles, shared stats and rankings take only the cookie. The desktop has no social view in D2,
-  and a stolen device token should not read other users' data.
+- The feed, the stream, profiles, shared stats and rankings take only the cookie. The desktop has no social view, and a stolen device token should not read other users' data.
 - `/api/v1/presence/stream` is a static segment, so it wins over the device's `{local_game_id}` path.
 - The presence `PUT` resolves `local_game_id` through `device_game_mappings`, like `:map`. A `local_game_id` that is not
   a UUID is `404 not_found` on both methods. A `DELETE` needs no body. A device that is revoked while its `PUT` runs
@@ -299,7 +302,7 @@ A user with `must_change_password` gets `403 auth.password_change_required` on a
   behind a picture ID never change, so a browser can cache the answer. `PublicUser` gets `avatar` (the ID of the
   current picture, or `null`) and `PublicGame` gets `sgdb_id`, so a list needs no request per row to learn whether a
   picture exists.
-- The picture routes are in the bearer group, because the desktop syncs the picture both ways (D2). A device needs
+- The picture routes are in the bearer group, because the desktop syncs the picture both ways. A device needs
   `can_upload` to change the picture. Reading needs nothing.
 - The best-image route picks with `sgdb::select::best_icon` or `best_hero` over the listed assets, and takes no URL.
   `grid` is not a kind. An ICO icon is left out of every list. A missing `kind` is `422 validation.required`.
@@ -1400,7 +1403,12 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
     5 minutes in the future or more than 7 days old is `422`.
   - **Rate limit.** `PUT` and `DELETE` count against one limit per device and per replica: 30 at once, then one every
     2 s ([ADR 0053], [ADR 0079]). More get `429 rate_limited` with `Retry-After`. The desktop sends one call per running
-    game a minute.
+    game a minute, and keeps the same limit itself.
+  - **The desktop's presence** ([ADR 0090], [ADR 0091], [sync.md § Profile and settings](sync.md#profile-and-settings)).
+    One task sends a `PUT` at the start of a public run and every 60 s, and a `DELETE` at its end. A run that starts
+    while the user is private sends nothing, and turning private ends a public run's entry at once. Before its first
+    `PUT` the desktop reads the privacy settings from the server. It sends nothing when `social` is `false`, or while
+    session sync is **None**.
   - **Stale.** A job every 60 s, on one replica at a time, deletes the live sessions without a heartbeat for 180 s and
     sends an `end` event for each public one. The next heartbeat starts the session again with a new `id`.
   - Disabling or deleting a user, and revoking a device, delete the live sessions of that user or device and send the
@@ -1437,7 +1445,7 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
       days, and turns the live sessions private. Ending or shortening a period changes no stored session.
     - For presence, the stored visibility is `private` when the desktop sent `private`, when the user is private now,
       when a period of the user overlaps `[started_at, now]`, or when the row is already `private`. Once private, a
-      live session stays private until it ends or goes stale. A D2 desktop never sends `private`: it sends nothing for a
+      live session stays private until it ends or goes stale. A desktop never sends `private`: it sends nothing for a
       private run ([ADR 0089]). The rule still holds for any client that does. The period rule also covers a row that went stale or was
       deleted by a remap: its next heartbeat cannot make a hidden session public again ([ADR 0079]). When the user
       becomes private, every live session of the user turns private in the same transaction, and the feed gets an `end`
@@ -1663,14 +1671,14 @@ them and [ADR 0088] how the conversion is made safe. A user without a picture sh
   `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and
   `Cache-Control: private, max-age=31536000, immutable`: the bytes behind a picture ID never change. A browser can
   show a removed picture from its cache until the cache drops it; lists stop naming it at once.
-- **Sync with the desktop** (server side built in S3, desktop side D2, not built yet; the desktop checks
-  `server-info.pictures`, [ADR 0089], [ADR 0090]). The desktop has a picture section with **Change…** (a native file
+- **Sync with the desktop** (built in S3 on the server and in D2 on the desktop; the desktop checks
+  `server-info.pictures`, [ADR 0089], [ADR 0090], [ADR 0091]). The desktop has a picture section with **Change…** (a native file
   picker and a crop step, as in the web UI), **Remove** and the history. A change goes to the server at once, through
   the `profile.update` outbox when the server cannot be reached. On every sync the desktop reads
   `GET /api/v1/me/pictures` and compares `updated_at` with its own time of change, `local_users.avatar_updated_at`.
   The later one wins: it downloads `GET /api/v1/pictures/{current}/512`, or uploads with `POST`, or removes with
   `DELETE /api/v1/me/pictures/current` ([sync.md § Profile and settings](sync.md#profile-and-settings)). The desktop
-  stores its local picture in `local_users.avatar_path`. A picture change writes no audit row.
+  stores its local picture in `local_users.avatar_path`. A picture may be an SVG: the desktop rasterizes it with `resvg` to show the crop step, and uploads the original, which the server converts again. A picture change writes no audit row.
 - **Purge and sweep.** The purge of a deleted user deletes `avatars/<user_id>/`, clears `profile_picture_id` and
   `profile_picture_updated_at` and deletes the user's `profile_pictures` rows. The daily orphan sweep also deletes
   picture folders without a row, empty user folders and folders under `tmp/avatars/`, each when older than 24 hours
@@ -1751,6 +1759,8 @@ Rules:
   limit, the time of the last failure); and the numbers of verified and unverified catalog games. The counters are per
   replica. SGDB's own `429` and a downloaded ICO count as upstream failures.
 - **Fallback order on the desktop:** the connected cloud proxy first, then the user's own key, then no SGDB.
+  The desktop reads the asset list of a kind, picks the best asset with `sgdb::select`, and downloads it through
+  the image route ([ADR 0090]). An icon through the proxy is PNG, JPEG or WebP.
 
 ## Web UI
 
@@ -2134,3 +2144,4 @@ volumes:
 [ADR 0088]: ../decisions/0088-s3-security-review-and-implementation-details.md
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+[ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
