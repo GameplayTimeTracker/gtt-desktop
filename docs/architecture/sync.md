@@ -318,24 +318,38 @@ the other.
 
 ## Profile and settings
 
-- **Profile picture** (the server side is built in S3, the desktop side comes with D2, [ADR 0083]): last write wins, by
-  `profile_picture_updated_at`, which the server sets at every change, an upload or a removal
-  ([cloud.md § Profile pictures](cloud.md#profile-pictures)). The desktop syncs only when `server-info.pictures` is
-  `true`. It reads `GET /api/v1/me/pictures` and compares `updated_at` with its local time of change. If the server's
-  time is newer, it downloads `GET /api/v1/pictures/{current}/512` (or clears its picture when the server has none). If
-  its own is newer, it uploads with `POST /api/v1/me/pictures` (no crop: the centred square) or removes with
-  `DELETE /api/v1/me/pictures/current`. A device needs `can_upload` to write.
+- **Profile picture** (the server side is built in S3, the desktop side comes with D2, [ADR 0083], [ADR 0089],
+  [ADR 0090]): last write wins, by `profile_picture_updated_at`, which the server sets at every change, an upload, a
+  pick or a removal ([cloud.md § Profile pictures](cloud.md#profile-pictures)). The desktop syncs only when
+  `server-info.pictures` is `true`.
+  - **A change on the desktop** (a new picture with its crop step, a pick from the history, or a removal) goes to the
+    server at once: `POST /api/v1/me/pictures?x=&y=&size=` with the original file, `PUT /api/v1/me/pictures/current`
+    or `DELETE /api/v1/me/pictures/current`. When the server cannot be reached, the desktop applies the change locally
+    and writes a `profile.update` outbox row; an upload's original waits in a file of the data folder. A device needs
+    `can_upload` to write.
+  - **Every sync** first sends a waiting `profile.update` row, then reads `GET /api/v1/me/pictures` and compares the
+    server's `updated_at` with `local_users.avatar_updated_at`. The later one wins. If the server's is later, the
+    desktop downloads `GET /api/v1/pictures/{current}/512` (or clears its picture when the server has none). If its
+    own is later, it uploads its local picture (no crop: it is square already) or removes the server's. After each
+    exchange, `avatar_updated_at` is the server's `updated_at`. A local change while offline gets the later of the
+    local clock and the last server time plus 1 ms, so a local clock that runs slow does not lose it.
+  - A `profile.update` that the server refuses is dropped into `sync_rejection`, and the server's picture wins.
 - **Privacy** (default visibility, private session): the server is authoritative. The desktop reads it on every sync
-  with `GET /api/v1/me/privacy` and writes it with `PATCH /api/v1/me/privacy` (either cookie or bearer token). If the
-  server cannot be reached, the desktop's change waits in the outbox. The server also enforces privacy when data
-  arrives: a stale `public` from the desktop never overrides a private setting on the server
-  ([cloud.md § Presence](cloud.md#presence-and-public-stats)). The server side is built (S2). The desktop side comes
-  with D2.
-- **Presence** (the server side is built in S2, the desktop side comes with D2): for each running game, the desktop
-  sends `PUT /api/v1/presence/{local_game_id}` at the start and every 60 s, and `DELETE` at the end ([ADR 0072],
-  [ADR 0075]). The server answers with the stored visibility, which can be `private` when the desktop sent `public`. It
-  limits a device to 30 presence calls at once and then one every 2 s ([ADR 0079]), so one call a minute per running
-  game is far below it. The desktop sends nothing when `server-info.social` is `false`.
+  with `GET /api/v1/me/privacy` and writes it with `PATCH /api/v1/me/privacy` (either cookie or bearer token), and
+  stores what it read on the account. The tray's **Private session** toggle sends `{ "mode": "on" }` or
+  `{ "mode": "off" }` ([ADR 0089]). If the server cannot be reached, the desktop stores the new state at once and the
+  change waits in the outbox (`privacy.update`, one row per account with the newest choice); a run sends that row
+  before it reads. The server also enforces privacy when data arrives: a stale `public` from the desktop never
+  overrides a private setting on the server ([cloud.md § Presence](cloud.md#presence-and-public-stats)). The server
+  side is built (S2). The desktop side comes with D2.
+- **Presence** (the server side is built in S2, the desktop side comes with D2): for each running game whose session
+  is public, the desktop sends `PUT /api/v1/presence/{local_game_id}` at the start and every 60 s, and `DELETE` at the
+  end ([ADR 0072], [ADR 0075]). **A private run sends nothing**: a game whose session starts while the user is private
+  sends no `PUT` and no `DELETE` for its whole run, and when the user turns private while a public game runs, the
+  desktop sends `DELETE` at once and nothing more for that run ([ADR 0089]). The server answers with the stored
+  visibility; an answer of `private` counts as turning private. The server limits a device to 30 presence calls at once
+  and then one every 2 s ([ADR 0079]); the desktop keeps the same limit itself, and one call a minute per running game
+  is far below it. The desktop sends nothing when `server-info.social` is `false`.
 - Themes and desktop settings do not sync in v1.
 
 ## Failure matrix
@@ -387,3 +401,6 @@ matrix, as built, and [ADR 0069] give the details.
 [ADR 0073]: ../decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
 [ADR 0075]: ../decisions/0075-presence-the-sse-feed-and-the-relay-between-replicas.md
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
+[ADR 0083]: ../decisions/0083-profile-pictures-files-conversion-history-and-sync.md
+[ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+[ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md

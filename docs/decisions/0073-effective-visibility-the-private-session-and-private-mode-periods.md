@@ -1,6 +1,6 @@
 # 0073: Effective visibility: private-mode periods record every private span, the default included; a new period hides sessions that still run; presence stays private once it was
 
-**Status:** Accepted (2026-12-20). Amended by [ADR 0079](0079-s2-security-review-and-implementation-details.md).
+**Status:** Accepted (2026-12-20). Amended by [ADR 0079](0079-s2-security-review-and-implementation-details.md) and [ADR 0089](0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md) (the desktop sends no presence for a private run).
 
 ## Context
 

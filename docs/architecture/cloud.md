@@ -1389,7 +1389,9 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
 - **Live session.** When a game starts, the desktop sends `PUT /api/v1/presence/{local_game_id}` with
   `{ started_at, visibility }` ([ADR 0072], [ADR 0075]). While the session runs, it sends the same call every 60 s: the
   start and the heartbeat are one idempotent call. When the session ends, it sends
-  `DELETE /api/v1/presence/{local_game_id}`.
+  `DELETE /api/v1/presence/{local_game_id}`. A desktop sends presence only for a public run: a game whose session
+  starts while the user is private sends no call at all, and a run whose user turns private gets one `DELETE` and
+  nothing more ([ADR 0089]).
   - The server resolves the game through the device's mapping. A game without a mapping, or whose user game is
     deleted, is `409 games.not_mapped`. A device may have several games live. A user may have at most 16 live sessions;
     a 17th is `409 presence.too_many`. The limit is soft: the check runs under a shared lock on the user row, so starts
@@ -1410,7 +1412,9 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
   - Each user has a default visibility (`public` or `private`).
   - **Private session** mode, like Spotify's, overrides the default until the user turns it off. It can also expire
     after N hours (1 to 168). The user can toggle it in the web UI or in the desktop tray menu, and both stay in sync
-    through the user's settings on the server (`GET` and `PATCH /api/v1/me/privacy`).
+    through the user's settings on the server (`GET` and `PATCH /api/v1/me/privacy`). The tray has one checkable
+    **Private session** item: checking it sends `{ "mode": "on" }`, unchecking it `{ "mode": "off" }`, and a timed
+    private session from the web UI shows as checked ([ADR 0089]).
   - **Private sessions are completely excluded** from everything other users see: live activity, profiles, public
     totals, shared stats and rankings. Only the user who played sees them, in their own stats.
   - **The server decides the effective visibility** ([ADR 0073]). The desktop may be offline, or up to 10 minutes
@@ -1433,7 +1437,8 @@ The mapping flow during sync is in [sync.md § Game mapping](sync.md#game-mappin
       days, and turns the live sessions private. Ending or shortening a period changes no stored session.
     - For presence, the stored visibility is `private` when the desktop sent `private`, when the user is private now,
       when a period of the user overlaps `[started_at, now]`, or when the row is already `private`. Once private, a
-      live session stays private until it ends or goes stale. The period rule also covers a row that went stale or was
+      live session stays private until it ends or goes stale. A D2 desktop never sends `private`: it sends nothing for a
+      private run ([ADR 0089]). The rule still holds for any client that does. The period rule also covers a row that went stale or was
       deleted by a remap: its next heartbeat cannot make a hidden session public again ([ADR 0079]). When the user
       becomes private, every live session of the user turns private in the same transaction, and the feed gets an `end`
       event for each public one.
@@ -1611,7 +1616,8 @@ them and [ADR 0088] how the conversion is made safe. A user without a picture sh
 - **Conversion.** The server converts every input and keeps no original. The upload may carry a square crop (`x`,
   `y`, `size`, in pixels of the image as shown, after the EXIF rotation; the server maps it through the orientation of
   every format that has one). A crop that reaches past the image is moved and shrunk into it. Without a crop (the
-  desktop in D2, or an SVG that the browser reports no size for), the server takes the centred square. It scales the
+  desktop's sync of its own picture, which is square already, or an SVG that the browser reports no size for), the
+  server takes the centred square. A picture set on the desktop carries the crop of its crop step ([ADR 0089]). It scales the
   square to 512 pixels with Lanczos3, and the 256, 128 and 64 pixel sizes from the 512 one, on premultiplied alpha, so a
   transparent edge gets no dark fringe. It encodes each size as lossy WebP with `libwebp` (quality 80, with alpha).
   Quality may be a little lower than the input: a picture is never shown large. Metadata is not kept.
@@ -1658,11 +1664,13 @@ them and [ADR 0088] how the conversion is made safe. A user without a picture sh
   `Cache-Control: private, max-age=31536000, immutable`: the bytes behind a picture ID never change. A browser can
   show a removed picture from its cache until the cache drops it; lists stop naming it at once.
 - **Sync with the desktop** (server side built in S3, desktop side D2, not built yet; the desktop checks
-  `server-info.pictures`). It reads
-  `GET /api/v1/me/pictures`, compares `updated_at` with its own time of change, and then downloads
-  `GET /api/v1/pictures/{current}/512`, uploads with `POST` or removes with `DELETE /api/v1/me/pictures/current`. The
-  newer change wins. The desktop stores its local picture in `local_users.avatar_path`. A picture change writes no
-  audit row.
+  `server-info.pictures`, [ADR 0089], [ADR 0090]). The desktop has a picture section with **Change…** (a native file
+  picker and a crop step, as in the web UI), **Remove** and the history. A change goes to the server at once, through
+  the `profile.update` outbox when the server cannot be reached. On every sync the desktop reads
+  `GET /api/v1/me/pictures` and compares `updated_at` with its own time of change, `local_users.avatar_updated_at`.
+  The later one wins: it downloads `GET /api/v1/pictures/{current}/512`, or uploads with `POST`, or removes with
+  `DELETE /api/v1/me/pictures/current` ([sync.md § Profile and settings](sync.md#profile-and-settings)). The desktop
+  stores its local picture in `local_users.avatar_path`. A picture change writes no audit row.
 - **Purge and sweep.** The purge of a deleted user deletes `avatars/<user_id>/`, clears `profile_picture_id` and
   `profile_picture_updated_at` and deletes the user's `profile_pictures` rows. The daily orphan sweep also deletes
   picture folders without a row, empty user folders and folders under `tmp/avatars/`, each when older than 24 hours
@@ -2124,3 +2132,5 @@ volumes:
 [ADR 0086]: ../decisions/0086-the-audit-log-view-and-its-csv-export.md
 [ADR 0087]: ../decisions/0087-the-s3-web-ui.md
 [ADR 0088]: ../decisions/0088-s3-security-review-and-implementation-details.md
+[ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+[ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md

@@ -1,6 +1,6 @@
 # 0079: The S2 security review: stale presence keeps its privacy, stream slots outside the body, periods for private users at the upgrade, no cancel once the purge is due; and the S2 implementation details
 
-**Status:** Accepted (2026-12-20). Amends [ADR 0063], [ADR 0066], [ADR 0073], [ADR 0075] and [ADR 0077].
+**Status:** Accepted (2026-12-20). Amends [ADR 0063], [ADR 0066], [ADR 0073], [ADR 0075] and [ADR 0077]. Amended by [ADR 0089](0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md): the desktop sends no presence for a private run.
 
 ## Context
 
