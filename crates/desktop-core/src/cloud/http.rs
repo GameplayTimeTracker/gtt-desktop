@@ -646,6 +646,8 @@ mod tests {
             setup_required,
             api_version,
             save_storage: false,
+            social: false,
+            pictures: false,
         }
     }
 

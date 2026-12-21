@@ -65,7 +65,7 @@ mod upload_tests;
 
 pub use self::accounts::{
     AccountStatus, BackfillChoice, CloudAccount, CloudBackups, ExistingSnapshotsChoice,
-    NewCloudAccount, SessionSync, UploadsPaused,
+    NewCloudAccount, PrivateSessionMode, SessionSync, UploadsPaused,
 };
 pub use self::backups::ExistingSnapshots;
 pub use self::identify::{GameCandidates, MapChoice, MapOutcome, UnidentifiedGame};

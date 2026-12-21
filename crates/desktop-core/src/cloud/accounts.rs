@@ -5,13 +5,14 @@
 //!
 //! [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 
+use protocol::{PrivacySettings, PrivateSession};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 use super::RemoteId;
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{CloudAccountId, LocalUserId};
-use crate::model::Timestamp;
+use crate::model::{Timestamp, Visibility};
 
 /// The state of an account ([ADR 0044]).
 ///
@@ -124,13 +125,29 @@ pub enum UploadsPaused {
     QuotaExceeded,
 }
 
+/// The private session as the account stores it (migration 0011, [ADR 0090]). `Until` keeps its
+/// end in `privacy_session_until`.
+///
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, sqlx::Type,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum PrivateSessionMode {
+    Off,
+    On,
+    Until,
+}
+
 /// The columns of [`CloudAccount`], in its field order.
 macro_rules! account_columns {
     () => {
         "id, local_user_id, server_url, remote_user_id, remote_device_id, display_name, status,
          plain_http_acknowledged, session_sync, backfill_choice, save_storage, cloud_backups,
          cloud_backups_since, existing_snapshots_choice, uploads_paused, uploads_paused_at,
-         last_connected_at, last_synced_at, created_at, updated_at"
+         last_connected_at, last_synced_at, created_at, updated_at, social, pictures,
+         privacy_default, privacy_session, privacy_session_until, privacy_read_at, picture_id"
     };
 }
 
@@ -167,6 +184,24 @@ pub struct CloudAccount {
     pub last_synced_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Option<Timestamp>,
+    /// The last `ServerInfo.social` that the desktop read; `false` until then (migration 0011,
+    /// [ADR 0090]).
+    ///
+    /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+    pub social: bool,
+    /// The last `ServerInfo.pictures` that the desktop read; `false` until then.
+    pub pictures: bool,
+    /// The default visibility of the last privacy settings that the desktop read or wrote; `None`
+    /// until the first read.
+    pub privacy_default: Option<Visibility>,
+    /// The private session of those settings; `None` until the first read.
+    pub privacy_session: Option<PrivateSessionMode>,
+    /// The end of a timed private session; `Some` exactly when `privacy_session` is `until`.
+    pub privacy_session_until: Option<Timestamp>,
+    /// When the desktop last stored the settings.
+    pub privacy_read_at: Option<Timestamp>,
+    /// The server's picture that the local file shows; `None` = none, or not known.
+    pub picture_id: Option<RemoteId>,
 }
 
 impl CloudAccount {
@@ -183,6 +218,31 @@ impl CloudAccount {
             && self.existing_snapshots_choice.is_none()
             && self.backfill_choice.is_some()
     }
+}
+
+/// Whether the desktop is private at `t` ([ADR 0090] § Privacy): the stored default is
+/// `private`, or the private session is `on`, or it is `until` an end after `t`. Without
+/// `social`, or before the first read of the settings, it is public. This is the server's rule
+/// ([ADR 0073]) over the last known settings.
+///
+/// [ADR 0073]: ../../../../docs/decisions/0073-effective-visibility-the-private-session-and-private-mode-periods.md
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[must_use]
+pub fn is_private_at(account: &CloudAccount, t: Timestamp) -> bool {
+    if !account.social {
+        return false;
+    }
+    let Some(default) = account.privacy_default else {
+        return false;
+    };
+    default == Visibility::Private
+        || match account.privacy_session {
+            Some(PrivateSessionMode::On) => true,
+            Some(PrivateSessionMode::Until) => {
+                account.privacy_session_until.is_some_and(|until| until > t)
+            }
+            Some(PrivateSessionMode::Off) | None => false,
+        }
 }
 
 /// What a pairing tells the desktop about its account ([ADR 0044] § After the callback).
@@ -412,6 +472,85 @@ pub async fn record_save_storage(
     .await?
     .rows_affected();
     Ok(turned_on > 0)
+}
+
+/// Records `ServerInfo.social` and `ServerInfo.pictures` as the desktop read them (a sync run, a
+/// pairing; [ADR 0090] § The pin and the server's flags). Writes only when a value changed, and
+/// returns whether it did. `updated_at` stays: this is what the server said, not an edit.
+///
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+pub async fn record_server_flags(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    social: bool,
+    pictures: bool,
+) -> CoreResult<bool> {
+    let updated = sqlx::query(
+        "UPDATE cloud_accounts SET social = ?2, pictures = ?3
+         WHERE id = ?1 AND (social <> ?2 OR pictures <> ?3)",
+    )
+    .bind(id)
+    .bind(social)
+    .bind(pictures)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(updated > 0)
+}
+
+/// Stores the privacy settings that the server answered, or that the desktop applied locally
+/// ([ADR 0090] § Privacy), read at `now`. Returns `false` if there is no such account.
+/// `updated_at` stays: this is what the server said, not an edit.
+///
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+pub async fn store_privacy(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    settings: &PrivacySettings,
+    now: Timestamp,
+) -> CoreResult<bool> {
+    let default = match settings.default_visibility {
+        protocol::Visibility::Public => Visibility::Public,
+        protocol::Visibility::Private => Visibility::Private,
+    };
+    let (session, until) = match settings.private_session {
+        PrivateSession::Off => (PrivateSessionMode::Off, None),
+        PrivateSession::On => (PrivateSessionMode::On, None),
+        PrivateSession::Until { until } => (PrivateSessionMode::Until, Some(until.unix_ms())),
+    };
+    let updated = sqlx::query(
+        "UPDATE cloud_accounts
+         SET privacy_default = ?2, privacy_session = ?3, privacy_session_until = ?4,
+             privacy_read_at = ?5
+         WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(default)
+    .bind(session)
+    .bind(until)
+    .bind(now)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(updated > 0)
+}
+
+/// Sets the server's picture that the local file shows, or `None` ([ADR 0090] § Pictures).
+/// Returns `false` if there is no such account. `updated_at` stays.
+///
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+pub async fn set_picture_id(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    picture_id: Option<RemoteId>,
+) -> CoreResult<bool> {
+    let updated = sqlx::query("UPDATE cloud_accounts SET picture_id = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(picture_id)
+        .execute(conn)
+        .await?
+        .rows_affected();
+    Ok(updated > 0)
 }
 
 /// Turns the global Cloud backups switch on or off. Returns the value it had before, or `None`

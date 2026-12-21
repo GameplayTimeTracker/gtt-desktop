@@ -235,7 +235,7 @@ struct PendingPairing {
     server: ServerUrl,
     account: NewCloudAccount,
     tokens: TokenResponse,
-    save_storage: bool,
+    flags: ServerFlags,
     created: Instant,
 }
 
@@ -286,8 +286,20 @@ struct Prepared {
     /// The account of this install, if any; it has the same address.
     existing: Option<CloudAccount>,
     skip_dialog: bool,
-    /// `ServerInfo.save_storage` of the check before the dialog.
+    /// The flags of the check before the dialog.
+    flags: ServerFlags,
+}
+
+/// The flags of `server-info` that a pairing stores on the account: `save_storage` ([ADR 0067]),
+/// `social` and `pictures` ([ADR 0090] § The pin and the server's flags).
+///
+/// [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+/// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ServerFlags {
     save_storage: bool,
+    social: bool,
+    pictures: bool,
 }
 
 impl Cloud {
@@ -608,21 +620,25 @@ impl Cloud {
                 return Err(CoreError::CloudAccountExists);
             }
         }
-        let save_storage = self.check_server(&server).await?;
+        let flags = self.check_server(&server).await?;
         Ok(Prepared {
             server,
             device_name,
             existing,
             skip_dialog,
-            save_storage,
+            flags,
         })
     }
 
-    /// `server-info` and its checks. Returns `save_storage`.
-    async fn check_server(&self, server: &ServerUrl) -> CoreResult<bool> {
+    /// `server-info` and its checks. Returns the flags that the pairing stores.
+    async fn check_server(&self, server: &ServerUrl) -> CoreResult<ServerFlags> {
         let info = self.inner.client.server_info(server).await?;
         check_server_info(&info, DESKTOP_VERSION)?;
-        Ok(info.save_storage)
+        Ok(ServerFlags {
+            save_storage: info.save_storage,
+            social: info.social,
+            pictures: info.pictures,
+        })
     }
 
     /// The token exchange and what follows it.
@@ -692,23 +708,17 @@ impl Cloud {
                     server: prepared.server,
                     account,
                     tokens,
-                    save_storage: prepared.save_storage,
+                    flags: prepared.flags,
                     created: Instant::now(),
                 });
                 Ok(outcome)
             }
             Some(existing) => {
-                self.store_pairing(
-                    None,
-                    Some(existing.id),
-                    &account,
-                    tokens,
-                    prepared.save_storage,
-                )
-                .await
+                self.store_pairing(None, Some(existing.id), &account, tokens, prepared.flags)
+                    .await
             }
             None => {
-                self.store_pairing(None, None, &account, tokens, prepared.save_storage)
+                self.store_pairing(None, None, &account, tokens, prepared.flags)
                     .await
             }
         }
@@ -750,14 +760,15 @@ impl Cloud {
             None,
             &pending.account,
             pending.tokens,
-            pending.save_storage,
+            pending.flags,
         )
         .await
     }
 
     /// Writes a pairing: in one transaction, deletes `replace` (another user's account) and
-    /// inserts the account, or updates `update` (the same user again), records `save_storage`
-    /// (which turns cloud backups on the first time, [`accounts::record_save_storage`]), and queues
+    /// inserts the account, or updates `update` (the same user again), records the server's flags
+    /// (`save_storage` turns cloud backups on the first time, [`accounts::record_save_storage`];
+    /// [`accounts::record_server_flags`]), and queues
     /// the games to resolve. Then stores the refresh token, and keeps the access token in memory.
     async fn store_pairing(
         &self,
@@ -765,7 +776,7 @@ impl Cloud {
         update: Option<CloudAccountId>,
         account: &NewCloudAccount,
         tokens: TokenResponse,
-        save_storage: bool,
+        flags: ServerFlags,
     ) -> CoreResult<ConnectOutcome> {
         let refresh = SecretKey::cloud_token(tokens.refresh_token.expose())?;
         // No refresh of the old pairing runs meanwhile: one that the server refuses (the device
@@ -791,9 +802,10 @@ impl Cloud {
                         .id
                 }
             };
-            if accounts::record_save_storage(conn, id, save_storage, now).await? {
+            if accounts::record_save_storage(conn, id, flags.save_storage, now).await? {
                 tracing::info!("the server stores saves; cloud backups are on");
             }
+            accounts::record_server_flags(conn, id, flags.social, flags.pictures).await?;
             // The first pairing resolves every game; a new pairing with the same server keeps
             // its mappings and resolves the games it does not know yet.
             let queued = outbox::games_on_pairing(conn, id, update.is_some(), now).await?;
@@ -1015,13 +1027,13 @@ impl Cloud {
             if account.server_url == server.as_str() {
                 return Ok(None);
             }
-            let save_storage = self.check_server(&server).await?;
+            let flags = self.check_server(&server).await?;
             Ok::<_, CoreError>(Some(Prepared {
                 server,
                 device_name: checked_device_name("")?,
                 existing: Some(account),
                 skip_dialog: false,
-                save_storage,
+                flags,
             }))
         };
         let prepared = match prepared.await {
@@ -1386,7 +1398,7 @@ mod tests {
             device_name: "PC".to_owned(),
             existing: None,
             skip_dialog: false,
-            save_storage: false,
+            flags: ServerFlags::default(),
         };
         let https = connect_confirm_request(&prepared("GTT.example"));
         assert!(https.message.contains("Server: https://gtt.example\n"));

@@ -893,8 +893,8 @@ impl Cloud {
         }
     }
 
-    /// `server-info`: the versions, whether the SGDB proxy is on, and whether the server stores
-    /// saves.
+    /// `server-info`: the versions, whether the SGDB proxy is on, whether the server stores
+    /// saves, and whether it has the social core and pictures.
     async fn check_versions(&self, account: &CloudAccount) -> Result<(), RunError> {
         let server = ServerUrl::from_stored(&account.server_url)?;
         let info = match self.client().server_info(&server).await {
@@ -916,6 +916,33 @@ impl Cloud {
         }
         self.sync_shared().lock().proxy = Some((info.sgdb_proxy, Instant::now()));
         self.record_save_storage(account, info.save_storage).await?;
+        self.record_server_flags(account, info.social, info.pictures)
+            .await?;
+        Ok(())
+    }
+
+    /// Stores `ServerInfo.social` and `ServerInfo.pictures` on the account when one changed
+    /// ([`accounts::record_server_flags`], [ADR 0090] § The pin and the server's flags).
+    ///
+    /// [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
+    async fn record_server_flags(
+        &self,
+        account: &CloudAccount,
+        social: bool,
+        pictures: bool,
+    ) -> CoreResult<()> {
+        if account.social == social && account.pictures == pictures {
+            return Ok(());
+        }
+        crate::games::write_tx(self.pool(), async |conn| {
+            accounts::record_server_flags(conn, account.id, social, pictures).await
+        })
+        .await?;
+        tracing::info!(
+            social,
+            pictures,
+            "the server's social and picture flags changed"
+        );
         Ok(())
     }
 

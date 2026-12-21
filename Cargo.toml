@@ -36,8 +36,8 @@ dirs = "7"
 # The wire types and the SteamGridDB client, shared with the server (ADR 0054): gtt-common, pinned by tag.
 # To work on them next to this repository, put a `[patch."https://github.com/GameplayTimeTracker/gtt-common"]` table
 # with `path` dependencies in a local, uncommitted `.cargo/config.toml`.
-protocol = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.2.2" }
-sgdb = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.2.2" }
+protocol = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.4.0" }
+sgdb = { git = "https://github.com/GameplayTimeTracker/gtt-common", tag = "v0.4.0" }
 # The fake cloud server of the pairing and sync tests.
 axum = "0.8.9"
 # The server address: parsing, IDNA and the authorize address (ADR 0044). Already in the tree through reqwest.

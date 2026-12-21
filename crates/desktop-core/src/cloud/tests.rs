@@ -511,6 +511,247 @@ async fn forgetting_the_account_drops_its_mappings_outbox_and_rejections() {
     assert!(core.games().get(game).await.is_ok());
 }
 
+// The social columns of migration 0011 (ADR 0090).
+
+/// An account read again.
+async fn reread(core: &Core, id: CloudAccountId) -> CloudAccount {
+    accounts::get(&mut *conn(core).await, id)
+        .await
+        .expect("get")
+        .expect("account")
+}
+
+#[tokio::test]
+async fn a_new_account_has_the_defaults_of_migration_11() {
+    let core = core().await;
+    let id = active(&core).await;
+    let account = reread(&core, id).await;
+    assert!(!account.social);
+    assert!(!account.pictures);
+    assert_eq!(account.privacy_default, None);
+    assert_eq!(account.privacy_session, None);
+    assert_eq!(account.privacy_session_until, None);
+    assert_eq!(account.privacy_read_at, None);
+    assert_eq!(account.picture_id, None);
+}
+
+#[tokio::test]
+async fn record_server_flags_writes_only_a_change() {
+    let core = core().await;
+    let id = active(&core).await;
+    let mut conn = conn(&core).await;
+    assert!(
+        !accounts::record_server_flags(&mut conn, id, false, false)
+            .await
+            .expect("same")
+    );
+    assert!(
+        accounts::record_server_flags(&mut conn, id, true, false)
+            .await
+            .expect("social")
+    );
+    assert!(
+        !accounts::record_server_flags(&mut conn, id, true, false)
+            .await
+            .expect("same again")
+    );
+    assert!(
+        accounts::record_server_flags(&mut conn, id, true, true)
+            .await
+            .expect("pictures")
+    );
+    drop(conn);
+    let account = reread(&core, id).await;
+    assert!(account.social && account.pictures);
+    assert!(
+        !accounts::record_server_flags(
+            &mut *self::conn(&core).await,
+            CloudAccountId::generate(),
+            true,
+            true
+        )
+        .await
+        .expect("no account")
+    );
+}
+
+fn privacy(
+    default: protocol::Visibility,
+    session: protocol::PrivateSession,
+) -> protocol::PrivacySettings {
+    protocol::PrivacySettings {
+        default_visibility: default,
+        private_session: session,
+        effective_visibility: default,
+    }
+}
+
+#[tokio::test]
+async fn store_privacy_round_trips_every_mode() {
+    use crate::model::Visibility;
+    use protocol::{PrivateSession, WireTime};
+
+    let core = core().await;
+    let id = active(&core).await;
+    let until = 1_700_000_000_000;
+    let cases = [
+        (
+            privacy(protocol::Visibility::Public, PrivateSession::Off),
+            (Visibility::Public, PrivateSessionMode::Off, None),
+        ),
+        (
+            privacy(protocol::Visibility::Private, PrivateSession::On),
+            (Visibility::Private, PrivateSessionMode::On, None),
+        ),
+        (
+            privacy(
+                protocol::Visibility::Public,
+                PrivateSession::Until {
+                    until: WireTime::from_unix_ms(until).expect("time"),
+                },
+            ),
+            (Visibility::Public, PrivateSessionMode::Until, Some(until)),
+        ),
+        // Back to `off` clears the end.
+        (
+            privacy(protocol::Visibility::Public, PrivateSession::Off),
+            (Visibility::Public, PrivateSessionMode::Off, None),
+        ),
+    ];
+    for (n, (settings, (default, session, end))) in cases.into_iter().enumerate() {
+        let now = 1_000 + n as i64;
+        assert!(
+            accounts::store_privacy(&mut *conn(&core).await, id, &settings, now)
+                .await
+                .expect("store")
+        );
+        let account = reread(&core, id).await;
+        assert_eq!(account.privacy_default, Some(default), "{settings:?}");
+        assert_eq!(account.privacy_session, Some(session), "{settings:?}");
+        assert_eq!(account.privacy_session_until, end, "{settings:?}");
+        assert_eq!(account.privacy_read_at, Some(now));
+    }
+    assert!(
+        !accounts::store_privacy(
+            &mut *conn(&core).await,
+            CloudAccountId::generate(),
+            &privacy(protocol::Visibility::Public, PrivateSession::Off),
+            1,
+        )
+        .await
+        .expect("no account")
+    );
+}
+
+#[tokio::test]
+async fn the_privacy_columns_are_checked() {
+    let core = core().await;
+    let id = active(&core).await;
+    for (set, what) in [
+        ("privacy_default = 'friends'", "default"),
+        ("privacy_session = 'later'", "session"),
+        ("privacy_session = 'until'", "until without an end"),
+        (
+            "privacy_session = 'on', privacy_session_until = 5",
+            "an end without until",
+        ),
+        ("privacy_session_until = 5", "an end without a session"),
+        ("social = 2", "social"),
+        ("pictures = 2", "pictures"),
+        ("picture_id = x'00'", "picture_id"),
+    ] {
+        let result = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE cloud_accounts SET {set} WHERE id = ?1"
+        )))
+        .bind(id)
+        .execute(core.pool())
+        .await;
+        assert!(result.is_err(), "{what}: accepted");
+    }
+}
+
+#[test]
+fn is_private_at_follows_the_stored_settings() {
+    use crate::model::Visibility::{Private, Public};
+    use PrivateSessionMode::{Off, On, Until};
+
+    let base = CloudAccount {
+        id: CloudAccountId::generate(),
+        local_user_id: crate::ids::LocalUserId::generate(),
+        server_url: "https://a.example".to_owned(),
+        remote_user_id: Uuid::now_v7(),
+        remote_device_id: Uuid::now_v7(),
+        display_name: "Player".to_owned(),
+        status: AccountStatus::Active,
+        plain_http_acknowledged: false,
+        session_sync: SessionSync::On,
+        backfill_choice: None,
+        save_storage: false,
+        cloud_backups: CloudBackups::Off,
+        cloud_backups_since: None,
+        existing_snapshots_choice: None,
+        uploads_paused: None,
+        uploads_paused_at: None,
+        last_connected_at: None,
+        last_synced_at: None,
+        created_at: 0,
+        updated_at: None,
+        social: true,
+        pictures: false,
+        privacy_default: None,
+        privacy_session: None,
+        privacy_session_until: None,
+        privacy_read_at: None,
+        picture_id: None,
+    };
+    let t = 10_000;
+    let cases = [
+        // (social, default, session, until, private)
+        (true, None, None, None, false),
+        (true, Some(Public), Some(Off), None, false),
+        (true, Some(Private), Some(Off), None, true),
+        (true, Some(Public), Some(On), None, true),
+        (true, Some(Public), Some(Until), Some(t + 1), true),
+        (true, Some(Public), Some(Until), Some(t), false),
+        (true, Some(Public), Some(Until), Some(t - 1), false),
+        (false, Some(Private), Some(On), None, false),
+    ];
+    for (social, default, session, until, private) in cases {
+        let account = CloudAccount {
+            social,
+            privacy_default: default,
+            privacy_session: session,
+            privacy_session_until: until,
+            privacy_read_at: default.map(|_| 1),
+            ..base.clone()
+        };
+        assert_eq!(
+            accounts::is_private_at(&account, t),
+            private,
+            "{social} {default:?} {session:?} {until:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn set_picture_id_sets_and_clears() {
+    let core = core().await;
+    let id = active(&core).await;
+    let picture = Uuid::now_v7();
+    assert!(
+        accounts::set_picture_id(&mut *conn(&core).await, id, Some(picture))
+            .await
+            .expect("set")
+    );
+    assert_eq!(reread(&core, id).await.picture_id, Some(picture));
+    assert!(
+        accounts::set_picture_id(&mut *conn(&core).await, id, None)
+            .await
+            .expect("clear")
+    );
+    assert_eq!(reread(&core, id).await.picture_id, None);
+}
+
 // The session writes.
 
 #[tokio::test]

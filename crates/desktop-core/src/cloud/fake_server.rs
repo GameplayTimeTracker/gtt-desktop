@@ -317,6 +317,8 @@ pub(crate) fn server_info() -> ServerInfo {
         setup_required: false,
         api_version: protocol::API_VERSION,
         save_storage: false,
+        social: false,
+        pictures: false,
     }
 }
 
@@ -392,6 +394,14 @@ impl FakeServer {
     /// Sets `save_storage` of the `server-info` answer.
     pub(crate) fn set_save_storage(&self, on: bool) {
         self.with(|s| s.info.save_storage = on);
+    }
+
+    /// Sets `social` and `pictures` of the `server-info` answer.
+    pub(crate) fn set_social_flags(&self, social: bool, pictures: bool) {
+        self.with(|s| {
+            s.info.social = social;
+            s.info.pictures = pictures;
+        });
     }
 
     /// What the consent page's approval does: a code for this challenge.

@@ -44,6 +44,13 @@ Table cloud_accounts {
   last_synced_at timestamp
   created_at timestamp [not null]
   updated_at timestamp
+  social boolean [not null, default: false, note: 'the last ServerInfo.social that a sync run or a pairing read (ADR 0090)']
+  pictures boolean [not null, default: false, note: 'the last ServerInfo.pictures that a sync run or a pairing read (ADR 0090)']
+  privacy_default varchar [null, note: 'public | private (CHECK); the default visibility of the last privacy settings the desktop read or wrote; NULL = never read']
+  privacy_session varchar [null, note: 'off | on | until (CHECK); the private session of those settings; NULL = never read']
+  privacy_session_until timestamp [null, note: 'the end of a timed private session; set exactly when privacy_session = until (CHECK)']
+  privacy_read_at timestamp [null, note: 'when the desktop last stored the privacy settings']
+  picture_id uuid [null, note: 'the server\'s picture that the local file shows; NULL = none or not known']
 
   indexes {
     (local_user_id, server_url) [unique]
@@ -290,6 +297,7 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 | `backup_snapshot.skipped_count`                  | added     | The snapshot list shows that a snapshot left files out ([ADR 0028])                     |
 | `game_backup_config.cloud_sync`, `backup_snapshot.cloud_synced_at` | added (0010) | Cloud columns: migration 0007 left them out, migration 0010 (D1) adds them. `cloud_sync` defaults to on, under a global switch ([ADR 0067]) |
 | `cloud_accounts.save_storage`, `cloud_backups`, `cloud_backups_since`, `existing_snapshots_choice`, `uploads_paused`, `uploads_paused_at` | added (0010) | The global Cloud backups switch, its one-time modal and the upload pauses belong to the server connection ([ADR 0067], [ADR 0068]) |
+| `cloud_accounts.social`, `pictures`, `privacy_default`, `privacy_session`, `privacy_session_until`, `privacy_read_at`, `picture_id` | added (0011) | The server's social and picture flags, the last privacy settings and the server's picture belong to the server connection ([ADR 0090]) |
 | `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
 | `sync_outbox`                                    | new       | Offline-first sync ([sync.md](../architecture/sync.md))                                 |
 | `cloud_accounts.session_sync`                    | added     | The backfill choice **None**, and the session sync toggle in Settings → Cloud ([ADR 0047]) |
@@ -369,6 +377,13 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   cascade to `backup_snapshot_file`. `game_backup_config.cloud_sync` defaults to `1`: a snapshot uploads
   only when the account's `cloud_backups` is also `on`. A `snapshot.upload` outbox row holds the upload progress of its
   blobs in `payload` ([ADR 0068]).
+- **Social (migration 0011).** Migration 0011 adds the D2 columns of `cloud_accounts` ([ADR 0090]). `social` and
+  `pictures` are the last `ServerInfo` flags that a sync run or a pairing read, as `save_storage` is. The four
+  `privacy_*` columns hold the last privacy settings that the desktop read or wrote; they are `NULL` until the first
+  read. `privacy_session_until` is set exactly when `privacy_session` is `until` (a CHECK). The desktop is private at a
+  time `t` when `privacy_default` is `private`, or `privacy_session` is `on`, or it is `until` and
+  `privacy_session_until` is after `t`; without `social`, or before the first read, it is public. `picture_id` is the
+  server's picture that the local file shows. No data is converted: no build was released ([ADR 0089]).
 - M3 added no migration.
 
 [ADR 0003]: ../decisions/0003-plain-http-allowed.md
@@ -391,3 +406,5 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 [ADR 0050]: ../decisions/0050-the-deleted-games-view-on-the-desktop.md
 [ADR 0067]: ../decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 [ADR 0068]: ../decisions/0068-the-upload-worker-and-cloud-restore.md
+[ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
+[ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md

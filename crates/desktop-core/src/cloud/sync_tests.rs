@@ -1344,3 +1344,25 @@ async fn no_token_reaches_an_ipc_type_an_event_or_the_log() {
         "the log was captured"
     );
 }
+
+// The server's flags.
+
+#[tokio::test]
+async fn pairing_and_every_run_store_the_social_and_picture_flags() {
+    let (core, cloud, server) = setup().await;
+    server.set_social_flags(true, false);
+    connect(&cloud, &server).await;
+    let paired = account(&core).await;
+    assert!(paired.social, "the pairing stores social");
+    assert!(!paired.pictures);
+
+    server.set_social_flags(false, true);
+    assert_eq!(
+        run(&cloud).await.outcome,
+        RunOutcome::Done { errors: false }
+    );
+    let after = account(&core).await;
+    assert!(!after.social, "a run stores social");
+    assert!(after.pictures, "a run stores pictures");
+    assert_eq!(after.updated_at, paired.updated_at, "no edit");
+}
