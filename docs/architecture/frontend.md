@@ -426,7 +426,7 @@ keys, Home and End move between enabled items, Escape closes it and returns the 
 
 The `stats` route (`apps/desktop/src/stats/`) opens from the **Stats** button in the library's header, next to Settings.
 It shows the all-time totals (`stats_totals`, plus the running clocks) and a daily bar chart for a range
-(`stats_daily`).
+(`stats_playtime`).
 
 - **Range.** A segmented control (**Week**, **Month**, **Year**) chooses the kind, and **Previous week** (or month or year),
   **Next week** and **Today** move through time. A week starts on `stats.week_start`. The page opens on the week that holds today. **Next** and
@@ -455,9 +455,9 @@ The chart is an SVG that the component renders itself, with no chart library ([A
   component's style block, and every color is a token that the contrast table already covers: bars in
   `progressStart`, axis and labels in `textMuted`, today's label in `text`, all on `surface`. No grid lines,
   gradients, opacity or hover fills.
-- Up to 92 days there is one bar per day. A longer range (a year) has one bar per week (`weeklyBuckets`, weeks from
-  `stats.week_start`; the first and the last week can be short), so that it stays readable ([ADR 0093]); its
-  caption, tooltips and table then say week.
+- Up to 92 days there is one bar per day. A longer range (a year) has one bar per week (weeks from
+  `stats.week_start`; the first and the last week can be short). The core makes the weeks ([ADR 0098]).
+  So a year stays readable ([ADR 0093]); its caption, tooltips and table then say week.
 - The y axis counts in whole minutes or whole hours, with at most five labels. The x axis labels every day up to 14
   days, then the first day of each week up to 92 days, then each month (on the week in which it begins).
 - The `<svg>` has `role="img"` and is labelled by the figure's caption (range and total). It is not a tab stop. Each
@@ -796,3 +796,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
 [ADR 0096]: ../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+[ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md

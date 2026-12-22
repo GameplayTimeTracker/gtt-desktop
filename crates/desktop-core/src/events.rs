@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::cloud::{AccountStatus, CloudBackups, PrivacyState, UploadsPaused};
-use crate::ids::{GameId, SessionId, ThemeProfileId};
+use crate::ids::{ChartPaletteId, GameId, SessionId, ThemeProfileId};
 use crate::model::Timestamp;
 use crate::themes::{ColorScheme, ThemeMode};
 
@@ -55,6 +55,14 @@ pub struct ThemeChanged {
     /// The theme now shown.
     pub resolved_id: ThemeProfileId,
     pub color_scheme: ColorScheme,
+}
+
+/// `palettes-changed`: the chart palettes or the palette in use changed: a palette was picked,
+/// added, edited or deleted. The UI then calls `palettes_list` and `palettes_active`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct PalettesChanged {
+    /// The palette the charts use now.
+    pub active_id: ChartPaletteId,
 }
 
 /// `assets-changed`: an icon or hero image of the game was written or removed.
@@ -162,6 +170,7 @@ pub enum CoreEvent {
     GamesChanged(GamesChanged),
     SettingsChanged(SettingsChanged),
     ThemeChanged(ThemeChanged),
+    PalettesChanged(PalettesChanged),
     AssetsChanged(AssetsChanged),
     BackupsChanged(BackupsChanged),
     BackupProgress(BackupProgress),
@@ -180,6 +189,7 @@ impl CoreEvent {
             Self::GamesChanged(_) => "games-changed",
             Self::SettingsChanged(_) => "settings-changed",
             Self::ThemeChanged(_) => "theme-changed",
+            Self::PalettesChanged(_) => "palettes-changed",
             Self::AssetsChanged(_) => "assets-changed",
             Self::BackupsChanged(_) => "backups-changed",
             Self::BackupProgress(_) => "backup-progress",
@@ -217,6 +227,12 @@ impl From<SettingsChanged> for CoreEvent {
 impl From<ThemeChanged> for CoreEvent {
     fn from(payload: ThemeChanged) -> Self {
         Self::ThemeChanged(payload)
+    }
+}
+
+impl From<PalettesChanged> for CoreEvent {
+    fn from(payload: PalettesChanged) -> Self {
+        Self::PalettesChanged(payload)
     }
 }
 
@@ -387,6 +403,18 @@ mod tests {
             })
         );
         assert_eq!(event.name(), "theme-changed");
+        let event = CoreEvent::from(PalettesChanged {
+            active_id: ChartPaletteId::from_uuid(uuid::Uuid::nil()),
+        });
+        let json = serde_json::to_value(&event).unwrap_or_default();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "event": "palettes-changed",
+                "payload": { "active_id": "00000000-0000-0000-0000-000000000000" },
+            })
+        );
+        assert_eq!(json["event"], event.name());
         let event = CoreEvent::from(AssetsChanged { game_id });
         let json = serde_json::to_value(&event).unwrap_or_default();
         assert_eq!(json["event"], "assets-changed");

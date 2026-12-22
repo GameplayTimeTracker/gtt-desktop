@@ -18,6 +18,7 @@ Table local_users {
   avatar_updated_at timestamp [null]
   is_deleted boolean [not null, default: false]
   active_theme_profile_id uuid [null, note: 'NULL = System: built-in Dark or Light, following the OS']
+  active_chart_palette_id uuid [null, note: 'NULL = the default palette (migration 0013, ADR 0099)']
   last_startup_at timestamp
   created_at timestamp [not null]
   updated_at timestamp
@@ -103,6 +104,20 @@ Table theme_profile {
   settings text [not null, note: 'versioned JSON, validated by the core, see desktop.md § Themes; valid JSON of at most 256 KiB']
   created_at timestamp [not null]
   updated_at timestamp
+
+  indexes {
+    (local_user_id, name) [unique, note: 'without regard to case']
+  }
+}
+
+Table chart_palette {
+  id uuid [primary key]
+  local_user_id uuid [not null]
+  name varchar [not null, note: '1 to 100 characters; the core also checks the characters']
+  is_builtin boolean [not null, default: false, note: 'Pastel and Vivid: seeded on every start, read-only']
+  colors text [not null, note: 'JSON array of exactly 10 colors "#RRGGBB"; the core checks them on write and on read']
+  created_at timestamp [not null]
+  updated_at timestamp [not null, note: 'set on every change, for the palette sync (D5)']
 
   indexes {
     (local_user_id, name) [unique, note: 'without regard to case']
@@ -261,6 +276,8 @@ Ref: game_session.game_id > game.id
 Ref: game_session.local_user_id > local_users.id
 Ref: theme_profile.local_user_id > local_users.id
 Ref: local_users.active_theme_profile_id > theme_profile.id
+Ref: chart_palette.local_user_id > local_users.id
+Ref: local_users.active_chart_palette_id > chart_palette.id
 Ref: user_settings.local_user_id > local_users.id
 Ref: game_launch_config.game_id > game.id
 Ref: game_processes.game_id > game.id
@@ -289,6 +306,7 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 | `game_session.source`                            | added     | Manual sessions replace hand-editing of total playtime; `imported` marks the v2 last session |
 | `game_session.visibility`                        | added     | The privacy mode is fixed at session start; sync sends it along                        |
 | `theme_profile.is_builtin`                       | added     | Built-in themes are read-only and re-seeded on upgrade                                  |
+| `chart_palette`, `local_users.active_chart_palette_id` | new (0013) | Chart palettes are a setting apart from the theme. They have the shape of the theme profiles, so that D5 can sync both in the same way ([ADR 0099]) |
 | `game_launch_config.kind`, `executable_path` → `target` | changed | Supports URI launches (`steam://…`) next to executables                         |
 | `game_launch_config.is_default`                  | added     | The Play button needs a default; a partial unique index allows one per game             |
 | `game_launch_config.target_key`                  | added     | Two spellings of one path (`/a/./b`, `C:/A/B` and `c:\a\b`) must count as one game. Rust normalises the path, because SQLite cannot |
@@ -322,6 +340,11 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   only; the core also compares Unicode lower-case before it writes.
 - **Built-in themes** are not in a migration. The core seeds them on every start under fixed ids
   ([desktop.md § Themes](../architecture/desktop.md#themes)).
+- **Chart palettes (migration 0013)** follow the same rules as the themes: `chart_palette.local_user_id` is
+  `ON DELETE CASCADE`, `local_users.active_chart_palette_id` is `ON DELETE SET NULL` (back to the default palette), the
+  names are unique without regard to case, and the core seeds the built-in palettes on every start
+  ([desktop.md § Chart palettes](../architecture/desktop.md#chart-palettes)). Unlike a theme's, `updated_at` is never
+  `NULL`. The CHECK on `colors` asks for a JSON array of 10 entries; the core checks each color.
 - **Launch confirmation.** `game_launch_config.confirmed_hash` is `NULL` (not confirmed) or exactly 32 bytes. The
   launcher compares it with the hash of the current fields before each launch, so a stale value never matches, and
   `launch_configs_update` clears it. No IPC command reads or writes it ([ADR 0018]).
@@ -438,3 +461,4 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+[ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md

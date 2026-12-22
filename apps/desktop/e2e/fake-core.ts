@@ -8,9 +8,9 @@ export interface FakeCore {
   static: Record<string, unknown>
   /** Answers by the value of one argument, such as `gameId`. */
   byArg: Record<string, { arg: string; map: Record<string, unknown>; fallback?: unknown }>
-  /** The clock of the fixtures, for the generated daily stats. */
+  /** The clock of the fixtures, for the generated playtime. */
   now: number
-  /** Whether the generated daily stats have playtime: a new install has none. */
+  /** Whether there is any generated playtime: a new install has none. */
   played: boolean
 }
 
@@ -21,28 +21,72 @@ export function installFakeCore(fx: FakeCore): void {
   const listeners = new Map<string, number[]>()
   let next = 1
 
-  // Playtime per day up to the fixtures' today: a stable amount from the date, more at weekends, none on some days.
-  function daily(args: { from: string; to: string; gameId: string | null }) {
-    const days: { date: string; ms: number }[] = []
+  // Playtime up to the fixtures' today: a stable amount for each day from the date, more at weekends, none on some
+  // days. Its games are those of the library, each with a smaller share than the one before.
+  function playtime(args: {
+    from: string
+    to: string
+    unit: 'day' | 'week' | 'month'
+    weekStart: 'monday' | 'saturday' | 'sunday'
+    gameId: string | null
+  }) {
+    const top = 10
     const today = new Date(fx.now).toISOString().slice(0, 10)
+    const firstWeekday = { sunday: 0, monday: 1, saturday: 6 }[args.weekStart]
+    const library = (fx.static.games_list as { id: string }[]).map((g) => g.id)
+    const ids = args.gameId ? [args.gameId] : library
+    const buckets: { from: string; to: string; ms: number[] }[] = []
     for (
       let d = new Date(`${args.from}T00:00:00Z`);
       d.toISOString().slice(0, 10) <= args.to;
       d.setUTCDate(d.getUTCDate() + 1)
     ) {
       const date = d.toISOString().slice(0, 10)
-      if (date > today) break
+      const starts =
+        args.unit === 'day' ||
+        (args.unit === 'week' ? d.getUTCDay() === firstWeekday : d.getUTCDate() === 1)
+      let bucket = buckets.at(-1)
+      if (bucket === undefined || starts) {
+        bucket = { from: date, to: date, ms: ids.map(() => 0) }
+        buckets.push(bucket)
+      }
+      bucket.to = date
       const roll = (Number(date.replaceAll('-', '')) * 2654435761) % 1000
       const weekend = d.getUTCDay() === 0 || d.getUTCDay() === 6
-      let ms = !fx.played || roll < 220 ? 0 : (20 + (roll % (weekend ? 260 : 150))) * 60_000
-      if (args.gameId) ms = Math.round(ms * 0.35)
-      days.push({ date, ms })
+      if (!fx.played || date > today || roll < 220) continue
+      let left = (20 + (roll % (weekend ? 260 : 150))) * 60_000
+      if (args.gameId) left = Math.round(left * 0.35)
+      // Not every game on every day: which one leads depends on the date.
+      for (let i = 0; i < ids.length && left > 0; i++) {
+        const place = (i * (1 + (roll % 2)) + (roll % 3)) % ids.length
+        const share = i === ids.length - 1 ? left : Math.round(left * 0.55)
+        bucket.ms[place]! += share
+        left = share < 60_000 ? 0 : left - share
+      }
     }
-    return { as_of: fx.now, days }
+    const total = (i: number) => buckets.reduce((sum, b) => sum + b.ms[i]!, 0)
+    const ranked = ids
+      .map((id, i) => ({ id, i, ms: total(i) }))
+      .filter((g) => g.ms > 0 || g.id === args.gameId)
+      .toSorted((a, b) => b.ms - a.ms || (a.id < b.id ? -1 : 1))
+    const named = ranked.slice(0, top)
+    const others = ranked.slice(top)
+    return {
+      as_of: fx.now,
+      unit: args.unit,
+      games: named.map(({ id, ms }) => ({ game_id: id, ms })),
+      other_games: others.length,
+      buckets: buckets.map((b) => ({
+        from: b.from,
+        to: b.to,
+        values: named.map((g) => b.ms[g.i]!),
+        other: others.reduce((sum, g) => sum + b.ms[g.i]!, 0),
+      })),
+    }
   }
 
   function answer(cmd: string, args: Record<string, unknown> | undefined): Promise<unknown> {
-    if (cmd === 'stats_daily') return Promise.resolve(daily(args as never))
+    if (cmd === 'stats_playtime') return Promise.resolve(playtime(args as never))
     const byArg = fx.byArg[cmd]
     if (byArg !== undefined) {
       const key = String(args?.[byArg.arg])

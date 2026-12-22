@@ -195,6 +195,7 @@ async fn schema_has_no_foreign_key_errors_and_only_the_known_tables() {
             "backup_blob",
             "backup_snapshot",
             "backup_snapshot_file",
+            "chart_palette",
             "cloud_accounts",
             "game",
             "game_backup_config",
@@ -275,6 +276,51 @@ async fn theme_profile_rules_hold_in_the_schema() {
         pool,
         sqlx::query("UPDATE local_users SET active_theme_profile_id = x'00'"),
         "an id that is not 16 bytes",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn chart_palette_rules_hold_in_the_schema() {
+    const GOOD: &str = r##"["#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233"]"##;
+    let core = Core::open_temporary().await.expect("open");
+    let pool = core.pool();
+    let user = core.local_user_id();
+    let palette = |user: LocalUserId, name: &'static str, colors: &'static str| {
+        sqlx::query(
+            "INSERT INTO chart_palette (id, local_user_id, name, colors, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, 0)",
+        )
+        .bind(crate::ids::ChartPaletteId::generate())
+        .bind(user)
+        .bind(name)
+        .bind(colors)
+    };
+    palette(user, "Mine", GOOD)
+        .execute(pool)
+        .await
+        .expect("a good palette");
+    assert_rejected(
+        pool,
+        palette(user, "x", "not json"),
+        "colors that are no JSON",
+    )
+    .await;
+    assert_rejected(pool, palette(user, "x", "{}"), "colors that are no array").await;
+    assert_rejected(pool, palette(user, "x", r##"["#112233"]"##), "one color").await;
+    assert_rejected(pool, palette(user, "", GOOD), "an empty name").await;
+    assert_rejected(pool, palette(user, "mine", GOOD), "a name in other case").await;
+    assert_rejected(
+        pool,
+        palette(LocalUserId::generate(), "x", GOOD),
+        "a palette of an unknown user",
+    )
+    .await;
+    assert_rejected(
+        pool,
+        sqlx::query("UPDATE local_users SET active_chart_palette_id = ?1")
+            .bind(crate::ids::ChartPaletteId::generate()),
+        "a palette in use that does not exist",
     )
     .await;
 }

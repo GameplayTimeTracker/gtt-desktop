@@ -30,6 +30,7 @@ mod acl;
 mod asset_scope;
 mod autostart;
 mod bindings;
+mod chart_files;
 mod cloud;
 mod commands;
 mod confirm;

@@ -7,7 +7,7 @@ import { mountApp } from '../test/app'
 import { commands, emit, fail, ok, resetCore } from '../test/core'
 import { alerts, button, field, hasButton, link, text } from '../test/dom'
 import { game, runningSession } from '../test/fixtures'
-import { dailyStats, HOUR, quietStats, totals } from '../test/stats'
+import { answerPlaytime, HOUR, playtimeStats, quietStats, totals } from '../test/stats'
 import { formatDay, formatRange } from './dates'
 import { REFRESH_MS } from './useStats'
 
@@ -36,7 +36,16 @@ afterEach(() => {
 })
 
 const open = async (path = '/stats') => (app = await mountApp(path))
-const asked = () => commands.statsDaily.mock.calls.map((call) => call.slice(0, 4))
+/** The range, the zone and the game of each question. */
+const asked = () =>
+  commands.statsPlaytime.mock.calls.map(([from, to, zoneName, , , gameId]) => [
+    from,
+    to,
+    zoneName,
+    gameId,
+  ])
+/** The unit and the week start of the last question. */
+const lastBuckets = () => commands.statsPlaytime.mock.calls.at(-1)?.slice(3, 5)
 const lastAsked = () => asked()[asked().length - 1]
 const select = () => field('Game').element as HTMLSelectElement
 
@@ -68,7 +77,7 @@ describe('reaching the page', () => {
   it('asks the core for the totals and for this week, once', async () => {
     await open()
     expect(commands.statsTotals).toHaveBeenCalledTimes(1)
-    expect(commands.statsDaily).toHaveBeenCalledTimes(1)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -76,7 +85,7 @@ describe('loading and errors', () => {
   it('says that it is loading until the core answers', async () => {
     const daily = deferred<unknown>()
     const totalsAnswer = deferred<unknown>()
-    commands.statsDaily.mockReturnValue(daily.promise)
+    commands.statsPlaytime.mockReturnValue(daily.promise)
     commands.statsTotals.mockReturnValue(totalsAnswer.promise)
     await open()
     expect(text()).toContain('Loading the chart…')
@@ -84,7 +93,7 @@ describe('loading and errors', () => {
     expect(document.querySelector('figure, .empty-state')).toBeNull()
     expect(alerts()).toEqual([])
 
-    daily.resolve(ok(dailyStats('2026-12-28', '2027-01-03')))
+    daily.resolve(ok(playtimeStats('2026-12-28', '2027-01-03')))
     totalsAnswer.resolve(ok(totals()))
     await flushPromises()
     expect(text()).not.toContain('Loading')
@@ -92,7 +101,7 @@ describe('loading and errors', () => {
   })
 
   it('shows the text of the core when it refuses the range or the zone', async () => {
-    commands.statsDaily.mockResolvedValue(
+    commands.statsPlaytime.mockResolvedValue(
       fail('validation.invalid', 'time_zone is not a time zone of the database', {
         field: 'time_zone',
       }),
@@ -104,13 +113,11 @@ describe('loading and errors', () => {
   })
 
   it('shows another error with what failed, and tries again on request', async () => {
-    commands.statsDaily.mockResolvedValue(fail('internal.database', 'Database error'))
+    commands.statsPlaytime.mockResolvedValue(fail('internal.database', 'Database error'))
     await open()
     expect(alerts()[0]).toContain('The daily chart could not be loaded. Database error')
 
-    commands.statsDaily.mockImplementation(async (...args: unknown[]) =>
-      ok(dailyStats(args[0] as string, args[1] as string)),
-    )
+    answerPlaytime()
     await button('Try again').trigger('click')
     await flushPromises()
     expect(alerts()).toEqual([])
@@ -118,7 +125,7 @@ describe('loading and errors', () => {
   })
 
   it('does not hide the totals when only the chart fails, nor the chart when only the totals fail', async () => {
-    commands.statsDaily.mockResolvedValue(fail('internal.database', 'Database error'))
+    commands.statsPlaytime.mockResolvedValue(fail('internal.database', 'Database error'))
     commands.gamesList.mockResolvedValue(ok([game({ id: 'g1', name: 'Hades' })]))
     commands.statsTotals.mockResolvedValue(ok(totals([{ game_id: 'g1', session_seconds: 600 }])))
     await open()
@@ -127,9 +134,7 @@ describe('loading and errors', () => {
 
     app!.wrapper.unmount()
     resetStores()
-    commands.statsDaily.mockImplementation(async (...args: unknown[]) =>
-      ok(dailyStats(args[0] as string, args[1] as string)),
-    )
+    answerPlaytime()
     commands.statsTotals.mockResolvedValue(fail('internal.database', 'Database error'))
     await open()
     expect(alerts()[0]).toContain('The totals could not be loaded. Database error')
@@ -141,13 +146,13 @@ describe('loading and errors', () => {
   })
 
   it('keeps the chart when a refresh of the same range fails, and drops it for another range', async () => {
-    commands.statsDaily.mockResolvedValue(
-      ok(dailyStats('2026-12-28', '2027-01-03', { '2026-12-30': HOUR })),
+    commands.statsPlaytime.mockResolvedValue(
+      ok(playtimeStats('2026-12-28', '2027-01-03', { '2026-12-30': HOUR })),
     )
     await open()
     expect(document.querySelectorAll('.bar')).toHaveLength(1)
 
-    commands.statsDaily.mockResolvedValue(fail('internal.database', 'Database error'))
+    commands.statsPlaytime.mockResolvedValue(fail('internal.database', 'Database error'))
     emit('games-changed', { game_ids: [] })
     await flushPromises()
     expect(alerts()[0]).toContain('Database error')
@@ -160,7 +165,9 @@ describe('loading and errors', () => {
   })
 
   it('shows an empty answer without failing', async () => {
-    commands.statsDaily.mockResolvedValue(ok({ as_of: Date.now(), days: [] }))
+    commands.statsPlaytime.mockResolvedValue(
+      ok({ as_of: Date.now(), unit: 'day', games: [], other_games: 0, buckets: [] }),
+    )
     await open()
     expect(alerts()).toEqual([])
     expect(document.querySelector('.empty-state')?.textContent).toContain('No playtime in')
@@ -187,6 +194,25 @@ describe('the range', () => {
     commands.settingsGetAll.mockResolvedValue(ok({ 'stats.week_start': weekStart }))
     await open()
     expect(lastAsked()).toEqual([from, to, 'UTC', null])
+  })
+
+  it('asks for days up to a month, and for weeks from the week start for a year', async () => {
+    commands.settingsGetAll.mockResolvedValue(ok({ 'stats.week_start': 'sunday' }))
+    await open()
+    expect(lastBuckets()).toEqual(['day', 'sunday'])
+    await button('Month').trigger('click')
+    await flushPromises()
+    expect(lastBuckets()).toEqual(['day', 'sunday'])
+    await button('Year').trigger('click')
+    await flushPromises()
+    expect(lastBuckets()).toEqual(['week', 'sunday'])
+
+    // The weeks of the year move with the setting, though the range stays.
+    commands.settingsGetAll.mockResolvedValue(ok({ 'stats.week_start': 'saturday' }))
+    emit('settings-changed', { keys: ['stats.week_start'] })
+    await flushPromises()
+    expect(lastAsked()).toEqual(['2026-01-01', '2026-12-31', 'UTC', null])
+    expect(lastBuckets()).toEqual(['week', 'saturday'])
   })
 
   it('moves the week when the setting changes', async () => {
@@ -265,15 +291,12 @@ describe('the range', () => {
     await flushPromises()
     expect(lastAsked()).toEqual(['2028-02-01', '2028-02-29', 'UTC', null])
 
-    commands.statsDaily.mockImplementation((...args: unknown[]) =>
-      Promise.resolve(
-        ok(dailyStats(args[0] as string, args[1] as string, { '2028-06-15': 3_600_000 })),
-      ),
-    )
+    answerPlaytime({ '2028-06-15': 3_600_000 })
     await button('Year').trigger('click')
     await flushPromises()
     expect(lastAsked()).toEqual(['2028-01-01', '2028-12-31', 'UTC', null])
-    // The core answers the 366 days; the chart and the table show their 53 weeks (ADR 0093).
+    // The page asks for weeks, and the chart and the table show the 53 of them (ADR 0093).
+    expect(lastBuckets()).toEqual(['week', 'monday'])
     expect(document.querySelectorAll('.hit')).toHaveLength(53)
     expect(document.querySelectorAll('tbody tr')).toHaveLength(53)
     expect(document.querySelectorAll('svg title')).toHaveLength(53)
@@ -351,7 +374,7 @@ describe('the game filter', () => {
     await field('Game').setValue('g2')
     await flushPromises()
     expect(lastAsked()).toEqual(['2026-12-28', '2027-01-03', 'UTC', 'g2'])
-    expect(commands.statsDaily).toHaveBeenCalledTimes(2)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(2)
 
     await button('Previous week').trigger('click')
     await flushPromises()
@@ -388,8 +411,10 @@ describe('the chart and its text alternative', () => {
   const WEEK = { from: '2026-12-28', to: '2027-01-03' }
 
   beforeEach(() => {
-    commands.statsDaily.mockResolvedValue(
-      ok(dailyStats(WEEK.from, WEEK.to, { '2026-12-30': 2.5 * HOUR, '2027-01-02': 45 * 60_000 })),
+    commands.statsPlaytime.mockResolvedValue(
+      ok(
+        playtimeStats(WEEK.from, WEEK.to, { '2026-12-30': 2.5 * HOUR, '2027-01-02': 45 * 60_000 }),
+      ),
     )
   })
 
@@ -410,6 +435,30 @@ describe('the chart and its text alternative', () => {
     expect(titles).toHaveLength(7)
     expect(titles[2]).toBe(`${formatDay('2026-12-30')}: 2 h 30 m`)
     expect(titles[0]).toBe(`${formatDay('2026-12-28')}: 0 m`)
+  })
+
+  it('shows the time of all games of a bucket together, the named and the others', async () => {
+    commands.statsPlaytime.mockResolvedValue(
+      ok({
+        as_of: Date.now(),
+        unit: 'day',
+        games: [
+          { game_id: 'g1', ms: 2 * HOUR },
+          { game_id: 'g2', ms: HOUR },
+        ],
+        other_games: 3,
+        buckets: [
+          { from: '2026-12-28', to: '2026-12-28', values: [2 * HOUR, 0], other: 0 },
+          { from: '2026-12-29', to: '2026-12-29', values: [0, HOUR], other: HOUR / 2 },
+        ],
+      }),
+    )
+    await open()
+    const titles = [...document.querySelectorAll('svg title')].map((t) => t.textContent)
+    expect(titles).toEqual([
+      `${formatDay('2026-12-28')}: 2 h 0 m`,
+      `${formatDay('2026-12-29')}: 1 h 30 m`,
+    ])
   })
 
   it('has no style attribute, and nothing in the picture that takes the keyboard', async () => {
@@ -449,9 +498,7 @@ describe('the chart and its text alternative', () => {
 
   it('changes the chart, the caption and the table together when the range changes', async () => {
     await open()
-    commands.statsDaily.mockImplementation(async (...args: unknown[]) =>
-      ok(dailyStats(args[0] as string, args[1] as string, { '2026-12-15': 4 * HOUR })),
-    )
+    answerPlaytime({ '2026-12-15': 4 * HOUR })
     await button('Month').trigger('click')
     await flushPromises()
     const range = { from: '2026-12-01', to: '2026-12-31' }
@@ -463,8 +510,8 @@ describe('the chart and its text alternative', () => {
   })
 
   it('shows a day of 25 hours as it is', async () => {
-    commands.statsDaily.mockResolvedValue(
-      ok(dailyStats(WEEK.from, WEEK.to, { '2026-12-30': 25 * HOUR })),
+    commands.statsPlaytime.mockResolvedValue(
+      ok(playtimeStats(WEEK.from, WEEK.to, { '2026-12-30': 25 * HOUR })),
     )
     await open()
     const row = [...document.querySelectorAll('tbody tr')][2]!
@@ -474,7 +521,7 @@ describe('the chart and its text alternative', () => {
   })
 
   it('shows the empty state, not an empty chart, when nothing was played (ADR 0093)', async () => {
-    commands.statsDaily.mockResolvedValue(ok(dailyStats(WEEK.from, WEEK.to)))
+    commands.statsPlaytime.mockResolvedValue(ok(playtimeStats(WEEK.from, WEEK.to)))
     await open()
     expect(document.querySelector('figure')).toBeNull()
     const empty = document.querySelector('.empty-state')
@@ -592,11 +639,11 @@ describe('refreshing', () => {
     ['core-resync', null],
   ] as const)('loads the chart and the totals again on %s', async (event, payload) => {
     await open()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(1)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(1)
     expect(commands.statsTotals).toHaveBeenCalledTimes(1)
     emit(event, payload)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(2)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(2)
     expect(commands.statsTotals).toHaveBeenCalledTimes(2)
     expect(lastAsked()).toEqual(['2026-12-28', '2027-01-03', 'UTC', null])
   })
@@ -604,8 +651,8 @@ describe('refreshing', () => {
   it('shows what the core answers after the event', async () => {
     await open()
     expect(document.querySelectorAll('rect.bar')).toHaveLength(0)
-    commands.statsDaily.mockResolvedValue(
-      ok(dailyStats('2026-12-28', '2027-01-03', { '2026-12-31': HOUR })),
+    commands.statsPlaytime.mockResolvedValue(
+      ok(playtimeStats('2026-12-28', '2027-01-03', { '2026-12-31': HOUR })),
     )
     emit('games-changed', { game_ids: ['g1'] })
     await flushPromises()
@@ -616,37 +663,37 @@ describe('refreshing', () => {
     await open()
     await app!.router.push('library')
     await flushPromises()
-    const before = commands.statsDaily.mock.calls.length
+    const before = commands.statsPlaytime.mock.calls.length
     emit('games-changed', { game_ids: [] })
     emit('session-started', { session_id: 's1', game_id: 'g1', started_at: 1 })
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(before)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(before)
   })
 
   it('loads the chart again every minute while a session runs, and not otherwise', async () => {
     await open()
     vi.advanceTimersByTime(10 * REFRESH_MS)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(1) // Idle: no timer, no work.
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(1) // Idle: no timer, no work.
 
     app!.wrapper.unmount()
     resetStores()
-    commands.statsDaily.mockClear()
+    commands.statsPlaytime.mockClear()
     commands.statsTotals.mockClear()
     commands.sessionsActive.mockResolvedValue(
       ok([runningSession({ game_id: 'g1', started_at: Date.now() - 1000 })]),
     )
     await open()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(1)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(1)
     vi.advanceTimersByTime(REFRESH_MS - 1)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(1)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(1)
     vi.advanceTimersByTime(1)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(2)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(2)
     vi.advanceTimersByTime(REFRESH_MS)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(3)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(3)
     // The totals need no timer: the page adds the running time itself.
     expect(commands.statsTotals).toHaveBeenCalledTimes(1)
   })
@@ -658,10 +705,10 @@ describe('refreshing', () => {
     )
     emit('session-started', { session_id: 's1', game_id: 'g1', started_at: Date.now() })
     await flushPromises()
-    const afterStart = commands.statsDaily.mock.calls.length
+    const afterStart = commands.statsPlaytime.mock.calls.length
     vi.advanceTimersByTime(REFRESH_MS)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(afterStart + 1)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(afterStart + 1)
 
     emit('session-ended', {
       session_id: 's1',
@@ -670,10 +717,10 @@ describe('refreshing', () => {
       ended_at: Date.now(),
     })
     await flushPromises()
-    const afterEnd = commands.statsDaily.mock.calls.length
+    const afterEnd = commands.statsPlaytime.mock.calls.length
     vi.advanceTimersByTime(5 * REFRESH_MS)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(afterEnd)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(afterEnd)
   })
 
   it('stops the minute timer when the page closes', async () => {
@@ -683,26 +730,24 @@ describe('refreshing', () => {
     await open()
     await app!.router.push('library')
     await flushPromises()
-    const before = commands.statsDaily.mock.calls.length
+    const before = commands.statsPlaytime.mock.calls.length
     vi.advanceTimersByTime(3 * REFRESH_MS)
     await flushPromises()
-    expect(commands.statsDaily).toHaveBeenCalledTimes(before)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(before)
   })
 
   it('shows the answer to the newest question, however late the old one arrives', async () => {
     const week = deferred<unknown>()
     await open()
-    commands.statsDaily.mockReturnValueOnce(week.promise)
+    commands.statsPlaytime.mockReturnValueOnce(week.promise)
     await button('Previous week').trigger('click')
-    commands.statsDaily.mockImplementation(async (...args: unknown[]) =>
-      ok(dailyStats(args[0] as string, args[1] as string, { '2026-12-10': 2 * HOUR })),
-    )
+    answerPlaytime({ '2026-12-10': 2 * HOUR })
     await button('Month').trigger('click')
     await flushPromises()
     expect(document.querySelectorAll('rect.bar')).toHaveLength(1)
 
     // The answer for the previous week comes last. It must not replace the month.
-    week.resolve(ok(dailyStats('2026-12-21', '2026-12-27', { '2026-12-22': 9 * HOUR })))
+    week.resolve(ok(playtimeStats('2026-12-21', '2026-12-27', { '2026-12-22': 9 * HOUR })))
     await flushPromises()
     expect(document.querySelectorAll('tbody tr')).toHaveLength(31)
     expect(document.querySelector('figcaption')?.textContent).toContain('2 h 0 m')

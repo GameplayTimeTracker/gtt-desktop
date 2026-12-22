@@ -12,7 +12,8 @@
 //! No command takes the path of a file to read from the page ([ADR 0014]). A command that needs a
 //! file the user chooses opens the native picker itself, from Rust, with options the page cannot
 //! set: [`games_add_via_picker`], [`launcher_locate_via_picker`], [`themes_import_via_picker`],
-//! [`themes_export_via_picker`], [`assets_set_custom_via_picker`], [`transfer_export_via_picker`],
+//! [`themes_export_via_picker`], [`stats_chart_save_via_picker`],
+//! [`assets_set_custom_via_picker`], [`transfer_export_via_picker`],
 //! [`transfer_import_via_picker`], [`legacy_import_via_picker`] (a folder),
 //! [`backups_config_set_save_path_via_picker`] (a folder) and
 //! [`backups_root_change_via_picker`] (a folder).
@@ -64,17 +65,23 @@ use desktop_core::games::{
     DeletedGame, GameDetail, GamePatch, GameSummary, LaunchConfig, LaunchConfigPatch, Matcher,
     MatcherPatch, NewLaunchConfig, NewMatcher, PurgeOutcome, Relocated,
 };
-use desktop_core::ids::{GameId, LaunchConfigId, MatcherId, SessionId, SnapshotId, ThemeProfileId};
+use desktop_core::ids::{
+    ChartPaletteId, GameId, LaunchConfigId, MatcherId, SessionId, SnapshotId, ThemeProfileId,
+};
 use desktop_core::launcher::LaunchOutcome;
 use desktop_core::legacy::{LegacyDetection, LegacyImportOutcome};
 use desktop_core::model::Timestamp;
+use desktop_core::palettes::{ActivePalette, ChartPalette, PalettePatch};
 use desktop_core::secrets::{SecretInput, SecretStatus};
 use desktop_core::sessions::Session;
-use desktop_core::stats::{DailyStats, StatsTotals};
+use desktop_core::settings::WeekStart;
+use desktop_core::stats::{PlaytimeQuery, PlaytimeStats, StatsTotals, StatsUnit};
 use desktop_core::themes::{ActiveTheme, ImportedTheme, ThemePatch, ThemeProfile, ThemeSummary};
+use tauri::ipc::Request;
 use tauri::{AppHandle, State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
 
+use crate::chart_files::ChartSaveOutcome;
 use crate::links::LinkId;
 use crate::updater::UpdateCheckOutcome;
 
@@ -130,8 +137,15 @@ pub(crate) fn collect() -> Commands<Wry> {
         assets_sgdb_search,
         assets_set_sgdb_id,
         assets_sgdb_available,
-        stats_daily,
+        stats_playtime,
         stats_totals,
+        stats_chart_save_via_picker,
+        palettes_list,
+        palettes_active,
+        palettes_set_active,
+        palettes_duplicate,
+        palettes_update,
+        palettes_delete,
         sessions_list,
         sessions_add_manual,
         sessions_delete,
@@ -488,6 +502,54 @@ pub(crate) async fn themes_export_via_picker(
     ipc(written.map(|()| true).map_err(CoreError::from))
 }
 
+/// The chart palettes with their colors: the built-in ones first, then the user's own by name
+/// (ADR 0099).
+#[tauri::command]
+pub(crate) async fn palettes_list(core: State<'_, Core>) -> IpcResult<Vec<ChartPalette>> {
+    ipc(core.palettes().list().await)
+}
+
+/// The palette the charts use now, and the one the user picked, if any.
+#[tauri::command]
+pub(crate) async fn palettes_active(core: State<'_, Core>) -> IpcResult<ActivePalette> {
+    ipc(core.palettes().active().await)
+}
+
+/// Picks the palette of the charts, or with `null` the default one.
+#[tauri::command]
+pub(crate) async fn palettes_set_active(
+    core: State<'_, Core>,
+    id: Option<ChartPaletteId>,
+) -> IpcResult<()> {
+    ipc(core.palettes().set_active(id).await)
+}
+
+/// Copies a palette as a new palette of the user, named `name` or "<name> (copy)".
+#[tauri::command]
+pub(crate) async fn palettes_duplicate(
+    core: State<'_, Core>,
+    id: ChartPaletteId,
+    name: Option<String>,
+) -> IpcResult<ChartPalette> {
+    ipc(core.palettes().duplicate(id, name.as_deref()).await)
+}
+
+/// Changes the name or the 10 colors (`#RRGGBB`) of a palette. Built-in palettes are read-only.
+#[tauri::command]
+pub(crate) async fn palettes_update(
+    core: State<'_, Core>,
+    id: ChartPaletteId,
+    patch: PalettePatch,
+) -> IpcResult<ChartPalette> {
+    ipc(core.palettes().update(id, patch).await)
+}
+
+/// Deletes a palette of the user. Deleting the palette in use goes back to the default one.
+#[tauri::command]
+pub(crate) async fn palettes_delete(core: State<'_, Core>, id: ChartPaletteId) -> IpcResult<()> {
+    ipc(core.palettes().delete(id).await)
+}
+
 /// Starts a game: the launch config `launch_config_id`, or the game's default when it is `null`.
 /// Returns `declined` when the user declined the native confirmation (or another native dialog
 /// was open): that is no error. The page cannot answer or skip the confirmation.
@@ -635,18 +697,32 @@ pub(crate) async fn assets_set_sgdb_id(
     ipc(core.games().get(game_id).await)
 }
 
-/// Playtime per local day from `from` to `to` (`YYYY-MM-DD`, both included, at most 366 days) in
-/// the IANA zone `time_zone`, for every game or for `game_id` only (ADR 0022). A running session
-/// counts up to the returned `as_of`.
+/// The playtime from `from` to `to` (`YYYY-MM-DD`, both included, at most 7320 days) in the IANA
+/// zone `time_zone`, in buckets of a day, a week (from `week_start`) or a month, at most 400 of
+/// them (ADR 0098). Every bucket holds the times of the 10 most played games of the range, in the
+/// order of `games`, and one sum for all others. With `game_id`, the answer has that game only. A
+/// running session counts up to the returned `as_of`.
 #[tauri::command]
-pub(crate) async fn stats_daily(
+pub(crate) async fn stats_playtime(
     core: State<'_, Core>,
     from: String,
     to: String,
     time_zone: String,
+    unit: StatsUnit,
+    week_start: WeekStart,
     game_id: Option<GameId>,
-) -> IpcResult<DailyStats> {
-    ipc(core.stats().daily(&from, &to, &time_zone, game_id).await)
+) -> IpcResult<PlaytimeStats> {
+    ipc(core
+        .stats()
+        .playtime(PlaytimeQuery {
+            from: &from,
+            to: &to,
+            time_zone: &time_zone,
+            unit,
+            week_start,
+            game_id,
+        })
+        .await)
 }
 
 /// The all-time totals of every game that is not deleted, and their sum. Ended sessions and
@@ -654,6 +730,19 @@ pub(crate) async fn stats_daily(
 #[tauri::command]
 pub(crate) async fn stats_totals(core: State<'_, Core>) -> IpcResult<StatsTotals> {
     ipc(core.stats().totals().await)
+}
+
+/// Saves the picture of a chart (ADR 0099). The request body is the PNG itself, as raw bytes (at
+/// most 16 MiB and 8192 pixels a side), and the headers `gtt-chart-from` and `gtt-chart-to` hold
+/// the dates of the range (`YYYY-MM-DD`). Rust checks the picture and encodes it again, then opens
+/// the native save dialog with a name made from the dates. Returns `cancelled` when the user
+/// cancels, or when a native dialog is already open. The page never learns the path.
+#[tauri::command]
+pub(crate) async fn stats_chart_save_via_picker(
+    window: WebviewWindow<Wry>,
+    request: Request<'_>,
+) -> IpcResult<ChartSaveOutcome> {
+    ipc(crate::chart_files::save(&window, &request).await)
 }
 
 /// The sessions of a game, at most 200: the running one first, then newest first. `before` (a

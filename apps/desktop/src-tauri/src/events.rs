@@ -7,7 +7,7 @@
 //!
 //! If the forwarder falls behind the bus, the missed events are gone. It then sends
 //! [`CoreResync`], after which the UI reads its whole state again (`sessions_active`,
-//! `games_list`, `settings_get_all`, `themes_active`), and the shell applies the active theme to
+//! `games_list`, `settings_get_all`, `themes_active`, `palettes_active`), and the shell applies the active theme to
 //! the window again.
 //!
 //! The webview may listen to these events, but it may not emit any: the capability grants
@@ -57,6 +57,14 @@ pub(crate) struct SettingsChangedEvent(core_events::SettingsChanged);
 #[specta(transparent)]
 #[tauri_specta(event_name = "theme-changed")]
 pub(crate) struct ThemeChangedEvent(core_events::ThemeChanged);
+
+/// `palettes-changed`: the chart palettes or the palette in use changed. The UI calls
+/// `palettes_list` and `palettes_active`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(transparent)]
+#[specta(transparent)]
+#[tauri_specta(event_name = "palettes-changed")]
+pub(crate) struct PalettesChangedEvent(core_events::PalettesChanged);
 
 /// `assets-changed`: an icon or hero image of a game was written or removed.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
@@ -125,6 +133,7 @@ pub(crate) fn collect() -> Events {
         CloudSyncChangedEvent,
         PrivacyChangedEvent,
         ProfileChangedEvent,
+        PalettesChangedEvent,
     ]
 }
 
@@ -167,6 +176,7 @@ fn emit(app: &AppHandle<Wry>, event: &CoreEvent) {
         CoreEvent::GamesChanged(payload) => GamesChangedEvent(payload).emit(app),
         CoreEvent::SettingsChanged(payload) => SettingsChangedEvent(payload).emit(app),
         CoreEvent::ThemeChanged(payload) => ThemeChangedEvent(payload).emit(app),
+        CoreEvent::PalettesChanged(payload) => PalettesChangedEvent(payload).emit(app),
         CoreEvent::AssetsChanged(payload) => AssetsChangedEvent(payload).emit(app),
         CoreEvent::BackupsChanged(payload) => BackupsChangedEvent(payload).emit(app),
         CoreEvent::BackupProgress(payload) => BackupProgressEvent(payload).emit(app),
@@ -209,7 +219,8 @@ async fn react(app: &AppHandle<Wry>, event: &CoreEvent) {
         }
         // The native window follows the active theme: its theme and its background color.
         CoreEvent::ThemeChanged(_) => window::apply_theme(app).await,
-        CoreEvent::AssetsChanged(_)
+        CoreEvent::PalettesChanged(_)
+        | CoreEvent::AssetsChanged(_)
         | CoreEvent::BackupsChanged(_)
         | CoreEvent::BackupProgress(_)
         | CoreEvent::ProfileChanged(_) => {}

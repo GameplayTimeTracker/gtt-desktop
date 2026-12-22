@@ -1,18 +1,36 @@
-//! The pure part of the daily stats ([ADR 0022]): the input checks, the start of each local day in
-//! a time zone, and the split of sessions into days. Nothing here reads the database or the clock.
+//! The pure part of the playtime chart ([ADR 0022], [ADR 0098]): the input checks, the buckets of
+//! whole local days with their edges in a time zone, and the split of sessions into the buckets.
+//! Nothing here reads the database or the clock.
 //!
 //! [ADR 0022]: ../../../docs/decisions/0022-time-zones-and-dst-for-stats.md
+//! [ADR 0098]: ../../../docs/decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 
-use jiff::civil::Date;
+use jiff::ToSpan;
+use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
 use crate::model::Timestamp;
+use crate::settings::WeekStart;
 
-/// The longest range of `stats_daily`, both ends included: a year view in a leap year.
-pub const MAX_DAYS: usize = 366;
+/// The longest range of `stats_playtime` in days, both ends included: 20 years.
+pub const MAX_DAYS: i64 = 7320;
 
-/// The longest zone name that `stats_daily` accepts. The longest IANA name is 32 characters.
+/// The most buckets of one answer. A chart with more bars cannot be read, and the cap bounds the
+/// answer.
+pub const MAX_BUCKETS: usize = 400;
+
+/// How long a bucket of the playtime chart is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StatsUnit {
+    Day,
+    Week,
+    Month,
+}
+
+/// The longest zone name that `stats_playtime` accepts. The longest IANA name is 32 characters.
 pub const MAX_ZONE_NAME_LEN: usize = 64;
 
 /// Parses a civil date in the exact form `YYYY-MM-DD`: no time, no offset, no week date, no sign,
@@ -67,52 +85,87 @@ pub fn parse_time_zone(name: &str) -> CoreResult<TimeZone> {
     Ok(zone)
 }
 
-/// The dates from `from` to `to`, both included, and the start of each of them in `zone` plus the
-/// start of the day after `to`: `starts.len() == dates.len() + 1`, and day `i` is
-/// `[starts[i], starts[i + 1])`.
+/// A run of whole local days, both ends included.
+pub type DateRun = (Date, Date);
+
+/// The buckets of `from` to `to`, both included, and their edges in `zone`: bucket `i` is
+/// `[edges[i], edges[i + 1])`, so `edges.len() == buckets.len() + 1`. A week starts on
+/// `week_start`, which the other units do not use. The first and the last bucket are short when the
+/// range starts or ends inside a week or a month.
+///
+/// Only the edges are looked up in the zone, not every day start, and only after the range and the
+/// number of buckets passed their checks.
 ///
 /// Fails with `validation.invalid` when `from > to`, when the range is longer than [`MAX_DAYS`],
-/// or when a day start cannot be computed (a date at the very edge of jiff's range).
-pub fn day_starts(
+/// when it has more than [`MAX_BUCKETS`] buckets, or when a day start cannot be computed (a date at
+/// the very edge of jiff's range).
+pub fn buckets(
     from: Date,
     to: Date,
     zone: &TimeZone,
-) -> CoreResult<(Vec<Date>, Vec<Timestamp>)> {
+    unit: StatsUnit,
+    week_start: WeekStart,
+) -> CoreResult<(Vec<DateRun>, Vec<Timestamp>)> {
     if from > to {
         return Err(CoreError::invalid_field(
             "from",
             "The first date is after the last date",
         ));
     }
-    let too_long =
-        || CoreError::invalid_field("to", format!("The range is longer than {MAX_DAYS} days"));
-    let mut dates = Vec::new();
-    let mut date = from;
+    // Civil dates have no zone, so each of these days has exactly 24 h.
+    if from.duration_until(to).as_hours() / 24 + 1 > MAX_DAYS {
+        return Err(CoreError::invalid_field(
+            "to",
+            format!("The range is longer than {MAX_DAYS} days"),
+        ));
+    }
+    let out_of_range = |field: &str| CoreError::invalid_field(field, "The date is out of range");
+
+    let mut runs: Vec<DateRun> = Vec::new();
+    let mut first = from;
     loop {
-        if dates.len() == MAX_DAYS {
-            return Err(too_long());
+        if runs.len() == MAX_BUCKETS {
+            return Err(CoreError::invalid_field(
+                "unit",
+                format!("The range has more than {MAX_BUCKETS} bars. Choose a longer unit"),
+            ));
         }
-        dates.push(date);
-        if date == to {
+        let last = last_day_of_bucket(first, unit, week_start).min(to);
+        runs.push((first, last));
+        if last == to {
             break;
         }
-        // `date < to`, so the next date exists.
-        date = date
-            .tomorrow()
-            .map_err(|_| CoreError::invalid_field("to", "The date is out of range"))?;
+        // `last < to`, so the next date exists.
+        first = last.tomorrow().map_err(|_| out_of_range("to"))?;
     }
-    let after_last = to
-        .tomorrow()
-        .map_err(|_| CoreError::invalid_field("to", "The date is out of range"))?;
-    let mut starts = Vec::with_capacity(dates.len() + 1);
-    for (index, &date) in dates.iter().chain(std::iter::once(&after_last)).enumerate() {
+
+    // The day after the range, before any edge: the last date there is has none.
+    let after = to.tomorrow().map_err(|_| out_of_range("to"))?;
+    let mut edges = Vec::with_capacity(runs.len() + 1);
+    for (index, &(first, _)) in runs.iter().enumerate() {
         let field = if index == 0 { "from" } else { "to" };
-        starts.push(
-            start_of(date, zone)
-                .ok_or_else(|| CoreError::invalid_field(field, "The date is out of range"))?,
-        );
+        edges.push(start_of(first, zone).ok_or_else(|| out_of_range(field))?);
     }
-    Ok((dates, starts))
+    edges.push(start_of(after, zone).ok_or_else(|| out_of_range("to"))?);
+    Ok((runs, edges))
+}
+
+/// The last day of the day, week or month that holds `date`.
+fn last_day_of_bucket(date: Date, unit: StatsUnit, week_start: WeekStart) -> Date {
+    match unit {
+        StatsUnit::Day => date,
+        StatsUnit::Week => {
+            let first_weekday = match week_start {
+                WeekStart::Monday => Weekday::Monday,
+                WeekStart::Saturday => Weekday::Saturday,
+                WeekStart::Sunday => Weekday::Sunday,
+            };
+            let days_left = 6 - i64::from(date.weekday().since(first_weekday));
+            // Only the last week of the year 9999 ends after the last date there is.
+            date.checked_add(days_left.days()).unwrap_or(Date::MAX)
+        }
+        StatsUnit::Month => date.last_of_month(),
+    }
 }
 
 /// The first instant whose local date in `zone` is `date`, in epoch milliseconds. jiff's
@@ -123,34 +176,28 @@ fn start_of(date: Date, zone: &TimeZone) -> Option<Timestamp> {
     Some(start.timestamp().as_millisecond())
 }
 
-/// Splits half-open intervals `[start, end)` (epoch milliseconds) into the days that `starts`
-/// bounds (from [`day_starts`]) and sums them per day. An empty or reversed interval adds nothing,
-/// and so does any part outside the range.
-#[must_use]
-pub fn split(
-    starts: &[Timestamp],
-    intervals: impl IntoIterator<Item = (Timestamp, Timestamp)>,
-) -> Vec<i64> {
-    let days = starts.len().saturating_sub(1);
-    let mut totals = vec![0_i64; days];
-    let (Some(&first), Some(&last)) = (starts.first(), starts.last()) else {
-        return totals;
+/// Adds the half-open interval `[start, end)` (epoch milliseconds) to `totals`, one sum for each
+/// bucket that `edges` bounds (from [`buckets`]). An empty or reversed interval adds nothing, and so
+/// does any part outside the range.
+pub fn add_interval(edges: &[Timestamp], totals: &mut [i64], start: Timestamp, end: Timestamp) {
+    debug_assert_eq!(edges.len(), totals.len() + 1);
+    let (Some(&first), Some(&last)) = (edges.first(), edges.last()) else {
+        return;
     };
-    for (start, end) in intervals {
-        let start = start.max(first);
-        let end = end.min(last);
-        if end <= start {
-            continue;
+    let start = start.max(first);
+    let end = end.min(last);
+    if end <= start {
+        return;
+    }
+    // The last bucket that starts at or before `start`. `start >= first`, so there is one.
+    let from = edges.partition_point(|&edge| edge <= start) - 1;
+    for (total, edge) in totals.iter_mut().zip(edges.windows(2)).skip(from) {
+        if edge[0] >= end {
+            break;
         }
-        // The last day that starts at or before `start`. `start >= first`, so there is one.
-        let mut day = starts.partition_point(|&s| s <= start) - 1;
-        while day < days && starts[day] < end {
-            let part = end.min(starts[day + 1]) - start.max(starts[day]);
-            if part > 0 {
-                totals[day] = totals[day].saturating_add(part);
-            }
-            day += 1;
+        let part = end.min(edge[1]) - start.max(edge[0]);
+        if part > 0 {
+            *total = total.saturating_add(part);
         }
     }
-    totals
 }

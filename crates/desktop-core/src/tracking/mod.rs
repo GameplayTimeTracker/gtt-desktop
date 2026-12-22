@@ -319,6 +319,7 @@ async fn supervise(
                     CoreEvent::SessionStarted(_)
                     | CoreEvent::SessionEnded(_)
                     | CoreEvent::ThemeChanged(_)
+                    | CoreEvent::PalettesChanged(_)
                     | CoreEvent::AssetsChanged(_)
                     | CoreEvent::BackupsChanged(_)
                     | CoreEvent::BackupProgress(_)

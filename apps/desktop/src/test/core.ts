@@ -1,6 +1,7 @@
 // A fake of the generated `bindings` module, for tests: `vi.mock('../bindings', () => import('../test/core'))`.
 // Commands are mocks that tests script. Events have real listeners, and `emit` plays an event to them.
 import { DARK_THEME } from '@gtt/ui/theme'
+import palettesFile from '../../../../packages/ui/src/chart/palettes.json'
 import { vi, type Mock } from 'vitest'
 
 type Handler = (event: { payload: unknown }) => void
@@ -11,6 +12,7 @@ type EventName =
   | 'cloud-sync-changed'
   | 'core-resync'
   | 'games-changed'
+  | 'palettes-changed'
   | 'privacy-changed'
   | 'profile-changed'
   | 'session-ended'
@@ -38,6 +40,7 @@ export const events = {
   cloudSyncChanged: makeEvent('cloud-sync-changed'),
   coreResync: makeEvent('core-resync'),
   gamesChanged: makeEvent('games-changed'),
+  palettesChanged: makeEvent('palettes-changed'),
   privacyChanged: makeEvent('privacy-changed'),
   profileChanged: makeEvent('profile-changed'),
   sessionEnded: makeEvent('session-ended'),
@@ -93,8 +96,15 @@ const COMMAND_NAMES = [
   'assetsSgdbSearch',
   'assetsSetSgdbId',
   'assetsSgdbAvailable',
-  'statsDaily',
+  'statsPlaytime',
   'statsTotals',
+  'statsChartSaveViaPicker',
+  'palettesList',
+  'palettesActive',
+  'palettesSetActive',
+  'palettesDuplicate',
+  'palettesUpdate',
+  'palettesDelete',
   'sessionsList',
   'sessionsAddManual',
   'sessionsDelete',
@@ -196,8 +206,8 @@ export const fail = (code: string, message = code, details?: unknown) => ({
 
 /**
  * Forgets every call, script and listener, then gives the quiet defaults: no games, no sessions, no settings, no
- * SGDB API key, no save backup config and no snapshot, the default backups root, and System mode showing Dark with
- * the two built-in themes listed.
+ * SGDB API key, no save backup config and no snapshot, the default backups root, System mode showing Dark with
+ * the two built-in themes listed, and the default palette with the two built-in palettes listed.
  */
 export function resetCore(): void {
   handlers.clear()
@@ -242,6 +252,9 @@ export function resetCore(): void {
   commands.assetsSgdbAvailable.mockResolvedValue(ok({ key: false, proxy: false }))
   commands.themesActive.mockResolvedValue(ok(systemDark()))
   commands.themesList.mockResolvedValue(ok(builtinThemes()))
+  const palettes = builtinPalettes()
+  commands.palettesList.mockResolvedValue(ok(palettes))
+  commands.palettesActive.mockResolvedValue(ok({ selected_id: null, palette: palettes[0] }))
 }
 
 /** What `themes_list` returns on a new install: the two built-in themes. */
@@ -251,4 +264,14 @@ export function builtinThemes() {
     { ...builtin, id: DARK_ID, name: 'Dark', color_scheme: 'dark' as const },
     { ...builtin, id: LIGHT_ID, name: 'Light', color_scheme: 'light' as const },
   ]
+}
+
+/** What `palettes_list` returns on a new install: the built-in palettes, the default one first. */
+export function builtinPalettes() {
+  return palettesFile.palettes.map((palette) => ({
+    ...palette,
+    is_builtin: true,
+    created_at: 1_700_000_000_000,
+    updated_at: 1_700_000_000_000,
+  }))
 }

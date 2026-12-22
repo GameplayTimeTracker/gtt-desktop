@@ -25,6 +25,7 @@ pub enum Entity {
     LaunchConfig,
     Matcher,
     Theme,
+    Palette,
 }
 
 impl Entity {
@@ -38,6 +39,7 @@ impl Entity {
             Self::LaunchConfig => "launch_config",
             Self::Matcher => "matcher",
             Self::Theme => "theme",
+            Self::Palette => "palette",
         }
     }
 
@@ -50,6 +52,7 @@ impl Entity {
             Self::LaunchConfig => "Launch config",
             Self::Matcher => "Process matcher",
             Self::Theme => "Theme",
+            Self::Palette => "Palette",
         }
     }
 }
@@ -818,6 +821,10 @@ mod tests {
             ),
             (CoreError::not_found(Entity::Theme, "x"), "theme.not_found"),
             (
+                CoreError::not_found(Entity::Palette, "x"),
+                "palette.not_found",
+            ),
+            (
                 CoreError::SessionOverlap {
                     session_id: SessionId::from_uuid(uuid::Uuid::nil()),
                     started_at: 0,
@@ -844,12 +851,24 @@ mod tests {
                 "theme.conflict",
             ),
             (
+                CoreError::conflict(Entity::Palette, "x", "m"),
+                "palette.conflict",
+            ),
+            (
                 CoreError::ReadOnly {
                     entity: Entity::Theme,
                     id: "x".into(),
                     message: "m".into(),
                 },
                 "theme.read_only",
+            ),
+            (
+                CoreError::ReadOnly {
+                    entity: Entity::Palette,
+                    id: "x".into(),
+                    message: "m".into(),
+                },
+                "palette.read_only",
             ),
             (
                 CoreError::Database(sqlx::Error::PoolClosed),

@@ -8,6 +8,7 @@ import { useCoarseNow } from '../stores/now'
 import DailyChart from './DailyChart.vue'
 import {
   civilDateOf,
+  countDays,
   formatRange,
   RANGE_KINDS,
   rangeOf,
@@ -15,6 +16,7 @@ import {
   type CivilDate,
   type RangeKind,
 } from './dates'
+import { WEEKLY_AFTER_DAYS } from './layout'
 import { localTimeZone } from './timeZone'
 import TotalsSection from './TotalsSection.vue'
 import { useStats } from './useStats'
@@ -47,7 +49,17 @@ const atToday = computed(() => range.value.from <= today.value && today.value <=
 /** The range ends today or later: there is nothing after it to step to. */
 const isNewest = computed(() => range.value.to >= today.value)
 
-const stats = useStats(() => ({ ...range.value, gameId: gameId.value }))
+/** A long range has a bar for each week, so that a year stays readable (ADR 0093). The core makes the weeks. */
+const unit = computed(() =>
+  countDays(range.value.from, range.value.to) > WEEKLY_AFTER_DAYS ? 'week' : 'day',
+)
+
+const stats = useStats(() => ({
+  ...range.value,
+  unit: unit.value,
+  weekStart: weekStart.value,
+  gameId: gameId.value,
+}))
 
 function step(direction: -1 | 1): void {
   anchor.value = stepAnchor(range.value, direction)
@@ -72,7 +84,9 @@ watch(
   },
 )
 
-const hasPlaytime = computed(() => stats.state.daily?.days.some((day) => day.ms > 0) ?? false)
+const hasPlaytime = computed(
+  () => stats.state.daily?.entries.some((entry) => entry.ms > 0) ?? false,
+)
 
 const dailyMessage = computed(() => {
   const error = stats.state.dailyError
@@ -141,7 +155,8 @@ const dailyMessage = computed(() => {
       </EmptyState>
       <DailyChart
         v-else-if="stats.state.daily"
-        :days="stats.state.daily.days"
+        :entries="stats.state.daily.entries"
+        :unit="stats.state.daily.unit"
         :week-start="weekStart"
         :today="today"
       />

@@ -73,6 +73,10 @@ id_type!(
     ThemeProfileId
 );
 id_type!(
+    /// A row of `chart_palette`. The built-in palettes have fixed ids (see `palettes`).
+    ChartPaletteId
+);
+id_type!(
     /// A row of `backup_snapshot`.
     SnapshotId
 );

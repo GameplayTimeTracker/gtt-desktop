@@ -17,6 +17,7 @@ pub mod ids;
 pub mod launcher;
 pub mod legacy;
 pub mod model;
+pub mod palettes;
 pub mod secrets;
 pub mod sessions;
 pub mod settings;

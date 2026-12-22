@@ -22,7 +22,8 @@ rebuilt from the stored state on the session, games, `cloud-sync-changed` and `p
 | `themes`    | Theme profiles, the built-in themes, validation                               |
 | `settings`  | The typed settings registry over `application_settings` and `user_settings`   |
 | `secrets`   | Named secrets (the SGDB API key, the cloud refresh token) in the OS credential store |
-| `stats`     | Playtime per local day, and all-time totals ([ADR 0022])                      |
+| `palettes`  | Chart palettes: the built-in ones, the user's own and the one in use ([ADR 0099]) |
+| `stats`     | Playtime per local day, week or month and per game, all-time totals, and the check of a chart picture ([ADR 0022], [ADR 0098]) |
 | `transfer`  | JSON export and import, in merge and replace modes ([ADR 0024])               |
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
@@ -138,10 +139,21 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
     milliseconds.
   - `sessions_delete(id)` deletes an ended session.
 - **Stats** ([§ Stats](#stats)).
-  - `stats_daily(from, to, time_zone, game_id?)` returns `{ as_of, days }`, with one `{ date, ms }` for each local
-    day.
+  - `stats_playtime(from, to, time_zone, unit, week_start, game_id?)` returns
+    `{ as_of, unit, games, other_games, buckets }`. `games` has `{ game_id, ms }` for at most 10 games, the most played
+    first, and `other_games` is the number of the others. A bucket is `{ from, to, values, other }`: its first and last
+    date, one time for each of `games` in the same order, and the time of all others. All times are in milliseconds.
   - `stats_totals()` returns the sum (`total_seconds`, `session_seconds`, `imported_seconds`) and `games`, one entry
     for each game with the same three numbers.
+  - `stats_chart_save_via_picker` takes the PNG of a chart as the raw request body, and the dates of its range in the
+    headers `gtt-chart-from` and `gtt-chart-to`. It returns `saved` or `cancelled`.
+- **Chart palettes** ([§ Chart palettes](#chart-palettes)). A palette is
+  `{ id, name, is_builtin, colors, created_at, updated_at }`.
+  - `palettes_list()` returns every palette with its colors, the built-in ones first.
+  - `palettes_active()` returns `{ selected_id, palette }`. `selected_id` is `null` for the default palette.
+  - `palettes_set_active(id | null)` picks a palette, or the default one with `null`.
+  - `palettes_duplicate(id, name?)` and `palettes_update(id, { name?, colors? })` return the new or changed palette.
+  - `palettes_delete(id)` deletes a palette of the user.
 - **Transfer** ([§ Export, import and database backup](#export-import-and-database-backup)).
   - `transfer_export_via_picker()` returns `true` when the file is written, and `false` when the user cancels or
     another native dialog is open.
@@ -326,6 +338,7 @@ may listen to them and may not emit any.
 | `assets-changed`   | `{ game_id }`                                   | An icon or hero image was written or removed              |
 | `settings-changed` | `{ keys }`                                      | A setting changed (including from another window, and by an import) |
 | `theme-changed`    | `{ mode, resolved_id, color_scheme }`           | The active theme or its document changed: a new pin or System, an edit or delete of the pinned theme, a new OS setting in System mode, or an import that changed the active theme. The UI then calls `themes_active` |
+| `palettes-changed` | `{ active_id }` (the palette the charts use now)   | A chart palette was picked, added, changed or deleted. The UI then calls `palettes_list` and `palettes_active` ([ADR 0099]) |
 | `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc`, `move` or `cloud_download`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
@@ -341,7 +354,8 @@ restore the timers of sessions that are already running.
 ### Webview hardening
 
 Some IPC commands start programs (`launcher_launch`, and `updates_check` through the installer), write or delete
-files (`themes_export_via_picker`, `transfer_export_via_picker`, `backups_restore`, `backups_snapshot_delete`,
+files (`themes_export_via_picker`, `stats_chart_save_via_picker`, `transfer_export_via_picker`,
+`backups_restore`, `backups_snapshot_delete`,
 `backups_root_change_via_picker`) or read files the user picks (`games_add_via_picker`,
 `launcher_locate_via_picker`, `themes_import_via_picker`, `assets_set_custom_via_picker`,
 `transfer_import_via_picker`, `legacy_import_via_picker`, and every snapshot of a save folder that
@@ -389,8 +403,8 @@ cloud data (user game names, device and display names).
 - **Files come from native pickers** ([ADR 0014]). A command that needs a file the user chooses opens the picker
   from Rust and takes no path from the page. The webview has no dialog permission, and file drag and drop is off.
 - **One native dialog at a time.** Every native dialog that the page can trigger shares one slot in the shell:
-  - the pickers: add a game, **Locate…**, images, theme import and export, JSON export and import, and the folder
-    pickers of the v2 import, of a save folder and of the backups root
+  - the pickers: add a game, **Locate…**, images, theme import and export, the picture of a chart, JSON export and
+    import, and the folder pickers of the v2 import, of a save folder and of the backups root
   - the launch confirmation
   - the import reviews of the JSON import and of the v2 import, and the v2 import's Startup shortcut dialog
   - the confirmations of a restore, of a snapshot delete and of a stricter retention
@@ -601,28 +615,50 @@ The rules are in [ADR 0025]:
 
 ## Stats
 
-- `stats_daily(from, to, time_zone, game_id?)` splits each session at the start of each local day in the requested
-  IANA time zone, then sums per day in milliseconds ([ADR 0022]). A session from 22:00 to 03:00 adds 2 h to day 1
-  and 3 h to day 2. This replaces the v2 rule that carried time past 24 h over to the next day.
+- `stats_playtime(from, to, time_zone, unit, week_start, game_id?)` splits each session into **buckets** of whole local
+  days in the requested IANA time zone, and sums per game in milliseconds ([ADR 0022], [ADR 0098]). A session from
+  22:00 to 03:00 adds 2 h to day 1 and 3 h to day 2. This replaces the v2 rule that carried time past 24 h over to the
+  next day.
   - A day runs from the first instant of its date to the first instant of the next date: 23 h or 25 h on DST days,
     and a date with no midnight (a DST gap at 00:00) starts at its first instant.
-  - `from` and `to` are dates in the exact form `YYYY-MM-DD`, both included, at most 366 days. The result has one
-    entry for each date, also for days with no playtime. The zone must be in the time zone database: the system's on
-    Linux, one built into the app on Windows (`jiff`). Its name is checked as text first: 1 to 64 ASCII letters,
-    digits and `_ + - /`, with no leading `/`. A POSIX TZ string or a fixed offset is refused. Any failed check is
-    `validation.invalid`, with the field in the details.
-  - Without `game_id`, it sums every game that is not deleted. With one, it shows that game, also a deleted one
-    (`game.not_found` for an unknown game).
+  - `unit` is `day`, `week` or `month`. `week_start` is `monday`, `saturday` or `sunday`, and only weeks use it. The
+    first and the last bucket are short when the range starts or ends inside a week or a month. The answer has every
+    bucket, also those with no playtime.
+  - The core looks up only the edges of the buckets in the zone, reads the sessions of the range once, and adds each
+    one to the buckets that it touches. The work grows with the sessions, not with the days.
+  - `from` and `to` are dates in the exact form `YYYY-MM-DD`, both included, at most 7320 days (20 years). An answer has
+    at most 400 buckets; a query with more is refused with the field `unit`. The zone must be in the time zone
+    database: the system's on Linux, one built into the app on Windows (`jiff`). Its name is checked as text first: 1
+    to 64 ASCII letters, digits and `_ + - /`, with no leading `/`. A POSIX TZ string or a fixed offset is refused. Any
+    failed check is `validation.invalid`, with the field in the details.
+  - The answer names the **10 most played games of the range**, the longest first; a tie goes to the smaller ID. Each
+    bucket has one value for each of them, in the same order, and one number for all other games together. A game with
+    no playtime in the range is not in the answer. The answer has IDs only, because the page knows the names.
+  - Without `game_id`, it counts every game that is not deleted. With one, the answer has that game only, also with no
+    playtime, and also a deleted one (`game.not_found` for an unknown game).
   - A running session counts up to now; the response's `as_of` says when that was. A session that the tracker holds
     in memory and has not written yet is not counted.
 - `stats_totals()` returns the all-time totals of the `game_totals` view for every game that is not deleted. Like the
   view, it counts ended sessions only, and the UI adds the running time from its clock.
+- `stats_chart_save_via_picker` saves the picture that the page drew from its chart as a PNG ([ADR 0099]):
+  - The request body is the PNG itself, as raw bytes. A raw body has no named arguments, so the dates of the range come
+    in the headers `gtt-chart-from` and `gtt-chart-to`. When the webview cannot reach Tauri's IPC protocol, Tauri sends
+    the bytes as a JSON array, and the command takes that too.
+  - The checks come first, the dialog second. The core refuses more than 16 MiB before it copies the body, and anything
+    that does not start as a PNG does (`validation.invalid`, field `image`). It decodes the picture on the blocking
+    thread pool with the limits of the image pipeline ([§ Assets](#assets-icons-and-hero-images): at most 8192 pixels a
+    side, else `assets.invalid_image`), and encodes the pixels as a new PNG. So the file is always a plain picture.
+  - Rust makes the offered name from the parsed dates: `gtt-playtime-<from>-to-<to>.png`. The file is written as a theme
+    export is: a temporary file, a flush, then a rename.
+  - The command holds the native-dialog slot from before the decoding until the file is written, so a script gets one
+    dialog and one decoded picture at a time. It returns `saved`, or `cancelled` when the user cancels or another native
+    dialog is open. The page never learns the path.
 - The stats page draws the days as an SVG bar chart, with a table as its text alternative ([ADR 0023]). It sends the
   zone from `Intl.DateTimeFormat().resolvedOptions().timeZone`. The week starts on the setting `stats.week_start`.
 - All sessions are kept. The 7-day limit from v2 is gone. Indexes on `(game_id, started_at)` and
   `(local_user_id, started_at)` keep range queries fast. Each session row takes about 100 bytes, so 10 years of
   daily play is well under 1 MB.
-- Stats exclude `imported_seconds` from daily charts, because that time has no date. Totals include it. The imported
+- Stats exclude `imported_seconds` from the chart, because that time has no date. Totals include it. The imported
   last session of a v2 game is a session, so it counts on its day.
 
 ## Launcher
@@ -1239,6 +1275,29 @@ sequenceDiagram
     Editor->>Engine: setThemePreview(null), the active theme shows again
 ```
 
+## Chart palettes
+
+A chart palette has 10 colors, one for each game that a chart names ([ADR 0099]). It is a setting of its own: a change
+of the theme does not change the palette. The module `palettes` follows the shape of `themes`.
+
+- **Storage.** `chart_palette` holds the palettes ([desktop-schema.md](../data/desktop-schema.md)). A palette has a
+  stable ID, a name, the colors, and the times of its creation and of its last change.
+- **Built-in palettes** are `Pastel` (the default) and `Vivid`. The core embeds
+  `packages/ui/src/chart/palettes.json`, which the page imports too, and seeds them on every start under their fixed
+  IDs. They are read-only (`palette.read_only`). To change one, the user duplicates it.
+- **Colors** have the form `#RRGGBB`. They become CSS custom properties in the page, so the core checks them before it
+  writes them, and stores them in upper case. It checks them again when it reads them: a row that was edited by hand
+  reads with the colors of the default palette, and the problem goes to the log.
+- **Names** follow the rules of the theme names ([§ Themes](#themes)): 1 to 100 characters, no control characters, bidi
+  controls or line separators, unique per user without regard to case (`palette.conflict`, with the clashing palette's
+  id). A copy without a name is called `<name> (copy)`, with a number when that is taken. A user has at most 200 own
+  palettes.
+- **The palette in use** is `local_users.active_chart_palette_id`. `NULL` is the default palette. Deleting the palette
+  in use goes back to it.
+- **`updated_at`** moves forward on every change of a palette, also when the clock went back, because the palette sync
+  (D5) lets the last change win. A save that changes nothing leaves it as it is and emits no event.
+- **`palettes-changed`** follows every commit that changes the list or the palette in use.
+
 ## Local save backups
 
 Snapshots are content-addressed ([ADR 0006]). The rules are in [ADR 0028] (config, snapshots, restore),
@@ -1781,3 +1840,5 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+[ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
+[ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md

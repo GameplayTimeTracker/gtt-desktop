@@ -11,8 +11,8 @@ export type {
   Value,
 } from './bindings'
 
-// Stats (ADR 0022).
-export type { DailyStats, DayPlaytime, GameTotals, StatsTotals } from './bindings'
+// Stats (ADR 0022, ADR 0098).
+export type { GameTotals, PlaytimeStats, StatsTotals, StatsUnit } from './bindings'
 
 // Save backups (ADR 0028 to ADR 0030).
 export type {

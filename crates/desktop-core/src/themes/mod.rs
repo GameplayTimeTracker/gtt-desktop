@@ -311,40 +311,43 @@ async fn reject_taken_name(
     }
 }
 
-/// `<stem><tag>`, or `<stem><tag> (2)`, `<stem><tag> (3)`, … : the first that no theme of the user
-/// has. The stem is cut so that the result fits [`MAX_THEME_NAME_CHARS`]; the tag (such as
-/// " (copy)") is kept.
-async fn free_name(
-    conn: &mut SqliteConnection,
-    user: LocalUserId,
+/// `<stem><tag>`, or `<stem><tag> (2)`, `<stem><tag> (3)`, … : the first whose [`name_key`] is not
+/// in `taken`. The stem is cut so that the result fits [`MAX_THEME_NAME_CHARS`]; the tag (such as
+/// " (copy)") is kept. Also for the chart palettes, whose names have the same rules.
+pub(crate) fn first_free_name(
+    taken: &HashSet<String>,
     stem: &str,
     tag: &str,
 ) -> CoreResult<String> {
-    let taken: HashSet<String> = names_in(conn, user)
-        .await?
-        .into_iter()
-        .map(|(_, key)| key)
-        .collect();
     let fit = |number: &str| {
         let suffix = format!("{tag}{number}");
         let room = MAX_THEME_NAME_CHARS.saturating_sub(suffix.chars().count());
         let cut: String = stem.chars().take(room).collect();
         format!("{}{suffix}", cut.trim_end())
     };
-    let first = fit("");
-    if !taken.contains(&name_key(&first)) {
-        return Ok(first);
-    }
-    // There are at most MAX_CUSTOM_THEMES + 2 names, so one of these is free.
-    for n in 2..=MAX_CUSTOM_THEMES + 3 {
-        let candidate = fit(&format!(" ({n})"));
-        if !taken.contains(&name_key(&candidate)) {
-            return Ok(candidate);
-        }
-    }
-    Err(CoreError::Internal {
-        detail: "no free theme name".to_owned(),
-    })
+    // One candidate more than there are names, so one of them is free.
+    std::iter::once(String::new())
+        .chain((2..taken.len() + 2).map(|n| format!(" ({n})")))
+        .map(|number| fit(&number))
+        .find(|candidate| !taken.contains(&name_key(candidate)))
+        .ok_or_else(|| CoreError::Internal {
+            detail: "no free name".to_owned(),
+        })
+}
+
+/// [`first_free_name`] among the themes of the user.
+async fn free_name(
+    conn: &mut SqliteConnection,
+    user: LocalUserId,
+    stem: &str,
+    tag: &str,
+) -> CoreResult<String> {
+    let taken = names_in(conn, user)
+        .await?
+        .into_iter()
+        .map(|(_, key)| key)
+        .collect();
+    first_free_name(&taken, stem, tag)
 }
 
 /// Fails with `validation.invalid` when the user has [`MAX_CUSTOM_THEMES`] custom themes.

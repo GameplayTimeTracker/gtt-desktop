@@ -1,20 +1,20 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import { formatDuration } from '../format'
-import type { DayPlaytime } from '../models'
 import { formatDay, formatRange, type CivilDate, type WeekStart } from './dates'
-import { layoutBars, WEEKLY_AFTER_DAYS, weeklyBuckets, type ChartWeek } from './layout'
+import { layoutBars, type ChartEntry } from './layout'
 
 // The daily bar chart (ADR 0023): an SVG that this template draws, from the geometry of `layoutBars`. The numbers
 // go into SVG attributes. The colors come from the classes of the style block, and each is a theme token that the
 // contrast table covers. There is no chart library, no `style` attribute and no HTML built from text.
 //
-// The text alternative is the figure's caption and the table under the chart: one sentence, then every day. A range
-// longer than WEEKLY_AFTER_DAYS (a year) draws one bar per week, and its table lists the weeks (ADR 0093).
+// The text alternative is the figure's caption and the table under the chart: one sentence, then every day, or
+// every week when the page asked for weeks (ADR 0093).
 
 const props = defineProps<{
-  /** One entry for each day of the range, in order, as `stats_daily` returns them. */
-  days: readonly DayPlaytime[]
+  /** One entry for each day or week of the range, in order. */
+  entries: readonly ChartEntry[]
+  unit: 'day' | 'week'
   weekStart: WeekStart
   /** Today's date in the user's zone, for its label. */
   today: CivilDate | null
@@ -22,35 +22,28 @@ const props = defineProps<{
 
 const captionId = useId()
 
-const weekly = computed(() => props.days.length > WEEKLY_AFTER_DAYS)
-/** The entries of the chart and the table: the days, or their weeks. */
-const entries = computed<readonly ChartWeek[]>(() =>
-  weekly.value
-    ? weeklyBuckets(props.days, props.weekStart)
-    : props.days.map((day) => ({ ...day, last: day.date })),
-)
+const weekly = computed(() => props.unit === 'week')
 const layout = computed(() =>
-  layoutBars(entries.value, undefined, undefined, {
-    unit: weekly.value ? 'week' : 'day',
+  layoutBars(props.entries, undefined, undefined, {
+    unit: props.unit,
     weekStart: props.weekStart,
     today: props.today,
   }),
 )
 /** What an entry is called in its tooltip and its table row. */
-const entryName = (entry: ChartWeek): string =>
+const entryName = (entry: ChartEntry): string =>
   weekly.value ? `Week of ${formatDay(entry.date)}` : formatDay(entry.date)
-const perWhat = computed(() => (weekly.value ? 'week' : 'day'))
 const plotHeight = computed(() => layout.value.plot.bottom - layout.value.plot.top)
 
 const seconds = (ms: number): string => formatDuration(ms / 1000)
-const totalMs = computed(() => props.days.reduce((sum, day) => sum + Math.max(0, day.ms), 0))
+const totalMs = computed(() => props.entries.reduce((sum, entry) => sum + Math.max(0, entry.ms), 0))
 const rangeText = computed(() => {
-  const first = props.days[0]
-  const last = props.days[props.days.length - 1]
-  return first && last ? formatRange({ from: first.date, to: last.date }) : 'no days'
+  const first = props.entries[0]
+  const last = props.entries[props.entries.length - 1]
+  return first && last ? formatRange({ from: first.date, to: last.last }) : 'no days'
 })
 const caption = computed(
-  () => `Playtime per ${perWhat.value}, ${rangeText.value}: ${seconds(totalMs.value)}`,
+  () => `Playtime per ${props.unit}, ${rangeText.value}: ${seconds(totalMs.value)}`,
 )
 </script>
 
@@ -140,7 +133,7 @@ const caption = computed(
       <table class="table">
         <caption>
           Playtime per
-          {{ perWhat
+          {{ unit
           }},
           {{ rangeText }}
         </caption>

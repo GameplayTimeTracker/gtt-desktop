@@ -1,9 +1,11 @@
-import { formatDuration } from '../format'
 import { mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
-import { eachDay } from './dates'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { playtimeStats } from '../test/stats'
+import { eachDay, formatRange } from './dates'
 import DailyChart from './DailyChart.vue'
 import { CHART_HEIGHT, CHART_WIDTH } from './layout'
+
+vi.mock('../bindings', () => import('../test/core'))
 
 // The chart without the page around it: the markup that ADR 0023 asks for.
 
@@ -11,12 +13,21 @@ const HOUR = 3_600_000
 let wrapper: ReturnType<typeof mount> | undefined
 afterEach(() => wrapper?.unmount())
 
+/** Days as the entries of the chart. */
+const entriesOf = (days: { date: string; ms: number }[]) =>
+  days.map((day) => ({ ...day, last: day.date }))
+
 function chart(
   days: { date: string; ms: number }[],
   props: { today?: string | null; weekStart?: 'monday' | 'saturday' | 'sunday' } = {},
 ) {
   wrapper = mount(DailyChart, {
-    props: { days, weekStart: props.weekStart ?? 'monday', today: props.today ?? null },
+    props: {
+      entries: entriesOf(days),
+      unit: 'day',
+      weekStart: props.weekStart ?? 'monday',
+      today: props.today ?? null,
+    },
     attachTo: document.body,
   })
   return wrapper
@@ -107,22 +118,32 @@ describe('the table', () => {
     expect(details.open).toBe(true)
   })
 
-  it('draws and lists a year of 366 days as its weeks, with a label for each month (ADR 0093)', () => {
-    const days = eachDay({ from: '2028-01-01', to: '2028-12-31' }).map((date, i) => ({
-      date,
-      ms: (i % 4) * HOUR,
-    }))
-    const w = chart(days)
+  it('draws and lists the weeks of a year, with a label for each month (ADR 0093)', () => {
     // 1 January 2028 is a Saturday: a week of 2 days, then 52 weeks from Monday to Sunday.
+    const { buckets } = playtimeStats(
+      '2028-01-01',
+      '2028-12-31',
+      { '2028-01-02': HOUR, '2028-01-03': 4 * HOUR, '2028-01-09': 7 * HOUR },
+      'week',
+    )
+    wrapper = mount(DailyChart, {
+      props: {
+        entries: buckets.map((b) => ({ date: b.from, last: b.to, ms: b.values[0]! })),
+        unit: 'week',
+        weekStart: 'monday',
+        today: null,
+      },
+      attachTo: document.body,
+    })
+    const w = wrapper
     expect(w.findAll('tbody tr')).toHaveLength(53)
     expect(w.findAll('svg title')).toHaveLength(53)
     expect(w.findAll('g.x-label')).toHaveLength(12)
-    expect(w.get('figcaption').text()).toMatch(/^Playtime per week, /)
+    const range = formatRange({ from: '2028-01-01', to: '2028-12-31' })
+    expect(w.get('figcaption').text()).toBe(`Playtime per week, ${range}: 12 h 0 m`)
     expect(w.findAll('tbody tr')[0]!.text()).toBe('Week of Sat 1 Jan 20281 h 0 m')
     expect(w.findAll('tbody tr')[1]!.text()).toBe('Week of Mon 3 Jan 202811 h 0 m')
-    expect(w.get('tfoot').text()).toBe(
-      `Total${formatDuration(days.reduce((t, d) => t + d.ms, 0) / 1000)}`,
-    )
+    expect(w.get('tfoot').text()).toBe('Total12 h 0 m')
   })
 
   it('keeps one bar per day up to 92 days', () => {
@@ -150,9 +171,11 @@ describe('the data changes', () => {
   it('draws the new days', async () => {
     const w = chart(week())
     expect(w.findAll('rect.bar')).toHaveLength(0)
-    await w.setProps({ days: week({ '2026-12-14': HOUR, '2026-12-20': 2 * HOUR }) })
+    await w.setProps({
+      entries: entriesOf(week({ '2026-12-14': HOUR, '2026-12-20': 2 * HOUR })),
+    })
     expect(w.findAll('rect.bar')).toHaveLength(2)
-    await w.setProps({ days: [] })
+    await w.setProps({ entries: [] })
     expect(w.findAll('rect.bar')).toHaveLength(0)
     expect(w.get('figcaption').text()).toBe('Playtime per day, no days: 0 m')
   })

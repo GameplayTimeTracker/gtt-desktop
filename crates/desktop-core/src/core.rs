@@ -19,6 +19,7 @@ use crate::ids::{GameId, LocalUserId};
 use crate::launcher::Launcher;
 use crate::legacy::Legacy;
 use crate::model::Timestamp;
+use crate::palettes::Palettes;
 use crate::secrets::Secrets;
 use crate::sessions::{Session, Sessions};
 use crate::settings::Settings;
@@ -144,6 +145,7 @@ struct Inner {
     secrets: Secrets,
     launcher: Launcher,
     themes: Themes,
+    palettes: Palettes,
     assets: Assets,
     db_backups: DbBackups,
     stats: Stats,
@@ -269,6 +271,7 @@ impl Core {
         let local_user_id = db::ensure_local_user(&pool, db::now()).await?;
         // After the user exists (desktop-schema.md § Notes: the circular reference).
         crate::themes::seed_builtins(&pool, local_user_id).await?;
+        crate::palettes::seed_builtins(&pool, local_user_id).await?;
         let events = EventBus::default();
         let sessions = Sessions::new(pool.clone(), local_user_id, events.clone());
         // Before anything else can start a session.
@@ -312,6 +315,7 @@ impl Core {
             backups.clone(),
         );
         let themes = Themes::new(pool.clone(), local_user_id, events.clone());
+        let palettes = Palettes::new(pool.clone(), local_user_id, events.clone());
         let db_backups = DbBackups::new(pool.clone(), db_backups_root);
         let stats = Stats::new(pool.clone(), local_user_id);
         let transfer = Transfer::new(
@@ -351,6 +355,7 @@ impl Core {
                 secrets,
                 launcher,
                 themes,
+                palettes,
                 assets,
                 db_backups,
                 stats,
@@ -432,6 +437,12 @@ impl Core {
         &self.inner.themes
     }
 
+    /// The chart palettes and the palette in use (desktop.md § Chart palettes).
+    #[must_use]
+    pub fn palettes(&self) -> &Palettes {
+        &self.inner.palettes
+    }
+
     /// Icons and hero images: SteamGridDB, executables, custom files (desktop.md § Assets).
     #[must_use]
     pub fn assets(&self) -> &Assets {
@@ -446,7 +457,7 @@ impl Core {
         &self.inner.db_backups
     }
 
-    /// The daily chart and the all-time totals (desktop.md § Stats).
+    /// The playtime chart and the all-time totals (desktop.md § Stats).
     #[must_use]
     pub fn stats(&self) -> &Stats {
         &self.inner.stats

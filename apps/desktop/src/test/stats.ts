@@ -1,21 +1,53 @@
-// Fixtures and a scripted `stats_daily` for the tests of the stats page.
-import type { DailyStats, StatsTotals } from '../models'
-import { eachDay } from '../stats/dates'
+// Fixtures and a scripted `stats_playtime` for the tests of the stats page.
+import type { PlaytimeStats, StatsTotals, StatsUnit } from '../models'
+import { eachDay, isWeekStartDay, type WeekStart } from '../stats/dates'
 import { commands, ok } from './core'
 
 export const HOUR = 3_600_000
 
-/** What `stats_daily` returns: one entry for each date from `from` to `to`, with `played` ms on the dates it names. */
-export function dailyStats(
+/** The days of a range grouped as the core does: one bucket each, or weeks that start on `weekStart`. */
+function buckets(from: string, to: string, unit: StatsUnit, weekStart: WeekStart): string[][] {
+  const all: string[][] = []
+  for (const date of eachDay({ from, to })) {
+    const current = all.at(-1)
+    if (unit === 'week' && current !== undefined && !isWeekStartDay(date, weekStart)) {
+      current.push(date)
+    } else all.push([date])
+  }
+  return all
+}
+
+/**
+ * What `stats_playtime` returns for one game: a bucket for each day or week from `from` to `to`, with `played` ms on
+ * the dates it names.
+ */
+export function playtimeStats(
   from: string,
   to: string,
   played: Record<string, number> = {},
-  asOf = Date.now(),
-): DailyStats {
-  return {
-    as_of: asOf,
-    days: eachDay({ from, to }).map((date) => ({ date, ms: played[date] ?? 0 })),
-  }
+  unit: StatsUnit = 'day',
+  weekStart: WeekStart = 'monday',
+): PlaytimeStats {
+  const rows = buckets(from, to, unit, weekStart).map((dates) => ({
+    from: dates[0]!,
+    to: dates.at(-1)!,
+    values: [dates.reduce((sum, date) => sum + (played[date] ?? 0), 0)],
+    other: 0,
+  }))
+  const ms = rows.reduce((sum, row) => sum + row.values[0]!, 0)
+  const games = [{ game_id: 'g1', ms }]
+  if (ms > 0) return { as_of: Date.now(), unit, games, other_games: 0, buckets: rows }
+  // The core names only games that were played.
+  const quiet = rows.map((row) => ({ ...row, values: [] }))
+  return { as_of: Date.now(), unit, games: [], other_games: 0, buckets: quiet }
+}
+
+/** Scripts `stats_playtime`: it answers every question with this playtime. */
+export function answerPlaytime(played: Record<string, number> = {}): void {
+  commands.statsPlaytime.mockImplementation(async (...args: unknown[]) => {
+    const [from, to, , unit, weekStart] = args as [string, string, string, StatsUnit, WeekStart]
+    return ok(playtimeStats(from, to, played, unit, weekStart))
+  })
 }
 
 /** What `stats_totals` returns, summed from the games the test names. */
@@ -43,13 +75,10 @@ export function totals(
 }
 
 /**
- * The quiet defaults of the stats commands: `stats_daily` answers with zero play on every day of the range it is
- * asked for, and `stats_totals` with no games. `resetCore` resets the commands to nothing, so call this after it.
+ * The quiet defaults of the stats commands: `stats_playtime` answers with zero play in the whole range it is asked
+ * for, and `stats_totals` with no games. `resetCore` resets the commands to nothing, so call this after it.
  */
 export function quietStats(): void {
-  commands.statsDaily.mockImplementation(async (...args: unknown[]) => {
-    const [from, to] = args as [string, string]
-    return ok(dailyStats(from, to))
-  })
+  answerPlaytime()
   commands.statsTotals.mockResolvedValue(ok(totals()))
 }

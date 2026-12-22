@@ -2,7 +2,6 @@
 // copies them into SVG attributes. Nothing here reads the DOM, the clock or a theme, so the tests need no DOM.
 import {
   formatDayMonth,
-  startOfWeek,
   formatDayShort,
   formatMonthShort,
   isWeekStartDay,
@@ -10,42 +9,20 @@ import {
   type WeekStart,
 } from './dates'
 
-/** One day of the chart, as `stats_daily` returns it. */
+/** The start of a bar of the chart, and its playtime. */
 export interface ChartDay {
   date: CivilDate
   /** Milliseconds played. */
   ms: number
 }
 
-/** A week of the chart: its first and last day inside the range, and their playtime together. */
-export interface ChartWeek extends ChartDay {
+/** A day or a week of the chart, as a bucket of `stats_playtime`: its first and last day inside the range. */
+export interface ChartEntry extends ChartDay {
   last: CivilDate
 }
 
 /** A range longer than this many days draws one bar per week, so that a year stays readable (ADR 0093, audit D12). */
 export const WEEKLY_AFTER_DAYS = 92
-
-/**
- * The days grouped into weeks that start on `weekStart`. The first and the last week can be short: a week holds only
- * the days of the range. The days are in order.
- */
-export function weeklyBuckets(days: readonly ChartDay[], weekStart: WeekStart): ChartWeek[] {
-  const weeks: ChartWeek[] = []
-  let key: CivilDate | null = null
-  for (const day of days) {
-    const start = startOfWeek(day.date, weekStart)
-    const ms = finite(day.ms)
-    const current = weeks.at(-1)
-    if (current !== undefined && start === key) {
-      current.ms += ms
-      current.last = day.date
-    } else {
-      weeks.push({ date: day.date, last: day.date, ms })
-      key = start
-    }
-  }
-  return weeks
-}
 
 /** The size of the SVG's `viewBox`. The SVG scales to the page; its aspect stays. */
 export const CHART_WIDTH = 720
@@ -166,7 +143,7 @@ export interface ChartLayout {
 }
 
 export interface LayoutOptions {
-  /** `week` when each entry is a week (`weeklyBuckets`): the x labels are then the months. */
+  /** `week` when each entry is a week: the x labels are then the months. */
   unit?: 'day' | 'week'
   weekStart?: WeekStart
   /** Today's date in the user's zone. Its label is drawn in the text color. */
@@ -193,7 +170,7 @@ function labelText(
 /**
  * Where everything of the chart goes, in `viewBox` units. The days are in order, one bar slot each. A bar's height
  * is the day's share of the y axis, which ends at a round number above the highest day. A value that is negative or
- * not a number counts as zero. Any number of days works; the cap of 366 comes from the core.
+ * not a number counts as zero. Any number of days works; the cap comes from the core.
  */
 export function layoutBars(
   days: readonly ChartDay[],
@@ -242,15 +219,15 @@ export function layoutBars(
   const xLabels = indexes.map((i): XLabel => {
     const bar = bars[i]!
     const day = days[i]!
-    const last = unit === 'week' ? (day as ChartWeek).last : day.date
+    const last = unit === 'week' ? (day as ChartEntry).last : day.date
     return {
       date: bar.date,
       x: round(bar.slotX + slotWidth / 2),
       text:
         unit === 'week'
           ? formatMonthShort(
-              monthOfWeek(day as ChartWeek),
-              monthOfWeek(day as ChartWeek).slice(5, 7) === '01' || i === indexes[0],
+              monthOfWeek(day as ChartEntry),
+              monthOfWeek(day as ChartEntry).slice(5, 7) === '01' || i === indexes[0],
               locale,
             )
           : labelText(days, i, indexes, locale),
@@ -262,12 +239,12 @@ export function layoutBars(
 }
 
 /** The month that a week label names: the month of the week's last day, where a new month has begun. */
-const monthOfWeek = (week: ChartWeek): CivilDate => week.last
+const monthOfWeek = (week: ChartEntry): CivilDate => week.last
 
 /** The indexes of the weeks that get a label: the first week, and each week in which a new month begins. */
 function monthStartWeeks(weeks: readonly ChartDay[]): number[] {
   return weeks
-    .map((week, i) => ({ i, month: (week as ChartWeek).last.slice(0, 7) }))
+    .map((week, i) => ({ i, month: (week as ChartEntry).last.slice(0, 7) }))
     .filter(({ month }, n, all) => n === 0 || month !== all[n - 1]!.month)
     .map(({ i }) => i)
 }

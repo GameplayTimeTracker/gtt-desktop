@@ -146,7 +146,14 @@ describe('the stats section', () => {
       await flushPromises()
       await app.router.push('stats')
       await flushPromises()
-      expect(commands.statsDaily).toHaveBeenLastCalledWith('2026-12-26', '2027-01-01', 'UTC', null)
+      expect(commands.statsPlaytime).toHaveBeenLastCalledWith(
+        '2026-12-26',
+        '2027-01-01',
+        'UTC',
+        'day',
+        'saturday',
+        null,
+      )
     } finally {
       vi.useRealTimers()
     }

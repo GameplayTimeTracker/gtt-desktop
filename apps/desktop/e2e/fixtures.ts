@@ -4,15 +4,14 @@
 import { readFileSync } from 'node:fs'
 import type { FakeCore } from './fake-core'
 
-const read = (name: string): unknown =>
-  JSON.parse(
-    readFileSync(
-      new URL(`../../../packages/ui/src/theme/builtin/${name}`, import.meta.url),
-      'utf8',
-    ),
-  )
-export const DARK_DOC = read('dark.json')
-export const LIGHT_DOC = read('light.json')
+const read = (path: string): unknown =>
+  JSON.parse(readFileSync(new URL(`../../../packages/ui/src/${path}`, import.meta.url), 'utf8'))
+export const DARK_DOC = read('theme/builtin/dark.json')
+export const LIGHT_DOC = read('theme/builtin/light.json')
+const PALETTES = read('chart/palettes.json') as {
+  default: string
+  palettes: { id: string; name: string; colors: string[] }[]
+}
 export const DARK_ID = '5b7bcba4-f908-43cd-8d70-ce26882976ea'
 export const LIGHT_ID = '9f7ec9f2-19fc-49cb-b2f2-73cadd70eea3'
 const CUSTOM_ID = '0e1f8a52-7f6b-4c55-9a43-2d8f0c6f1a11'
@@ -21,6 +20,20 @@ const CUSTOM_ID = '0e1f8a52-7f6b-4c55-9a43-2d8f0c6f1a11'
 export const NOW = Date.UTC(2026, 11, 19, 17, 30)
 const H = 3600 * 1000
 const D = 24 * H
+
+const palettes = PALETTES.palettes.map((palette) => ({
+  ...palette,
+  is_builtin: true,
+  created_at: NOW - 90 * D,
+  updated_at: NOW - 90 * D,
+}))
+/** What a duplicate or an edit of a palette gives. */
+const ownPalette = {
+  ...palettes[0]!,
+  id: '0e1f8a52-7f6b-4c55-9a43-2d8f0c6f1a12',
+  name: 'Pastel (copy)',
+  is_builtin: false,
+}
 
 // name, hue for the art, hours played, has icon, has hero, days since last played (null: never)
 const GAMES: readonly (readonly [string, number, number, boolean, boolean, number | null])[] = [
@@ -443,6 +456,16 @@ export function fixturesFor({
       stats_totals: empty
         ? { total_seconds: 0, session_seconds: 0, imported_seconds: 0, games: [] }
         : statsTotals,
+      stats_chart_save_via_picker: 'saved',
+      palettes_list: palettes,
+      palettes_active: {
+        selected_id: null,
+        palette: palettes.find((p) => p.id === PALETTES.default),
+      },
+      palettes_set_active: null,
+      palettes_duplicate: ownPalette,
+      palettes_update: ownPalette,
+      palettes_delete: null,
       assets_sgdb_search: [
         { id: 5000001, name: 'Lantern Keep', year: 2024, verified: true },
         { id: 5000101, name: 'Lantern Keep: Embers', year: 2025, verified: false },

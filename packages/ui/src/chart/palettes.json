@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "default": "0199c1f0-6b1e-7c3a-9d52-3f5a8e21b701",
+  "palettes": [
+    {
+      "id": "0199c1f0-6b1e-7c3a-9d52-3f5a8e21b701",
+      "name": "Pastel",
+      "colors": [
+        "#66BDFD",
+        "#FEBE87",
+        "#CACCFC",
+        "#F79688",
+        "#DEE9A5",
+        "#A8EFFE",
+        "#D7B04E",
+        "#93DDAC",
+        "#CBA2E0",
+        "#FDC9D1"
+      ]
+    },
+    {
+      "id": "0199c1f0-6b1e-7c3a-9d52-3f5a8e21b702",
+      "name": "Vivid",
+      "colors": [
+        "#0098FE",
+        "#DE8D0C",
+        "#8F39B7",
+        "#04D2AF",
+        "#687E04",
+        "#E9A8FA",
+        "#A4435F",
+        "#A7D91D",
+        "#4557F2",
+        "#F24B69"
+      ]
+    }
+  ]
+}
