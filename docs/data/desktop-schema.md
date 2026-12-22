@@ -67,6 +67,10 @@ Table game {
   name varchar [not null]
   icon_path varchar [note: 'relative to images/: <game_id>/icon.<hash8>.png']
   hero_path varchar [note: 'relative to images/: <game_id>/hero.<hash8>.png']
+  icon_sgdb_asset_id int [null, note: 'the SteamGridDB asset that the icon is; NULL for another source or no icon (migration 0014, ADR 0100)']
+  icon_picked boolean [not null, default: false, note: 'the user picked the icon: a SteamGridDB refresh keeps it']
+  hero_sgdb_asset_id int [null, note: 'as icon_sgdb_asset_id, for the hero image']
+  hero_picked boolean [not null, default: false, note: 'as icon_picked, for the hero image']
   icon_source text [null, note: 'JSON icon hint of the shortcut the game was added from (ADR 0019, ADR 0020): {"file":{"path":"…","index":0}} or {"theme":{"name":"…"}}; valid JSON of at most 64 KiB; NULL for a game added from its executable']
   imported_seconds int [not null, default: 0, note: 'legacy v2 playtime with no sessions behind it']
   legacy_key uuid [null, unique, note: 'UUIDv5 from the v2 entry; stable across PCs, see legacy-import.md']
@@ -303,6 +307,7 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 | `game.imported_seconds`                          | added     | v2 playtime with no sessions behind it ([ADR 0009])                                     |
 | `game.legacy_key`                                | added     | The same v2 data imported on two PCs counts once in the cloud ([ADR 0010])              |
 | `game.icon_source`                               | added     | A later "icon from the executable" refresh needs the shortcut's icon hint, often the only local icon of a game that starts through a URI ([ADR 0020]) |
+| `game.icon_sgdb_asset_id`, `icon_picked`, `hero_sgdb_asset_id`, `hero_picked` | added (0014) | A refresh downloads only what is missing, and keeps an image that the user picked ([ADR 0100]) |
 | `game_session.source`                            | added     | Manual sessions replace hand-editing of total playtime; `imported` marks the v2 last session |
 | `game_session.visibility`                        | added     | The privacy mode is fixed at session start; sync sends it along                        |
 | `theme_profile.is_builtin`                       | added     | Built-in themes are read-only and re-seeded on upgrade                                  |
@@ -352,6 +357,9 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   config's target. For a game added from a shortcut it holds the shortcut's icon hint as JSON
   (`{"file":{"path":"…","index":0}}` or `{"theme":{"name":"…"}}`), valid and at most 64 KiB. The core checks the value
   again, as text, every time it reads it ([ADR 0019], [ADR 0020]).
+- **Picked images (migration 0014).** The asset ID and the pick describe the image in `icon_path` or `hero_path`. CHECKs
+  refuse an asset ID or a pick without a path, so a writer that removes a path clears them in the same statement. Images
+  from before the migration have no asset ID and are not picked ([ADR 0100] § 4). The export does not carry the fields.
 - **Soft delete of games.** `game.is_deleted` hides the game and stops tracking it, but keeps its sessions, so totals
   and history survive an accidental delete. Settings → Data lists deleted games, restores them, and purges them after
   a native confirmation ([ADR 0050]).
@@ -462,3 +470,4 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 [ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
+[ADR 0100]: ../decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md

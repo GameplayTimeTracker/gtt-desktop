@@ -42,6 +42,8 @@ export const launchConfig = (overrides: Partial<LaunchConfig> = {}): LaunchConfi
 
 export const detail = (overrides: Partial<GameDetail> = {}): GameDetail => ({
   ...game(),
+  icon_origin: { picked: false, sgdb_asset_id: null },
+  hero_origin: { picked: false, sgdb_asset_id: null },
   launch_configs: [launchConfig()],
   matchers: [matcher()],
   no_folder_reason: null,

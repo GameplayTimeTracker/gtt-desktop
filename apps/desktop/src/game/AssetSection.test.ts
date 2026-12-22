@@ -87,7 +87,7 @@ describe('the hero and the icon', () => {
 describe('refreshing', () => {
   it('makes the icon from the program', async () => {
     await open()
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: true, hero_updated: false }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'updated', hero: null }))
     await refreshWith('Icon from the program')
     expect(commands.assetsRefresh).toHaveBeenCalledWith('g1', 'icon_from_exe')
     expect(text(section())).toContain('Updated the icon.')
@@ -104,7 +104,7 @@ describe('refreshing', () => {
     app.wrapper.unmount()
     resetStores()
 
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: false, hero_updated: true }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: null, hero: 'updated' }))
     await open(detail({ icon_file: ICON }))
     await refreshWith('Hero image from the icon')
     expect(commands.assetsRefresh).toHaveBeenCalledWith('g1', 'hero_from_icon')
@@ -123,7 +123,7 @@ describe('refreshing', () => {
     app.wrapper.unmount()
     resetStores()
 
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: true, hero_updated: true }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'updated', hero: 'updated' }))
     await open(detail(), true)
     expect(text(section())).not.toContain('save an API key')
     await refreshWith('Icon and hero image from SteamGridDB')
@@ -132,7 +132,7 @@ describe('refreshing', () => {
   })
 
   it('offers SteamGridDB through the cloud proxy without an API key', async () => {
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: true, hero_updated: true }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'updated', hero: 'updated' }))
     await open(detail(), false, true)
     expect(text(section())).not.toContain('save an API key')
     await refreshWith('Icon and hero image from SteamGridDB')
@@ -149,14 +149,14 @@ describe('refreshing', () => {
 
   it('says when nothing changed', async () => {
     await open()
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: false, hero_updated: false }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'unchanged', hero: 'unchanged' }))
     await refreshWith('Icon from the program')
     expect(text(section())).toContain('Nothing changed.')
   })
 
   it('loads the game again after a change', async () => {
     await open()
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: true, hero_updated: false }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'updated', hero: null }))
     commands.gamesGet.mockClear()
     commands.gamesGet.mockResolvedValue(ok(detail({ icon_file: ICON })))
     await refreshWith('Icon from the program')
@@ -209,7 +209,7 @@ describe('refreshing', () => {
     ]) {
       expect(button(name).attributes('disabled')).toBeDefined()
     }
-    finish(ok({ icon_updated: true, hero_updated: false }))
+    finish(ok({ icon: 'updated', hero: null }))
     await flushPromises()
     expect(button('Refresh images').attributes('disabled')).toBeUndefined()
     expect(text(section())).not.toContain('Reading the icon…')
@@ -220,7 +220,7 @@ describe('refreshing', () => {
     commands.assetsRefresh.mockResolvedValue(fail('assets.no_image', 'No icon in the program'))
     await refreshWith('Icon from the program')
     expect(alerts()).toEqual(['No icon in the program'])
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: true, hero_updated: false }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'updated', hero: null }))
     await refreshWith('Icon from the program')
     expect(alerts()).toEqual([])
   })

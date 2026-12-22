@@ -2,7 +2,9 @@
 //! database, a temporary images folder and a fake SteamGridDB (here).
 
 mod files;
-mod fixtures;
+pub(super) mod fixtures;
+mod picked;
+mod previews;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +20,11 @@ use crate::Core;
 use crate::events::CoreEvent;
 use crate::games::GameDetail;
 use crate::secrets::SecretInput;
+
+const BOTH_UPDATED: RefreshOutcome = RefreshOutcome {
+    icon: Some(ImageOutcome::Updated),
+    hero: Some(ImageOutcome::Updated),
+};
 
 struct Fixture {
     core: Core,
@@ -153,8 +160,8 @@ async fn icon_from_exe_stores_a_versioned_png_and_emits_an_event() {
     assert_eq!(
         outcome,
         RefreshOutcome {
-            icon_updated: true,
-            hero_updated: false
+            icon: Some(ImageOutcome::Updated),
+            hero: None
         }
     );
     assert_eq!(asset_events(&mut rx), vec![game.id]);
@@ -444,8 +451,8 @@ async fn hero_from_icon_stores_a_banner_and_replaces_it_on_the_next_refresh() {
     assert_eq!(
         outcome,
         RefreshOutcome {
-            icon_updated: false,
-            hero_updated: true
+            icon: None,
+            hero: Some(ImageOutcome::Updated)
         }
     );
     assert_eq!(asset_events(&mut rx), vec![game.id]);
@@ -513,7 +520,7 @@ async fn a_search_by_name_uses_the_top_result_but_does_not_store_its_id() {
         .refresh(game.id, RefreshMode::SgdbFull)
         .await
         .expect("refresh");
-    assert!(outcome.icon_updated && outcome.hero_updated);
+    assert_eq!(outcome, BOTH_UPDATED);
     assert_eq!(
         fake.calls(),
         vec![
@@ -646,8 +653,8 @@ async fn a_hostile_download_is_refused_and_the_other_image_still_counts() {
     assert_eq!(
         outcome,
         RefreshOutcome {
-            icon_updated: false,
-            hero_updated: true
+            icon: Some(ImageOutcome::Failed),
+            hero: Some(ImageOutcome::Updated)
         }
     );
     let detail = f.get(game.id).await;
@@ -657,8 +664,10 @@ async fn a_hostile_download_is_refused_and_the_other_image_still_counts() {
     // Both refused: the error of the first.
     let mut fake = sgdb_fake_with_images(1);
     fake.downloads.insert(10, download(b"<html>".to_vec()));
+    // Another hero than the one that the game shows now: that one is not downloaded again.
+    fake.heroes = vec![sgdb_asset(21, 1, AssetKind::Hero, 1920, 620)];
     fake.downloads
-        .insert(20, download(png(10, 10)[..30].to_vec()));
+        .insert(21, download(png(10, 10)[..30].to_vec()));
     f.use_fake(fake);
     let error = f
         .core
@@ -716,7 +725,7 @@ async fn a_new_game_prefers_sgdb_when_a_key_is_set() {
         .populate_new_game(game.id, None)
         .await
         .expect("populate");
-    assert!(outcome.icon_updated && outcome.hero_updated);
+    assert_eq!(outcome, BOTH_UPDATED);
     assert_eq!(
         image_size(&f.get(game.id).await.icon_file.expect("icon")),
         (256, 256)
@@ -735,7 +744,7 @@ async fn a_new_game_without_a_key_takes_the_exe_icon() {
         .await
         .expect("populate");
     // The icon from the program, and a hero made from it: SGDB is not asked without a key.
-    assert!(outcome.icon_updated && outcome.hero_updated);
+    assert_eq!(outcome, BOTH_UPDATED);
     assert!(fake.calls().is_empty());
     let detail = f.get(game.id).await;
     assert_eq!(image_size(&detail.icon_file.expect("icon")), (24, 24));
@@ -762,7 +771,7 @@ async fn with_sgdb_not_preferred_the_exe_icon_and_a_generated_hero_come_first() 
         .populate_new_game(game.id, None)
         .await
         .expect("populate");
-    assert!(outcome.icon_updated && outcome.hero_updated);
+    assert_eq!(outcome, BOTH_UPDATED);
     // Nothing is missing after the local sources, so SGDB is not asked at all.
     assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     let detail = f.get(game.id).await;
@@ -789,7 +798,7 @@ async fn a_failing_sgdb_falls_back_to_the_exe_icon() {
         .await
         .expect("populate");
     // The icon, and the hero made from it: the failing SGDB takes nothing from the local sources.
-    assert!(outcome.icon_updated && outcome.hero_updated);
+    assert_eq!(outcome, BOTH_UPDATED);
     assert!(f.get(game.id).await.hero_file.is_some());
 }
 
@@ -810,7 +819,7 @@ async fn an_icon_hint_is_stored_and_used_again_on_refresh() {
         )
         .await
         .expect("populate with the hint");
-    assert!(outcome.icon_updated);
+    assert_eq!(outcome.icon, Some(ImageOutcome::Updated));
     assert_eq!(
         image_size(&f.get(game.id).await.icon_file.expect("icon")),
         (40, 40)
@@ -874,10 +883,7 @@ async fn a_game_without_a_program_or_hint_still_gets_sgdb_images_with_a_key() {
             .populate_new_game(id, None)
             .await
             .expect("populate");
-        assert!(
-            outcome.icon_updated && outcome.hero_updated,
-            "{prefer_sgdb}"
-        );
+        assert_eq!(outcome, BOTH_UPDATED, "{prefer_sgdb}");
     }
 }
 
@@ -1065,7 +1071,7 @@ async fn the_icon_hint_of_a_picked_shortcut_still_works_unconfirmed() {
         .populate_new_game(game.id, hint.as_ref())
         .await
         .expect("populate");
-    assert!(outcome.icon_updated);
+    assert_eq!(outcome.icon, Some(ImageOutcome::Updated));
     let path = f.stored_path(game.id, "icon_path").await.expect("icon");
     let stored = f.images.path().join(path);
     assert_eq!(image_size(stored.to_str().unwrap()), (64, 64));

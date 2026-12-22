@@ -118,16 +118,19 @@ export const commands = {
 	themesExportViaPicker: (id: ThemeProfileId, options?: InvokeOptions) => typedError<boolean, ErrorPayload_Serialize>(__TAURI_INVOKE("themes_export_via_picker", { id }, options)),
 	/**
 	 * Fetches or makes a game's images: `sgdb_full` (icon and hero from SteamGridDB), `icon_from_exe`
-	 * or `hero_from_icon`. Runs until the images are written; other commands are not blocked.
+	 * or `hero_from_icon`. Runs until the images are written; other commands are not blocked. The
+	 * answer says for each kind what became of it, `null` for a kind that the mode is not about.
+	 * `sgdb_full` keeps an image that the user picked; the images of the other two count as picked
+	 * (ADR 0100).
 	 */
-	assetsRefresh: (gameId: GameId, mode: RefreshMode, options?: InvokeOptions) => typedError<RefreshOutcome, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_refresh", { gameId, mode }, options)),
+	assetsRefresh: (gameId: GameId, mode: RefreshMode, options?: InvokeOptions) => typedError<RefreshOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_refresh", { gameId, mode }, options)),
 	/**
 	 * Opens the native picker for an image file (PNG, JPEG, WebP or ICO) over the window, and makes
 	 * it the game's icon or hero. Returns `null` when the user cancels, or when a picker is already
 	 * open. The page sets no option of the picker and sends no path (ADR 0014).
 	 */
 	assetsSetCustomViaPicker: (gameId: GameId, kind: ImageKind, options?: InvokeOptions) => typedError<GameDetail_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_set_custom_via_picker", { gameId, kind }, options)),
-	/** Removes a game's icon or hero. The UI shows the default image instead. */
+	/** Removes a game's icon or hero, and the pick with it. The UI shows the default image instead. */
 	assetsClear: (gameId: GameId, kind: ImageKind, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_clear", { gameId, kind }, options)),
 	/**
 	 * Searches SteamGridDB by name, for the user to pick the game's identity. Needs the API key;
@@ -144,6 +147,40 @@ export const commands = {
 	 * game page shows its SteamGridDB refresh and match section when either is there. Never the key.
 	 */
 	assetsSgdbAvailable: (options?: InvokeOptions) => typedError<SgdbAvailable, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_available", undefined, options)),
+	/**
+	 * The best icon or hero of any SteamGridDB game as a small picture (ADR 0100): a `data:` URL of a
+	 * PNG that the core made, at most 96 pixels a side for an icon and 480 for a hero. The core loads
+	 * at most 4 at once, the ones that were asked for last first, in a pace that the source allows,
+	 * so an answer can take long. `request` is a number that the page chose for one search or one
+	 * dialog, for `assets_sgdb_previews_cancel`. It must not be used again after a cancel.
+	 */
+	assetsSgdbPreview: (request: number, sgdbId: number, kind: ImageKind, options?: InvokeOptions) => typedError<SgdbPreview, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_preview", { request, sgdbId, kind }, options)),
+	/**
+	 * The icons or heroes of a SteamGridDB game to choose from: their IDs and sizes, best first, at
+	 * most 30.
+	 */
+	assetsSgdbChoices: (sgdbId: number, kind: ImageKind, options?: InvokeOptions) => typedError<SgdbChoice[], ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_choices", { sgdbId, kind }, options)),
+	/**
+	 * One of the images of `assets_sgdb_choices` as a small picture, as `assets_sgdb_preview` gives
+	 * the best one.
+	 */
+	assetsSgdbChoicePreview: (request: number, sgdbId: number, assetId: number, kind: ImageKind, options?: InvokeOptions) => typedError<SgdbPreview, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_choice_preview", { request, sgdbId, assetId, kind }, options)),
+	/**
+	 * Cancels the previews of a request: the ones that wait and the ones that load answer
+	 * `cancelled`.
+	 */
+	assetsSgdbPreviewsCancel: (request: number, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_previews_cancel", { request }, options)),
+	/**
+	 * Makes one of the images of `assets_sgdb_choices` the game's icon or hero, and marks it as
+	 * picked. The page names the asset by its ID only, and the core takes it only from its own list
+	 * for the game's SteamGridDB match.
+	 */
+	assetsSgdbChoose: (gameId: GameId, kind: ImageKind, assetId: number, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_sgdb_choose", { gameId, kind, assetId }, options)),
+	/**
+	 * **Use the best-rated image**: the best SteamGridDB image of the kind, and the pick is dropped,
+	 * so later refreshes change the image again. If it fails, the image and the pick stay.
+	 */
+	assetsUseBest: (gameId: GameId, kind: ImageKind, options?: InvokeOptions) => typedError<GameDetail_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("assets_use_best", { gameId, kind }, options)),
 	/**
 	 * The playtime from `from` to `to` (`YYYY-MM-DD`, both included, at most 7320 days) in the IANA
 	 * zone `time_zone`, in buckets of a day, a week (from `week_start`) or a month, at most 400 of
@@ -1640,6 +1677,14 @@ export type GameDetail_Deserialize = {
 	icon_file?: string | null,
 	/**  As in [`GameSummary::hero_file`]. */
 	hero_file?: string | null,
+	/**
+	 *  Which image the icon is, and whether the user picked it ([ADR 0100] § 4).
+	 * 
+	 *  [ADR 0100]: ../../../docs/decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+	 */
+	icon_origin: ImageOrigin_Deserialize,
+	/**  As [`icon_origin`](Self::icon_origin), for the hero image. */
+	hero_origin: ImageOrigin_Deserialize,
 	/**  The default config first, then the others, oldest first. */
 	launch_configs: LaunchConfig_Deserialize[],
 	/**  Oldest first. */
@@ -1668,6 +1713,14 @@ export type GameDetail_Serialize = {
 	icon_file: string | null,
 	/**  As in [`GameSummary::hero_file`]. */
 	hero_file: string | null,
+	/**
+	 *  Which image the icon is, and whether the user picked it ([ADR 0100] § 4).
+	 * 
+	 *  [ADR 0100]: ../../../docs/decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+	 */
+	icon_origin: ImageOrigin_Serialize,
+	/**  As [`icon_origin`](Self::icon_origin), for the hero image. */
+	hero_origin: ImageOrigin_Serialize,
 	/**  The default config first, then the others, oldest first. */
 	launch_configs: LaunchConfig_Serialize[],
 	/**  Oldest first. */
@@ -1799,6 +1852,38 @@ export type ImageKind =
 "icon" | 
 /**  The wide banner at the top of the game page. */
 "hero";
+
+/**  What the game page says about an image. */
+export type ImageOrigin = ImageOrigin_Serialize | ImageOrigin_Deserialize;
+
+/**  What the game page says about an image. */
+export type ImageOrigin_Deserialize = {
+	/**  The user picked the image, so a SteamGridDB refresh keeps it. `false` without an image. */
+	picked: boolean,
+	/**  The SteamGridDB asset that the image is, to mark it among the choices. */
+	sgdb_asset_id?: number | null,
+};
+
+/**  What the game page says about an image. */
+export type ImageOrigin_Serialize = {
+	/**  The user picked the image, so a SteamGridDB refresh keeps it. `false` without an image. */
+	picked: boolean,
+	/**  The SteamGridDB asset that the image is, to mark it among the choices. */
+	sgdb_asset_id: number | null,
+};
+
+/**  What a refresh did with the image of one kind. */
+export type ImageOutcome = 
+/**  The game has a new image. */
+"updated" | 
+/**  The game already shows the best image. Nothing was downloaded or written. */
+"unchanged" | 
+/**  The user picked the image, so it stays. */
+"kept" | 
+/**  SteamGridDB has no image of this kind, or does not know the game. */
+"not_found" | 
+/**  The image could not be fetched or used. The old one stays. */
+"failed";
 
 /**  What an import did with the entries of one kind. */
 export type ImportCounts = {
@@ -2770,18 +2855,31 @@ export type PurgeOutcome = "purged" |
 export type RefreshMode = 
 /**
  *  Icon and hero from SteamGridDB: by `game.sgdb_id` if set, else the top search result for
- *  the game's name. Needs the cloud proxy or the user's API key.
+ *  the game's name. Needs the cloud proxy or the user's API key. An image that the user
+ *  picked is kept.
  */
 "sgdb_full" | 
-/**  A hero made from the game's current icon. */
+/**  A hero made from the game's current icon. It counts as picked. */
 "hero_from_icon" | 
-/**  The icon of the game's shortcut icon hint, or of its default launch config's executable. */
+/**
+ *  The icon of the game's shortcut icon hint, or of its default launch config's executable.
+ *  It counts as picked.
+ */
 "icon_from_exe";
 
-/**  Which images a refresh wrote. */
-export type RefreshOutcome = {
-	icon_updated: boolean,
-	hero_updated: boolean,
+/**  What a refresh did, for each kind. `None`: the refresh is not about this kind. */
+export type RefreshOutcome = RefreshOutcome_Serialize | RefreshOutcome_Deserialize;
+
+/**  What a refresh did, for each kind. `None`: the refresh is not about this kind. */
+export type RefreshOutcome_Deserialize = {
+	icon?: ImageOutcome | null,
+	hero?: ImageOutcome | null,
+};
+
+/**  What a refresh did, for each kind. `None`: the refresh is not about this kind. */
+export type RefreshOutcome_Serialize = {
+	icon: ImageOutcome | null,
+	hero: ImageOutcome | null,
 };
 
 /**  What `launcher_locate_via_picker` returns after the user picked a file. */
@@ -3057,6 +3155,14 @@ export type SgdbCandidate_Serialize = {
 	verified: boolean,
 };
 
+/**  One image to choose from (`assets_sgdb_choices`). Never a URL. */
+export type SgdbChoice = {
+	/**  The SteamGridDB asset ID, for `assets_sgdb_choice_preview` and `assets_sgdb_choose`. */
+	id: number,
+	width: number,
+	height: number,
+};
+
 /**  What happened to the SGDB API key of `settings.json`. The key itself is never shown. */
 export type SgdbKeyOutcome = 
 /**  The file has no key (or the settings were skipped). */
@@ -3069,6 +3175,20 @@ export type SgdbKeyOutcome =
 "refused" | 
 /**  Not imported: the credential store failed. */
 "failed";
+
+/**
+ *  What a preview command answers. In JSON: `{ "outcome": "ready", "url": "data:…", "width": 96,
+ *  "height": 96 }`, `{ "outcome": "none" }` or `{ "outcome": "cancelled" }`.
+ */
+export type SgdbPreview = 
+/**  The small picture: a PNG that the core made. */
+{ outcome: "ready"; 
+/**  A `data:image/png;base64,` URL. */
+url: string; width: number; height: number } | 
+/**  SteamGridDB has no such image. */
+{ outcome: "none" } | 
+/**  The request was cancelled, or newer previews took its place in a full queue. */
+{ outcome: "cancelled" };
 
 /**  What happened to v2's Startup shortcut after the import (Windows only). */
 export type ShortcutOutcome = 

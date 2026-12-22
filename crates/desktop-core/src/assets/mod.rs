@@ -7,6 +7,11 @@
 //!   native picker opened from Rust ([`Assets::set_custom_from_file`], [ADR 0014]).
 //! - **Untrusted bytes.** Every image is decoded with limits and re-encoded as PNG ([`decode`]),
 //!   on the blocking thread pool. PE files are read in parts ([`pe`]).
+//! - **SteamGridDB** ([`remote`]): the two sources, the pace of their calls ([`pace`]), the queue
+//!   of the previews ([`previews`]) and the disk cache of downloads ([`cache`]) ([ADR 0100]).
+//! - **Picked images.** `game` says for each kind which SteamGridDB asset the image is, and whether
+//!   the user picked it. [`Origin`] carries both to the one place that writes them. A SteamGridDB
+//!   refresh keeps a picked image; [`Assets::use_best`] and [`Assets::clear`] drop the pick.
 //! - **Storage.** [`ImageStore`]: versioned file names, atomic writes, old versions removed after
 //!   the database points to the new one. `game.icon_path` and `game.hero_path` are relative to the
 //!   images root.
@@ -23,11 +28,16 @@
 //! [ADR 0005]: ../../../docs/decisions/0005-sgdb-game-identity.md
 //! [ADR 0014]: ../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0020]: ../../../docs/decisions/0020-sgdb-images-and-game-identity.md
+//! [ADR 0100]: ../../../docs/decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
 
+mod cache;
 pub mod decode;
 pub mod hero;
 mod local;
+mod pace;
 mod pe;
+mod previews;
+mod remote;
 mod store;
 
 #[cfg(test)]
@@ -35,17 +45,21 @@ mod tests;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use sgdb::{SgdbError, SgdbSource};
+use sgdb::SgdbError;
 use sqlx::SqlitePool;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use self::decode::Format;
 use self::local::IconSource;
+pub use self::previews::SgdbPreview;
+use self::remote::Remote;
+pub use self::remote::{MAX_CHOICES, SgdbChoice};
 pub use self::store::ImageStore;
-use crate::cloud::{Cloud, CloudSgdb};
+use crate::cloud::Cloud;
 use crate::db;
 use crate::error::{CoreError, CoreResult, Entity};
 use crate::events::{AssetsChanged, EventBus, GamesChanged};
@@ -94,6 +108,18 @@ impl ImageKind {
             Self::Hero => sgdb::AssetKind::Hero,
         }
     }
+
+    /// Both kinds, the icon first.
+    const BOTH: [Self; 2] = [Self::Icon, Self::Hero];
+}
+
+impl From<sgdb::AssetKind> for ImageKind {
+    fn from(kind: sgdb::AssetKind) -> Self {
+        match kind {
+            sgdb::AssetKind::Icon => Self::Icon,
+            sgdb::AssetKind::Hero => Self::Hero,
+        }
+    }
 }
 
 /// What `assets_refresh` fetches (v2's `Full SGDB`, `Hero Local` and `Icon Local`).
@@ -101,19 +127,89 @@ impl ImageKind {
 #[serde(rename_all = "snake_case")]
 pub enum RefreshMode {
     /// Icon and hero from SteamGridDB: by `game.sgdb_id` if set, else the top search result for
-    /// the game's name. Needs the cloud proxy or the user's API key.
+    /// the game's name. Needs the cloud proxy or the user's API key. An image that the user
+    /// picked is kept.
     SgdbFull,
-    /// A hero made from the game's current icon.
+    /// A hero made from the game's current icon. It counts as picked.
     HeroFromIcon,
     /// The icon of the game's shortcut icon hint, or of its default launch config's executable.
+    /// It counts as picked.
     IconFromExe,
 }
 
-/// Which images a refresh wrote.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+/// What a refresh did with the image of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageOutcome {
+    /// The game has a new image.
+    Updated,
+    /// The game already shows the best image. Nothing was downloaded or written.
+    Unchanged,
+    /// The user picked the image, so it stays.
+    Kept,
+    /// SteamGridDB has no image of this kind, or does not know the game.
+    NotFound,
+    /// The image could not be fetched or used. The old one stays.
+    Failed,
+}
+
+/// What a refresh did, for each kind. `None`: the refresh is not about this kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, specta::Type)]
 pub struct RefreshOutcome {
-    pub icon_updated: bool,
-    pub hero_updated: bool,
+    pub icon: Option<ImageOutcome>,
+    pub hero: Option<ImageOutcome>,
+}
+
+impl RefreshOutcome {
+    const fn get(self, kind: ImageKind) -> Option<ImageOutcome> {
+        match kind {
+            ImageKind::Icon => self.icon,
+            ImageKind::Hero => self.hero,
+        }
+    }
+
+    const fn set(&mut self, kind: ImageKind, outcome: ImageOutcome) {
+        match kind {
+            ImageKind::Icon => self.icon = Some(outcome),
+            ImageKind::Hero => self.hero = Some(outcome),
+        }
+    }
+
+    /// Whether the game shows an image of `kind` after this.
+    const fn shows(self, kind: ImageKind) -> bool {
+        matches!(
+            self.get(kind),
+            Some(ImageOutcome::Updated | ImageOutcome::Unchanged | ImageOutcome::Kept)
+        )
+    }
+}
+
+/// Where a new image of a game comes from: what `game` keeps about it ([ADR 0100] § 4).
+///
+/// [ADR 0100]: ../../../docs/decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Origin {
+    /// The SteamGridDB asset, or `None` for an image from this computer.
+    asset_id: Option<i64>,
+    /// Whether the user picked the image. A SteamGridDB refresh keeps it then.
+    picked: bool,
+}
+
+impl Origin {
+    /// An image from this computer.
+    const fn local(picked: bool) -> Self {
+        Self {
+            asset_id: None,
+            picked,
+        }
+    }
+
+    fn sgdb(asset_id: u64, picked: bool) -> Self {
+        Self {
+            asset_id: i64::try_from(asset_id).ok(),
+            picked,
+        }
+    }
 }
 
 /// Which SteamGridDB sources the desktop has (`assets_sgdb_available`): the game page shows its
@@ -154,7 +250,39 @@ struct GameRow {
     name: String,
     sgdb_id: Option<i64>,
     icon_path: Option<String>,
+    hero_path: Option<String>,
     icon_source: Option<String>,
+    icon_sgdb_asset_id: Option<i64>,
+    icon_picked: bool,
+    hero_sgdb_asset_id: Option<i64>,
+    hero_picked: bool,
+}
+
+impl GameRow {
+    fn sgdb_id(&self) -> Option<u64> {
+        self.sgdb_id.and_then(|id| u64::try_from(id).ok())
+    }
+
+    fn path(&self, kind: ImageKind) -> Option<&str> {
+        match kind {
+            ImageKind::Icon => self.icon_path.as_deref(),
+            ImageKind::Hero => self.hero_path.as_deref(),
+        }
+    }
+
+    const fn asset_id(&self, kind: ImageKind) -> Option<i64> {
+        match kind {
+            ImageKind::Icon => self.icon_sgdb_asset_id,
+            ImageKind::Hero => self.hero_sgdb_asset_id,
+        }
+    }
+
+    const fn picked(&self, kind: ImageKind) -> bool {
+        match kind {
+            ImageKind::Icon => self.icon_picked,
+            ImageKind::Hero => self.hero_picked,
+        }
+    }
 }
 
 /// One lock per game that has an image change running.
@@ -196,9 +324,7 @@ struct Inner {
     ///
     /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
     cloud: Cloud,
-    /// A fake SteamGridDB for tests, used instead of a client with the stored key.
-    #[cfg(test)]
-    fake_sgdb: std::sync::Mutex<Option<Arc<dyn SgdbSource>>>,
+    remote: Remote,
 }
 
 impl fmt::Debug for Assets {
@@ -232,6 +358,7 @@ impl Assets {
         secrets: Secrets,
         store: Option<ImageStore>,
         cloud: Cloud,
+        data_folder: PathBuf,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -242,8 +369,7 @@ impl Assets {
                 store,
                 locks: GameLocks::default(),
                 cloud,
-                #[cfg(test)]
-                fake_sgdb: std::sync::Mutex::default(),
+                remote: Remote::new(data_folder),
             }),
         }
     }
@@ -260,53 +386,50 @@ impl Assets {
         })
     }
 
-    /// Uses `source` instead of SteamGridDB itself. The API key is still required, as in
-    /// production.
-    #[cfg(test)]
-    pub(crate) fn use_fake_sgdb(&self, source: Arc<dyn SgdbSource>) {
-        *self
-            .inner
-            .fake_sgdb
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
-    }
-
-    /// A SteamGridDB client with the user's key. SGDB is never asked without a key.
-    async fn sgdb_source(&self) -> CoreResult<Arc<dyn SgdbSource>> {
-        let key = self
-            .inner
-            .secrets
-            .sgdb_api_key()
-            .await?
-            .ok_or(CoreError::SgdbKeyMissing)?;
-        #[cfg(test)]
-        if let Some(fake) = self
-            .inner
-            .fake_sgdb
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
-            return Ok(fake);
-        }
-        let key = sgdb::ApiKey::new(key.expose())?;
-        // Building the TLS client reads the platform's certificates.
-        blocking(move || {
-            let client = sgdb::SgdbClient::new(&key, sgdb::Limits::default())?;
-            Ok(Arc::new(client) as Arc<dyn SgdbSource>)
-        })
-        .await
-    }
-
     async fn game_row(&self, game_id: GameId) -> CoreResult<GameRow> {
         sqlx::query_as(
-            "SELECT name, sgdb_id, icon_path, icon_source
+            "SELECT name, sgdb_id, icon_path, hero_path, icon_source, icon_sgdb_asset_id,
+                    icon_picked, hero_sgdb_asset_id, hero_picked
              FROM game WHERE id = ?1 AND is_deleted = 0",
         )
         .bind(game_id)
         .fetch_optional(&self.inner.pool)
         .await?
         .ok_or_else(|| CoreError::not_found(Entity::Game, game_id))
+    }
+
+    /// Whether the file of the game's `kind` image is there.
+    async fn has_file(&self, game_id: GameId, row: &GameRow, kind: ImageKind) -> bool {
+        let path = self
+            .store()
+            .zip(row.path(kind))
+            .and_then(|(store, relative)| store.resolve(game_id, kind, relative));
+        let Some(path) = path else {
+            return false;
+        };
+        blocking(move || {
+            Ok(std::fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() > 0))
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Whether the game shows an image that the user picked. A pick whose file is gone keeps
+    /// nothing: a refresh fills the place.
+    async fn keeps(&self, game_id: GameId, row: &GameRow, kind: ImageKind) -> bool {
+        row.picked(kind) && self.has_file(game_id, row, kind).await
+    }
+
+    /// Whether the game shows this SteamGridDB asset.
+    async fn shows_asset(
+        &self,
+        game_id: GameId,
+        row: &GameRow,
+        kind: ImageKind,
+        asset_id: u64,
+    ) -> bool {
+        row.asset_id(kind).and_then(|id| u64::try_from(id).ok()) == Some(asset_id)
+            && self.has_file(game_id, row, kind).await
     }
 
     /// The default launch config's executable, if the game has one, and whether its stored
@@ -346,7 +469,8 @@ impl Assets {
     /// - [`SgdbFull`](RefreshMode::SgdbFull): `sgdb.no_key` without the cloud proxy and without an
     ///   API key; `sgdb.not_found`
     ///   if SGDB has no game, icon or hero for it; any other `sgdb.*` code of the client;
-    ///   `assets.invalid_image` if neither download could be used
+    ///   `assets.invalid_image` if neither download could be used. With one image fetched,
+    ///   unchanged, or kept next to one that was not found, the outcome says what became of each
     /// - [`IconFromExe`](RefreshMode::IconFromExe): `assets.no_image` if the game has no
     ///   executable or icon hint, its executable is not confirmed (changed over IPC and not yet
     ///   approved in the launcher's dialog), or it holds no icon; `validation.invalid` (field
@@ -355,12 +479,22 @@ impl Assets {
     pub async fn refresh(&self, game_id: GameId, mode: RefreshMode) -> CoreResult<RefreshOutcome> {
         let _lock = self.inner.locks.lock(game_id).await;
         match mode {
-            RefreshMode::SgdbFull => {
-                self.sgdb_images(game_id, &[ImageKind::Icon, ImageKind::Hero])
-                    .await
+            RefreshMode::SgdbFull => self.sgdb_images(game_id, &ImageKind::BOTH).await,
+            // The user asked for exactly this image (ADR 0097 § 1).
+            RefreshMode::IconFromExe => {
+                self.icon_from_exe(game_id, true).await?;
+                Ok(RefreshOutcome {
+                    icon: Some(ImageOutcome::Updated),
+                    hero: None,
+                })
             }
-            RefreshMode::IconFromExe => self.icon_from_exe(game_id).await,
-            RefreshMode::HeroFromIcon => self.hero_from_icon(game_id).await,
+            RefreshMode::HeroFromIcon => {
+                self.hero_from_icon(game_id, true).await?;
+                Ok(RefreshOutcome {
+                    icon: None,
+                    hero: Some(ImageOutcome::Updated),
+                })
+            }
         }
     }
 
@@ -378,6 +512,7 @@ impl Assets {
     ///    what is still missing. So a game that starts through a URI or a wrapper, with no hint,
     ///    still gets SGDB images when a source is there. A source that fails is logged and
     ///    skipped; the game then shows the default image.
+    /// 3. No image of this counts as picked. An image that the user picked in the meantime stays.
     ///
     /// # Errors
     ///
@@ -389,7 +524,7 @@ impl Assets {
         hint: Option<&IconHint>,
     ) -> CoreResult<RefreshOutcome> {
         let _lock = self.inner.locks.lock(game_id).await;
-        self.game_row(game_id).await?;
+        let row = self.game_row(game_id).await?;
         if let Some(hint) = hint {
             match IconSource::from_hint(hint) {
                 Ok(source) => self.store_icon_source(game_id, &source).await?,
@@ -406,27 +541,35 @@ impl Assets {
             .unwrap_or(true);
         let has_sgdb = self.sgdb_available().await.any();
         let mut outcome = RefreshOutcome::default();
-        if prefer_sgdb && has_sgdb {
-            self.try_sgdb(game_id, &mut outcome, true, true).await;
+        for kind in ImageKind::BOTH {
+            if self.keeps(game_id, &row, kind).await {
+                outcome.set(kind, ImageOutcome::Kept);
+            }
         }
-        if !outcome.icon_updated
+        if prefer_sgdb && has_sgdb {
+            self.try_sgdb(game_id, &mut outcome).await;
+        }
+        if !outcome.shows(ImageKind::Icon)
             && log_skip(
                 "icon from the executable",
-                self.icon_from_exe(game_id).await,
+                self.icon_from_exe(game_id, false).await,
             )
             .is_some()
         {
-            outcome.icon_updated = true;
+            outcome.icon = Some(ImageOutcome::Updated);
         }
-        if !outcome.hero_updated
-            && outcome.icon_updated
-            && log_skip("hero from the icon", self.hero_from_icon(game_id).await).is_some()
+        if !outcome.shows(ImageKind::Hero)
+            && outcome.shows(ImageKind::Icon)
+            && log_skip(
+                "hero from the icon",
+                self.hero_from_icon(game_id, false).await,
+            )
+            .is_some()
         {
-            outcome.hero_updated = true;
+            outcome.hero = Some(ImageOutcome::Updated);
         }
-        if !prefer_sgdb && has_sgdb && !(outcome.icon_updated && outcome.hero_updated) {
-            let (icon, hero) = (!outcome.icon_updated, !outcome.hero_updated);
-            self.try_sgdb(game_id, &mut outcome, icon, hero).await;
+        if !prefer_sgdb && has_sgdb {
+            self.try_sgdb(game_id, &mut outcome).await;
         }
         Ok(outcome)
     }
@@ -460,28 +603,28 @@ impl Assets {
         Ok(())
     }
 
-    async fn try_sgdb(
-        &self,
-        game_id: GameId,
-        outcome: &mut RefreshOutcome,
-        icon: bool,
-        hero: bool,
-    ) {
-        let kinds: Vec<ImageKind> = [(icon, ImageKind::Icon), (hero, ImageKind::Hero)]
-            .into_iter()
-            .filter_map(|(want, kind)| want.then_some(kind))
-            .collect();
+    /// The SteamGridDB images of the kinds that the game does not show yet.
+    async fn try_sgdb(&self, game_id: GameId, outcome: &mut RefreshOutcome) {
+        let mut missing = ImageKind::BOTH.to_vec();
+        missing.retain(|kind| !outcome.shows(*kind));
+        if missing.is_empty() {
+            return;
+        }
         if let Some(got) = log_skip(
             "images from SteamGridDB",
-            self.sgdb_images(game_id, &kinds).await,
+            self.sgdb_images(game_id, &missing).await,
         ) {
-            outcome.icon_updated |= got.icon_updated;
-            outcome.hero_updated |= got.hero_updated;
+            for kind in missing {
+                if let Some(done) = got.get(kind) {
+                    outcome.set(kind, done);
+                }
+            }
         }
     }
 
     /// Decodes an image file the user picked and stores it as the game's `kind` image
-    /// (`assets_set_custom_via_picker`; the shell opens the picker and passes its result).
+    /// (`assets_set_custom_via_picker`; the shell opens the picker and passes its result). The
+    /// image counts as picked.
     ///
     /// # Errors
     ///
@@ -504,11 +647,12 @@ impl Assets {
             decode::prepare(&bytes, Format::ALL, kind)
         })
         .await?;
-        self.save(game_id, kind, png).await
+        self.save(game_id, kind, png, Origin::local(true)).await
     }
 
-    /// Removes the game's `kind` image (`assets_clear`). The UI then shows its default: the initial
-    /// tile for an icon, the theme's card background for a hero.
+    /// Removes the game's `kind` image (`assets_clear`), and with it the pick, so the next
+    /// SteamGridDB refresh fills the place. The UI then shows its default: the initial tile for an
+    /// icon, the theme's card background for a hero.
     ///
     /// # Errors
     ///
@@ -517,10 +661,14 @@ impl Assets {
         let _lock = self.inner.locks.lock(game_id).await;
         let sql = match kind {
             ImageKind::Icon => {
-                "UPDATE game SET icon_path = NULL, updated_at = ?2 WHERE id = ?1 AND is_deleted = 0"
+                "UPDATE game SET icon_path = NULL, icon_sgdb_asset_id = NULL, icon_picked = 0,
+                                 updated_at = ?2
+                 WHERE id = ?1 AND is_deleted = 0"
             }
             ImageKind::Hero => {
-                "UPDATE game SET hero_path = NULL, updated_at = ?2 WHERE id = ?1 AND is_deleted = 0"
+                "UPDATE game SET hero_path = NULL, hero_sgdb_asset_id = NULL, hero_picked = 0,
+                                 updated_at = ?2
+                 WHERE id = ?1 AND is_deleted = 0"
             }
         };
         let updated = sqlx::query(sql)
@@ -536,99 +684,6 @@ impl Assets {
         tracing::debug!(game_id = %game_id, kind = kind.as_str(), "image removed");
         self.inner.events.emit(AssetsChanged { game_id });
         Ok(())
-    }
-
-    /// Which SGDB sources there are (`assets_sgdb_available`): a stored API key, and the cloud
-    /// proxy (an `active` account whose server has it on; the flag may cost one `server-info`
-    /// call, then it is cached). A key that cannot be read counts as none.
-    pub async fn sgdb_available(&self) -> SgdbAvailable {
-        SgdbAvailable {
-            key: matches!(self.inner.secrets.sgdb_api_key().await, Ok(Some(_))),
-            proxy: self.inner.cloud.sgdb_proxy_on().await,
-        }
-    }
-
-    /// The cloud proxy, when the account is `active` and its server has the proxy on.
-    async fn proxy_source(&self) -> Option<CloudSgdb> {
-        self.inner
-            .cloud
-            .sgdb_proxy_on()
-            .await
-            .then(|| CloudSgdb::new(self.inner.cloud.clone()))
-    }
-
-    /// What to do after the cloud proxy failed: `Ok` falls back to the user's own key, `Err` is
-    /// the answer. A proxy that fails for a reason the key may not have (no answer, a server
-    /// error, busy, off) falls back when there is a key ([ADR 0046]).
-    ///
-    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
-    async fn after_proxy_error(&self, error: SgdbError) -> CoreResult<()> {
-        if matches!(error, SgdbError::NotFound | SgdbError::InvalidInput { .. })
-            || !matches!(self.inner.secrets.sgdb_api_key().await, Ok(Some(_)))
-        {
-            return Err(error.into());
-        }
-        tracing::info!(
-            code = error.code(),
-            "the cloud SGDB proxy failed; using the own key"
-        );
-        Ok(())
-    }
-
-    /// Searches SteamGridDB by name (`assets_sgdb_search`), for the user to pick the game's
-    /// identity. At most [`MAX_SGDB_CANDIDATES`] results, in SGDB's order. The search goes
-    /// through the cloud proxy first, then the user's key ([ADR 0046]).
-    ///
-    /// # Errors
-    ///
-    /// `sgdb.no_key` without a proxy and without an API key; `sgdb.invalid_input` for an empty
-    /// term, one over 100 characters or one with control characters; any other `sgdb.*` code.
-    ///
-    /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
-    pub async fn sgdb_search(&self, query: &str) -> CoreResult<Vec<SgdbCandidate>> {
-        let found = match self.proxy_source().await {
-            Some(proxy) => match proxy.search(query).await {
-                Ok(games) => Some(games),
-                Err(error) => {
-                    self.after_proxy_error(error).await?;
-                    None
-                }
-            },
-            None => None,
-        };
-        let games = match found {
-            Some(games) => games,
-            None => self.sgdb_source().await?.search(query).await?,
-        };
-        Ok(games
-            .into_iter()
-            .take(MAX_SGDB_CANDIDATES)
-            .map(candidate)
-            .collect())
-    }
-
-    /// Looks up a game by its SGDB ID, in the order of [`sgdb_search`](Self::sgdb_search): the
-    /// cloud proxy, then the user's own key, then none.
-    ///
-    /// # Errors
-    ///
-    /// As [`sgdb_search`](Self::sgdb_search); `sgdb.not_found` for an ID that SGDB does not know.
-    pub async fn sgdb_game(&self, id: u64) -> CoreResult<SgdbCandidate> {
-        let found = match self.proxy_source().await {
-            Some(proxy) => match proxy.game(id).await {
-                Ok(game) => Some(game),
-                Err(error) => {
-                    self.after_proxy_error(error).await?;
-                    None
-                }
-            },
-            None => None,
-        };
-        let game = match found {
-            Some(game) => game,
-            None => self.sgdb_source().await?.game(id).await?,
-        };
-        Ok(candidate(game))
     }
 
     /// Sets or removes the game's SteamGridDB ID (`assets_set_sgdb_id`), from the user's explicit
@@ -704,138 +759,10 @@ impl Assets {
         Ok(())
     }
 
-    /// The SGDB images of `kinds` for the game, from the cloud proxy first, then the user's key,
-    /// then none ([ADR 0090] § SGDB images through the proxy). When the proxy fails, its first
-    /// error decides by the rules of [`after_proxy_error`](Self::after_proxy_error) (only with a
-    /// key, and not after `sgdb.not_found` or `sgdb.invalid_input`) whether the key is asked for
-    /// the kinds the proxy did not deliver. Without a proxy and without a key: `sgdb.no_key`. Call
-    /// it with the game's lock held.
-    ///
-    /// [ADR 0090]: ../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
-    async fn sgdb_images(
-        &self,
-        game_id: GameId,
-        kinds: &[ImageKind],
-    ) -> CoreResult<RefreshOutcome> {
-        let row = self.game_row(game_id).await?;
-        let mut outcome = RefreshOutcome::default();
-        let mut kinds = kinds.to_vec();
-        if let Some(proxy) = self.proxy_source().await {
-            let (got, error) = self
-                .sgdb_images_from(&proxy, true, &row, game_id, &kinds)
-                .await;
-            outcome = got;
-            let Some(error) = error else {
-                return Ok(outcome);
-            };
-            let fallback = match error {
-                CoreError::Sgdb(error) => self.after_proxy_error(error).await,
-                other => Err(other),
-            };
-            if let Err(error) = fallback {
-                return if outcome == RefreshOutcome::default() {
-                    Err(error)
-                } else {
-                    Ok(outcome)
-                };
-            }
-            kinds.retain(|kind| match kind {
-                ImageKind::Icon => !outcome.icon_updated,
-                ImageKind::Hero => !outcome.hero_updated,
-            });
-        }
-        let source = match self.sgdb_source().await {
-            Ok(source) => source,
-            Err(error) if outcome == RefreshOutcome::default() => return Err(error),
-            Err(_) => return Ok(outcome),
-        };
-        let (got, error) = self
-            .sgdb_images_from(&*source, false, &row, game_id, &kinds)
-            .await;
-        outcome.icon_updated |= got.icon_updated;
-        outcome.hero_updated |= got.hero_updated;
-        match error {
-            Some(error) if outcome == RefreshOutcome::default() => Err(error),
-            _ => Ok(outcome),
-        }
-    }
-
-    /// The SGDB images of `kinds` from one source: what was stored, and the first error. The SGDB
-    /// game is `game.sgdb_id`, or the top search result for the game's name, which is used but
-    /// not stored (ADR 0020). Each kind is independent: one that fails leaves the other.
-    async fn sgdb_images_from(
-        &self,
-        source: &dyn SgdbSource,
-        proxy: bool,
-        row: &GameRow,
-        game_id: GameId,
-        kinds: &[ImageKind],
-    ) -> (RefreshOutcome, Option<CoreError>) {
-        let mut outcome = RefreshOutcome::default();
-        let sgdb_game = match row.sgdb_id.and_then(|id| u64::try_from(id).ok()) {
-            Some(id) => id,
-            None => {
-                let term: String = row.name.chars().take(sgdb::MAX_TERM_CHARS).collect();
-                match source.search(&term).await {
-                    Ok(games) => match games.first() {
-                        Some(game) => game.id,
-                        None => return (outcome, Some(sgdb_not_found())),
-                    },
-                    Err(error) => return (outcome, Some(error.into())),
-                }
-            }
-        };
-        let mut first_error = None;
-        for &kind in kinds {
-            match self
-                .sgdb_image(source, proxy, sgdb_game, game_id, kind)
-                .await
-            {
-                Ok(()) => match kind {
-                    ImageKind::Icon => outcome.icon_updated = true,
-                    ImageKind::Hero => outcome.hero_updated = true,
-                },
-                Err(error) => {
-                    tracing::info!(code = %error.code(), kind = kind.as_str(), proxy, "no image from SteamGridDB");
-                    first_error.get_or_insert(error);
-                }
-            }
-        }
-        (outcome, first_error)
-    }
-
-    /// The best `kind` image of the SGDB game from `source` (`sgdb::select`), stored. An image
-    /// from the cloud proxy may be any of its formats ([`crate::cloud::proxy::proxy_formats`]);
-    /// one through the user's key any of the kind's SGDB formats.
-    async fn sgdb_image(
-        &self,
-        source: &dyn SgdbSource,
-        proxy: bool,
-        sgdb_game: u64,
-        game_id: GameId,
-        kind: ImageKind,
-    ) -> CoreResult<()> {
-        let list = source.assets(sgdb_game, kind.sgdb()).await?;
-        let best = match kind {
-            ImageKind::Icon => sgdb::best_icon(&list),
-            ImageKind::Hero => sgdb::best_hero(&list),
-        }
-        .ok_or_else(sgdb_not_found)?;
-        let image = source.download(best).await?;
-        let formats = if proxy {
-            crate::cloud::proxy::proxy_formats(kind.sgdb())
-        } else {
-            kind.sgdb().allowed_formats()
-        };
-        let allowed: Vec<Format> = formats.iter().map(|&format| Format::from(format)).collect();
-        let png = blocking(move || decode::prepare(&image.bytes, &allowed, kind)).await?;
-        self.save(game_id, kind, png).await
-    }
-
     /// The icon of the game's stored icon hint, else of its default executable if that is
     /// confirmed ([`default_executable`](Self::default_executable)). Call it with the game's lock
     /// held. The hint comes only from a shortcut the user picked natively; no IPC command sets it.
-    async fn icon_from_exe(&self, game_id: GameId) -> CoreResult<RefreshOutcome> {
+    async fn icon_from_exe(&self, game_id: GameId, picked: bool) -> CoreResult<()> {
         let row = self.game_row(game_id).await?;
         let mut sources: Vec<IconSource> = row
             .icon_source
@@ -859,15 +786,12 @@ impl Assets {
         }
         let png =
             blocking(move || decode::finish(local::first_icon(&sources)?, ImageKind::Icon)).await?;
-        self.save(game_id, ImageKind::Icon, png).await?;
-        Ok(RefreshOutcome {
-            icon_updated: true,
-            hero_updated: false,
-        })
+        self.save(game_id, ImageKind::Icon, png, Origin::local(picked))
+            .await
     }
 
     /// A hero made from the game's current icon. Call it with the game's lock held.
-    async fn hero_from_icon(&self, game_id: GameId) -> CoreResult<RefreshOutcome> {
+    async fn hero_from_icon(&self, game_id: GameId, picked: bool) -> CoreResult<()> {
         let row = self.game_row(game_id).await?;
         let store = self.require_store()?;
         let path = row
@@ -884,30 +808,39 @@ impl Assets {
             decode::finish(hero::generate(&icon), ImageKind::Hero)
         })
         .await?;
-        self.save(game_id, ImageKind::Hero, png).await?;
-        Ok(RefreshOutcome {
-            icon_updated: false,
-            hero_updated: true,
-        })
+        self.save(game_id, ImageKind::Hero, png, Origin::local(picked))
+            .await
     }
 
     /// Writes a PNG as the game's `kind` image, points the database at it, removes the old
     /// version and emits `assets-changed`. Call it with the game's lock held.
-    async fn save(&self, game_id: GameId, kind: ImageKind, png: Vec<u8>) -> CoreResult<()> {
+    async fn save(
+        &self,
+        game_id: GameId,
+        kind: ImageKind,
+        png: Vec<u8>,
+        origin: Origin,
+    ) -> CoreResult<()> {
         let store = self.require_store()?;
         let relative = blocking(move || Ok(store.write(game_id, kind, &png)?)).await?;
         let sql = match kind {
             ImageKind::Icon => {
-                "UPDATE game SET icon_path = ?2, updated_at = ?3 WHERE id = ?1 AND is_deleted = 0"
+                "UPDATE game SET icon_path = ?2, updated_at = ?3, icon_sgdb_asset_id = ?4,
+                                 icon_picked = ?5
+                 WHERE id = ?1 AND is_deleted = 0"
             }
             ImageKind::Hero => {
-                "UPDATE game SET hero_path = ?2, updated_at = ?3 WHERE id = ?1 AND is_deleted = 0"
+                "UPDATE game SET hero_path = ?2, updated_at = ?3, hero_sgdb_asset_id = ?4,
+                                 hero_picked = ?5
+                 WHERE id = ?1 AND is_deleted = 0"
             }
         };
         let updated = sqlx::query(sql)
             .bind(game_id)
             .bind(&relative)
             .bind(db::now())
+            .bind(origin.asset_id)
+            .bind(origin.picked)
             .execute(&self.inner.pool)
             .await;
         // Whatever happened, the folder ends up with only the file the database names.
@@ -916,6 +849,33 @@ impl Assets {
             return Err(CoreError::not_found(Entity::Game, game_id));
         }
         tracing::debug!(game_id = %game_id, kind = kind.as_str(), "image stored");
+        self.inner.events.emit(AssetsChanged { game_id });
+        Ok(())
+    }
+
+    /// Changes only whether the user picked the game's `kind` image. Call it with the game's lock
+    /// held, for a game that has the image.
+    async fn set_picked(&self, game_id: GameId, kind: ImageKind, picked: bool) -> CoreResult<()> {
+        let sql = match kind {
+            ImageKind::Icon => {
+                "UPDATE game SET icon_picked = ?2, updated_at = ?3
+                 WHERE id = ?1 AND is_deleted = 0"
+            }
+            ImageKind::Hero => {
+                "UPDATE game SET hero_picked = ?2, updated_at = ?3
+                 WHERE id = ?1 AND is_deleted = 0"
+            }
+        };
+        let updated = sqlx::query(sql)
+            .bind(game_id)
+            .bind(picked)
+            .bind(db::now())
+            .execute(&self.inner.pool)
+            .await?
+            .rows_affected();
+        if updated == 0 {
+            return Err(CoreError::not_found(Entity::Game, game_id));
+        }
         self.inner.events.emit(AssetsChanged { game_id });
         Ok(())
     }
@@ -965,7 +925,6 @@ fn log_skip<T>(what: &str, result: CoreResult<T>) -> Option<T> {
     }
 }
 
-/// The UTC year of a Unix time in seconds (Howard Hinnant's `civil_from_days`).
 fn candidate(game: sgdb::Game) -> SgdbCandidate {
     SgdbCandidate {
         id: game.id,
@@ -975,6 +934,7 @@ fn candidate(game: sgdb::Game) -> SgdbCandidate {
     }
 }
 
+/// The UTC year of a Unix time in seconds (Howard Hinnant's `civil_from_days`).
 fn year_of(seconds: i64) -> i32 {
     let days = seconds.div_euclid(86_400);
     let z = days + 719_468;

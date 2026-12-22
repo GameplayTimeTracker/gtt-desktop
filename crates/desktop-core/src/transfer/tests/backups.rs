@@ -601,6 +601,14 @@ async fn replace_keeps_the_games_that_have_snapshots() {
     // Game 4: no snapshots: deleted.
     insert_game(&core, game_id(4), "Gone").await;
     store(&core, game_id(4), "/games/gone").await;
+    // Every game shows images that the user picked (ADR 0100).
+    sqlx::query(
+        "UPDATE game SET icon_path = 'x', icon_picked = 1, icon_sgdb_asset_id = 7,
+                         hero_path = 'x', hero_picked = 1, hero_sgdb_asset_id = 8",
+    )
+    .execute(core.pool())
+    .await
+    .expect("images");
 
     let mut file = base_v2();
     push(&mut file, "games", game(2, "Celeste (file)"));
@@ -656,6 +664,22 @@ async fn replace_keeps_the_games_that_have_snapshots() {
         .await
         .expect("replaced game");
     assert_eq!(celeste, ("Celeste (file)".to_owned(), false));
+    // The file's row has no images, so it has no pick either. The kept game keeps its own.
+    type Images = (Option<String>, bool, Option<i64>, bool, Option<i64>);
+    for (id, expected) in [
+        (1, (Some("x".to_owned()), true, Some(7), true, Some(8))),
+        (2, (None, false, None, false, None)),
+    ] {
+        let images: Images = sqlx::query_as(
+            "SELECT icon_path, icon_picked, icon_sgdb_asset_id, hero_picked, hero_sgdb_asset_id
+             FROM game WHERE id = ?1",
+        )
+        .bind(game_id(id))
+        .fetch_one(core.pool())
+        .await
+        .expect("images");
+        assert_eq!(images, expected, "game {id}");
+    }
     assert_eq!(config_of(&core, game_id(2)).await, None);
     assert!(config_of(&core, game_id(3)).await.is_some());
     let gone: Option<i64> = sqlx::query_scalar("SELECT 1 FROM game WHERE id = ?1")

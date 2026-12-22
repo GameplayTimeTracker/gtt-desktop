@@ -162,6 +162,15 @@ pub enum NoFolderReason {
     UriLaunch,
 }
 
+/// What the game page says about an image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ImageOrigin {
+    /// The user picked the image, so a SteamGridDB refresh keeps it. `false` without an image.
+    pub picked: bool,
+    /// The SteamGridDB asset that the image is, to mark it among the choices.
+    pub sgdb_asset_id: Option<i64>,
+}
+
 /// One game with everything that belongs to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct GameDetail {
@@ -178,6 +187,12 @@ pub struct GameDetail {
     pub icon_file: Option<String>,
     /// As in [`GameSummary::hero_file`].
     pub hero_file: Option<String>,
+    /// Which image the icon is, and whether the user picked it ([ADR 0100] § 4).
+    ///
+    /// [ADR 0100]: ../../../docs/decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+    pub icon_origin: ImageOrigin,
+    /// As [`icon_origin`](Self::icon_origin), for the hero image.
+    pub hero_origin: ImageOrigin,
     /// The default config first, then the others, oldest first.
     pub launch_configs: Vec<LaunchConfig>,
     /// Oldest first.
@@ -192,6 +207,7 @@ pub struct GameDetail {
 impl GameDetail {
     fn new(
         summary: GameSummary,
+        (icon_origin, hero_origin): (ImageOrigin, ImageOrigin),
         launch_configs: Vec<LaunchConfig>,
         matchers: Vec<Matcher>,
         no_folder_reason: Option<NoFolderReason>,
@@ -205,6 +221,8 @@ impl GameDetail {
             sgdb_id: summary.sgdb_id,
             icon_file: summary.icon_file,
             hero_file: summary.hero_file,
+            icon_origin,
+            hero_origin,
             launch_configs,
             matchers,
             no_folder_reason,
@@ -220,7 +238,7 @@ pub struct GamePatch {
     pub name: Option<String>,
 }
 
-/// Reads a game with its launch configs and matchers, or fails with `game.not_found`. The three reads
+/// Reads a game with its launch configs and matchers, or fails with `game.not_found`. The reads
 /// see one state when `conn` is in a transaction.
 async fn load_detail(
     conn: &mut SqliteConnection,
@@ -238,11 +256,36 @@ async fn load_detail(
     let launch_configs = launch_configs::list_in(conn, id).await?;
     let matchers = matchers::list_in(conn, id).await?;
     let no_folder_reason = no_folder_reason_in(conn, id, &launch_configs, &matchers).await?;
+    let origins = image_origins_in(conn, id).await?;
     Ok(GameDetail::new(
         summary,
+        origins,
         launch_configs,
         matchers,
         no_folder_reason,
+    ))
+}
+
+/// [`GameDetail::icon_origin`] and [`GameDetail::hero_origin`].
+async fn image_origins_in(
+    conn: &mut SqliteConnection,
+    id: GameId,
+) -> CoreResult<(ImageOrigin, ImageOrigin)> {
+    let (icon_asset, icon_picked, hero_asset, hero_picked): (Option<i64>, bool, Option<i64>, bool) =
+        sqlx::query_as(
+            "SELECT icon_sgdb_asset_id, icon_picked, hero_sgdb_asset_id, hero_picked
+             FROM game WHERE id = ?1",
+        )
+        .bind(id)
+        .fetch_one(conn)
+        .await?;
+    let origin = |sgdb_asset_id, picked| ImageOrigin {
+        picked,
+        sgdb_asset_id,
+    };
+    Ok((
+        origin(icon_asset, icon_picked),
+        origin(hero_asset, hero_picked),
     ))
 }
 

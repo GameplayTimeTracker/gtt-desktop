@@ -92,6 +92,9 @@ function detailOf(g: Game, i: number) {
     matchers: Record<string, unknown>[]
   } = {
     ...g,
+    icon_origin: { picked: false, sgdb_asset_id: g.icon_file ? 7_000_000 : null },
+    // The user picked the hero image of the first game.
+    hero_origin: { picked: i === 0, sgdb_asset_id: g.hero_file ? 7_100_000 : null },
     launch_configs: [
       {
         id: `lc-${i}-1`,
@@ -471,6 +474,7 @@ export function fixturesFor({
         { id: 5000101, name: 'Lantern Keep: Embers', year: 2025, verified: false },
         { id: 5000102, name: 'Lantern Keeper', year: 2019, verified: false },
       ],
+      assets_sgdb_previews_cancel: null,
       updates_check: 'up_to_date',
       cloud_user_games: games.slice(0, 8).map((g, i) => ({
         id: `ug-${g.id.slice(-1)}`,
@@ -505,7 +509,49 @@ export function fixturesFor({
         { snapshots: [], next_before: null },
       ),
       themes_get: { arg: 'id', map: themeProfiles },
+      // The previews show the pictures of the first game.
+      assets_sgdb_preview: {
+        arg: 'kind',
+        map: { icon: sgdbPreview('icon.3e8.png'), hero: sgdbPreview('hero.7d0.png') },
+      },
+      assets_sgdb_choices: {
+        arg: 'kind',
+        map: {
+          icon: sgdbChoices.icon.map(({ id }) => ({ id, width: 512, height: 512 })),
+          hero: sgdbChoices.hero.map(({ id }) => ({ id, width: 1920, height: 620 })),
+        },
+      },
+      assets_sgdb_choice_preview: {
+        arg: 'assetId',
+        map: Object.fromEntries(
+          [...sgdbChoices.icon, ...sgdbChoices.hero].map(({ id, file }) => [id, sgdbPreview(file)]),
+        ),
+        fallback: { outcome: 'none' },
+      },
+      assets_sgdb_choose: perGame((g) => details[g.id], null),
+      assets_use_best: perGame((g) => details[g.id], null),
     },
+  }
+}
+
+/** The SteamGridDB images to choose from: the pictures of the invented games, by asset ID. */
+const sgdbChoices = {
+  icon: Object.keys(art)
+    .filter((file) => file.startsWith('icon.'))
+    .map((file, i) => ({ id: 7_000_000 + i, file })),
+  hero: Object.keys(art)
+    .filter((file) => file.startsWith('hero.'))
+    .map((file, i) => ({ id: 7_100_000 + i, file })),
+}
+
+/** The answer of a preview command with this placeholder picture. */
+function sgdbPreview(file: string) {
+  const [width, height] = file.startsWith('hero.') ? [480, 155] : [96, 96]
+  return {
+    outcome: 'ready',
+    url: `data:image/svg+xml,${encodeURIComponent(artSvg(file))}`,
+    width,
+    height,
   }
 }
 

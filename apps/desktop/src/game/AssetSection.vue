@@ -59,9 +59,11 @@ async function run(status: string, failure: string, work: () => Promise<Done>): 
 }
 
 function updated(outcome: RefreshOutcome): string {
-  if (outcome.icon_updated && outcome.hero_updated) return 'Updated the icon and the hero image.'
-  if (outcome.icon_updated) return 'Updated the icon.'
-  if (outcome.hero_updated) return 'Updated the hero image.'
+  const icon = outcome.icon === 'updated'
+  const hero = outcome.hero === 'updated'
+  if (icon && hero) return 'Updated the icon and the hero image.'
+  if (icon) return 'Updated the icon.'
+  if (hero) return 'Updated the hero image.'
   return 'Nothing changed.'
 }
 

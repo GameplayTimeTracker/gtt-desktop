@@ -38,6 +38,12 @@ pub const MAX_ICON_SIDE: u32 = 512;
 /// The longest side of a stored hero. SGDB recommends 1920×620; 3840 keeps a 4K banner sharp.
 pub const MAX_HERO_SIDE: u32 = 3840;
 
+/// The longest side of a small picture of an icon (ADR 0100 § 1).
+pub const PREVIEW_ICON_SIDE: u32 = 96;
+
+/// The longest side of a small picture of a hero.
+pub const PREVIEW_HERO_SIDE: u32 = 480;
+
 /// An image format the pipeline decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -169,4 +175,44 @@ pub(crate) fn finish(image: RgbaImage, kind: ImageKind) -> CoreResult<Vec<u8>> {
 /// As [`decode`].
 pub(crate) fn prepare(bytes: &[u8], allowed: &[Format], kind: ImageKind) -> CoreResult<Vec<u8>> {
     finish(decode(bytes, allowed)?, kind)
+}
+
+/// A PNG that the core made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub(crate) png: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+fn picture(bytes: &[u8], allowed: &[Format], max_side: u32) -> CoreResult<Picture> {
+    let image = fit(decode(bytes, allowed)?, max_side);
+    Ok(Picture {
+        png: encode_png(&image)?,
+        width: image.width(),
+        height: image.height(),
+    })
+}
+
+/// As [`prepare`].
+///
+/// # Errors
+///
+/// As [`decode`].
+pub(crate) fn stored(bytes: &[u8], allowed: &[Format], kind: ImageKind) -> CoreResult<Picture> {
+    picture(bytes, allowed, max_side(kind))
+}
+
+/// The small picture of untrusted bytes: at most [`PREVIEW_ICON_SIDE`] pixels on the longer side
+/// of an icon, [`PREVIEW_HERO_SIDE`] of a hero.
+///
+/// # Errors
+///
+/// As [`decode`].
+pub(crate) fn preview(bytes: &[u8], allowed: &[Format], kind: ImageKind) -> CoreResult<Picture> {
+    let side = match kind {
+        ImageKind::Icon => PREVIEW_ICON_SIDE,
+        ImageKind::Hero => PREVIEW_HERO_SIDE,
+    };
+    picture(bytes, allowed, side)
 }

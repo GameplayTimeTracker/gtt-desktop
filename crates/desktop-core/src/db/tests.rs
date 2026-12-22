@@ -1579,3 +1579,61 @@ async fn migration_10_rebuilds_backup_snapshot_and_keeps_its_rows_and_foreign_ke
     .await
     .expect("valid values");
 }
+
+#[tokio::test]
+async fn migration_14_leaves_old_images_without_an_asset_and_not_picked() {
+    // ADR 0100: nobody can tell afterwards where an old image came from.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = open(&dir.path().join("gtt.db")).await.expect("open");
+    MIGRATOR.run_to(13, &pool).await.expect("migrate to 13");
+    let user = LocalUserId::generate();
+    sqlx::query("INSERT INTO local_users (id, created_at) VALUES (?1, 0)")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("user");
+    for (name, icon) in [("With images", Some("x")), ("Without", None)] {
+        sqlx::query(
+            "INSERT INTO game (id, name, icon_path, hero_path, added_by_id, created_at)
+             VALUES (?1, ?2, ?3, ?3, ?4, 0)",
+        )
+        .bind(GameId::generate())
+        .bind(name)
+        .bind(icon)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("game");
+    }
+    migrate(&pool).await.expect("migrate");
+    type Row = (Option<String>, Option<i64>, bool, Option<i64>, bool);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT icon_path, icon_sgdb_asset_id, icon_picked, hero_sgdb_asset_id, hero_picked
+         FROM game ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("rows");
+    assert_eq!(
+        rows,
+        [
+            (Some("x".to_owned()), None, false, None, false),
+            (None, None, false, None, false),
+        ]
+    );
+    // The pick goes with the image, in one statement.
+    sqlx::query("UPDATE game SET hero_picked = 1 WHERE hero_path IS NOT NULL")
+        .execute(&pool)
+        .await
+        .expect("pick");
+    assert_rejected(
+        &pool,
+        sqlx::query("UPDATE game SET hero_path = NULL"),
+        "a pick without its image",
+    )
+    .await;
+    sqlx::query("UPDATE game SET hero_path = NULL, hero_picked = 0")
+        .execute(&pool)
+        .await
+        .expect("both");
+}

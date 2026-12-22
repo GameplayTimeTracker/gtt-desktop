@@ -647,7 +647,7 @@ async fn new_games_never_read_an_icon_from_an_imported_program() {
         .populate_new_game(game_id(1), None)
         .await
         .expect("populate");
-    assert!(!outcome.icon_updated && !outcome.hero_updated);
+    assert_eq!(outcome, crate::assets::RefreshOutcome::default());
     let error = core
         .assets()
         .refresh(game_id(1), crate::assets::RefreshMode::IconFromExe)

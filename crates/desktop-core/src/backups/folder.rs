@@ -414,6 +414,14 @@ impl Folder {
         Ok(file)
     }
 
+    /// Sets the modification time of the regular file `name` to now, never through a link.
+    pub(crate) fn touch(&self, name: &OsStr) -> Result<(), OpenError> {
+        // `futimens` needs the file's owner, not a descriptor that is open for writing.
+        self.open_file(name)?
+            .set_modified(std::time::SystemTime::now())
+            .map_err(OpenError::Io)
+    }
+
     /// The entries of the folder, with their kind, size and modification time.
     pub(crate) fn entries(&self) -> io::Result<Vec<Entry>> {
         use std::os::fd::AsFd;
@@ -796,6 +804,28 @@ impl Folder {
             .open(self.path.join(name))?;
         match win::handle_kind(&file)? {
             Kind::File => Ok(file),
+            Kind::Link => Err(OpenError::Link),
+            Kind::Folder | Kind::Special => Err(OpenError::WrongKind),
+        }
+    }
+
+    /// Sets the modification time of the regular file `name` to now, never through a link: on a
+    /// handle with `FILE_WRITE_ATTRIBUTES`, which a handle for reading does not have.
+    pub(crate) fn touch(&self, name: &OsStr) -> Result<(), OpenError> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+        };
+
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+            .custom_flags(win::OPEN_REPARSE_POINT)
+            .open(self.path.join(name))?;
+        match win::handle_kind(&file)? {
+            Kind::File => file
+                .set_modified(std::time::SystemTime::now())
+                .map_err(OpenError::Io),
             Kind::Link => Err(OpenError::Link),
             Kind::Folder | Kind::Special => Err(OpenError::WrongKind),
         }

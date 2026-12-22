@@ -22,6 +22,8 @@ All items here were decided by the lead engineer, with their reasons, unless the
 - `assets_sgdb_preview(request, sgdb_id, kind)` returns the best image of a kind as a small picture, and
   `assets_sgdb_choices(sgdb_id, kind)` lists the assets of a verified game: the ID and the size of each, best first,
   at most 30. `assets_sgdb_choice_preview(request, sgdb_id, asset_id, kind)` returns the small picture of one of them.
+  `assets_sgdb_choose(game_id, kind, asset_id)` gives it to the game. The core takes the asset ID only from its own list
+  for the game's `sgdb_id` and the kind.
 - **A preview is a PNG that the core made**, as a `data:` URL: an icon of at most 96 pixels a side, a hero of at most 480
   pixels wide. It is decoded with the limits of the asset pipeline. Reason: the page gets pixels, never SGDB's bytes and
   never a URL, and the CSP already allows `data:` images.
@@ -30,6 +32,8 @@ All items here were decided by the lead engineer, with their reasons, unless the
 - **The core paces the calls.** At most 4 previews load at once, the ones that were asked for last first. Through the
   proxy, the core keeps a bucket of its own just below the server's limit. After a `429` every waiting preview waits for
   `Retry-After`. Reason: a refused call costs the user's limit too, and the refresh of a game needs that limit as well.
+  So every call through the proxy counts in the bucket, and when a preview and another call both wait, they take turns.
+  With a key of the user as second source, a long pause of the proxy sends the previews to the key.
 - **A request can be cancelled.** `request` is a number that the page chose for one search or one dialog.
   `assets_sgdb_previews_cancel(request)` drops what waits and stops what runs. A new search and a closed dialog
   cancel the old ones.
@@ -66,6 +70,7 @@ image. An image from before the migration is not picked. Reason: nothing is rele
 | "Icon from the program", "Hero image from the icon" (the owner's decision) | yes |
 
 - **A SteamGridDB refresh skips a picked icon or hero**, and its answer says so. When both are picked it makes no call.
+  A picked image whose file is gone is not skipped. Reason: there is nothing left to keep.
 - **"Use the best-rated image"** (`assets_use_best(game_id, kind)`) gets the best SGDB image of that kind and drops the
   pick. If that fails, the image and the pick stay. Reason: an action that fails must not leave the game without its
   image.

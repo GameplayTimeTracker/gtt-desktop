@@ -177,7 +177,7 @@ describe('choosing a match', () => {
   it('applies the match after the confirmation, then downloads its images', async () => {
     await open()
     commands.assetsSetSgdbId.mockResolvedValue(ok(detail({ sgdb_id: 1145 })))
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: true, hero_updated: true }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'updated', hero: 'updated' }))
     await choose('Hades (2020)')
     await button('Confirm match').trigger('click')
     await flushPromises()
@@ -261,7 +261,7 @@ describe('choosing a match', () => {
   it('reloads the game after a match, so the page shows its ID', async () => {
     await open()
     commands.assetsSetSgdbId.mockResolvedValue(ok(detail({ sgdb_id: 1145 })))
-    commands.assetsRefresh.mockResolvedValue(ok({ icon_updated: false, hero_updated: false }))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'unchanged', hero: 'unchanged' }))
     commands.gamesGet.mockClear()
     commands.gamesGet.mockResolvedValue(ok(detail({ sgdb_id: 1145 })))
     await choose('Hades (2020)')

@@ -275,7 +275,7 @@ mod pipeline {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::assets::{RefreshMode, RefreshOutcome};
+    use crate::assets::{ImageOutcome, RefreshMode, RefreshOutcome};
     use crate::db::testing::insert_game;
     use crate::ids::GameId;
     use crate::secrets::SecretInput;
@@ -402,8 +402,8 @@ mod pipeline {
     }
 
     const BOTH: RefreshOutcome = RefreshOutcome {
-        icon_updated: true,
-        hero_updated: true,
+        icon: Some(ImageOutcome::Updated),
+        hero: Some(ImageOutcome::Updated),
     };
 
     #[tokio::test]
@@ -483,7 +483,14 @@ mod pipeline {
         // The key: the hero's list and its download.
         assert_eq!(f.key.calls(), 2);
 
-        // A server error on both: everything through the key.
+        // A server error on both: everything through the key. The lists are not in memory any
+        // more, and the images are new ones.
+        f.core.assets().forget_sgdb();
+        sqlx::query("UPDATE game SET icon_sgdb_asset_id = NULL, hero_sgdb_asset_id = NULL")
+            .execute(f.core.pool())
+            .await
+            .expect("other images");
+        std::fs::remove_dir_all(f.core.backups().data_folder().join("cache")).expect("no cache");
         f.server.with(|s| {
             s.fail("sgdb-assets", 500, "internal", None);
             s.fail("sgdb-assets", 500, "internal", None);
@@ -589,5 +596,132 @@ mod pipeline {
         assert_eq!(outcome, RefreshOutcome::default());
         assert_eq!(f.proxy_calls(), (0, 0));
         assert_eq!(f.key.calls(), 0);
+    }
+
+    // The previews and the choices (ADR 0100).
+
+    fn is_ready(preview: &crate::assets::SgdbPreview) -> bool {
+        matches!(preview, crate::assets::SgdbPreview::Ready { .. })
+    }
+
+    #[tokio::test]
+    async fn previews_come_through_the_proxy_and_serve_the_game_too() {
+        use crate::assets::ImageKind::{Hero, Icon};
+        let f = fixture(true).await;
+        let assets = f.core.assets();
+        assert!(is_ready(
+            &assets.sgdb_preview(1, GAME, Icon).await.expect("icon")
+        ));
+        assert!(is_ready(
+            &assets.sgdb_preview(1, GAME, Hero).await.expect("hero")
+        ));
+        assert_eq!(f.proxy_calls(), (2, 2));
+        let game = f.game().await;
+        assets.sgdb_choose(game, Icon, 1).await.expect("choose");
+        assets
+            .refresh(game, RefreshMode::SgdbFull)
+            .await
+            .expect("refresh");
+        assert_eq!(
+            f.proxy_calls(),
+            (2, 2),
+            "no call for the choice and the game"
+        );
+        // An asset ID that is not in the list never reaches the server.
+        assert_eq!(
+            assets
+                .sgdb_choose(game, Icon, 777)
+                .await
+                .expect_err("unknown")
+                .code(),
+            "sgdb.not_found"
+        );
+        assert_eq!(f.proxy_calls(), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn a_refused_preview_waits_for_retry_after_without_a_key() {
+        let f = fixture(true).await;
+        f.server
+            .with(|s| s.fail("sgdb-assets", 429, "rate_limited", Some(2)));
+        let start = std::time::Instant::now();
+        let icon = f
+            .core
+            .assets()
+            .sgdb_preview(1, GAME, crate::assets::ImageKind::Icon)
+            .await
+            .expect("after the pause");
+        assert!(is_ready(&icon));
+        assert!(start.elapsed() >= std::time::Duration::from_millis(1900));
+        assert_eq!(f.proxy_calls(), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn with_a_key_a_refused_preview_and_the_next_ones_take_the_key() {
+        use crate::assets::ImageKind::{Hero, Icon};
+        let f = fixture(true).await;
+        f.set_key().await;
+        f.server
+            .with(|s| s.fail("sgdb-assets", 429, "rate_limited", Some(600)));
+        let assets = f.core.assets();
+        assert!(is_ready(
+            &assets.sgdb_preview(1, GAME, Icon).await.expect("icon")
+        ));
+        assert!(is_ready(
+            &assets.sgdb_preview(1, GAME, Hero).await.expect("hero")
+        ));
+        assert_eq!(f.proxy_calls(), (1, 0));
+        assert_eq!(f.key.calls(), 4);
+        // Previews that already waited for the proxy when it refused go to the key too.
+        assets.forget_sgdb();
+        f.server.with(|s| {
+            for _ in 0..4 {
+                s.fail("sgdb-assets", 429, "rate_limited", Some(600));
+            }
+        });
+        let mut many = tokio::task::JoinSet::new();
+        for n in 1..=10 {
+            let assets = assets.clone();
+            many.spawn(async move { assets.sgdb_preview(2, GAME + n, Icon).await });
+        }
+        let all = tokio::time::timeout(std::time::Duration::from_secs(30), many.join_all())
+            .await
+            .expect("no preview waits 10 minutes");
+        for answer in all {
+            assert!(is_ready(&answer.expect("through the key")));
+        }
+        assert!(f.proxy_calls().0 <= 5, "{:?}", f.proxy_calls());
+        let (proxy_calls, key_calls) = (f.proxy_calls(), f.key.calls());
+        // A refresh does not wait 10 minutes either, and does not ask the server.
+        let game = f.game().await;
+        let outcome = assets
+            .refresh(game, RefreshMode::SgdbFull)
+            .await
+            .expect("refresh");
+        assert_eq!(outcome, BOTH);
+        assert_eq!(f.proxy_calls(), proxy_calls);
+        assert_eq!(
+            f.key.calls() - key_calls,
+            2,
+            "the lists; the images are cached"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_refresh_fails_at_once_and_says_when_to_try_again() {
+        let f = fixture(true).await;
+        let game = f.game().await;
+        f.server
+            .with(|s| s.fail("sgdb-assets", 429, "rate_limited", Some(600)));
+        let assets = f.core.assets();
+        for _ in 0..2 {
+            let error = assets
+                .refresh(game, RefreshMode::SgdbFull)
+                .await
+                .expect_err("refused");
+            assert_eq!(error.code(), "sgdb.rate_limited");
+            assert!(crate::error::ErrorPayload::from(&error).details.is_some());
+        }
+        assert_eq!(f.proxy_calls(), (1, 0), "one refused call, not four");
     }
 }

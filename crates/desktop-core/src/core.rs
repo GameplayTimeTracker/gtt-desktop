@@ -297,6 +297,7 @@ impl Core {
             secrets.clone(),
             images,
             cloud.clone(),
+            data_folder.clone(),
         );
         // The games whose saves a restore writes: the launcher refuses to start them.
         let restoring = crate::backups::RestoringGames::default();

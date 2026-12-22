@@ -88,6 +88,7 @@ The app uses the platform's app directories (resolved through Tauri's path API),
 | Database         | `%APPDATA%\GameplayTimeTracker\gtt.db`      | `~/.local/share/GameplayTimeTracker/gtt.db`            |
 | Secrets          | Windows Credential Manager                  | Secret Service, or `secrets.json` next to the database |
 | Images           | `%APPDATA%\GameplayTimeTracker\images\`     | `~/.local/share/GameplayTimeTracker/images/`           |
+| Image cache      | `%APPDATA%\GameplayTimeTracker\cache\sgdb\` | `~/.local/share/GameplayTimeTracker/cache/sgdb/`      |
 | Database backups | `%APPDATA%\GameplayTimeTracker\backups\db\` | `~/.local/share/GameplayTimeTracker/backups/db/`       |
 | Save backups     | `%APPDATA%\GameplayTimeTracker\backups\blobs\` by default | `~/.local/share/GameplayTimeTracker/backups/blobs/` by default |
 | Logs             | `%LOCALAPPDATA%\GameplayTimeTracker\logs\`  | `~/.local/state/GameplayTimeTracker/logs/`             |
@@ -101,6 +102,9 @@ each blob has mode `0600`. On Windows `blobs/` gets a protected DACL (the user, 
 inherited by everything below it), set in the call that creates the folder. A root move refuses an existing empty
 `blobs/` that another account owns, and each write to the store repairs a DACL that changed. On a volume without
 permissions (FAT32, exFAT) the core skips this without a message ([ADR 0052]).
+
+`cache/sgdb/` holds downloaded SteamGridDB images ([§ Assets](#assets-icons-and-hero-images)). It is in no backup and no
+export, and the user can delete `cache/` at any time. On Linux both folders have mode `0700` and each file `0600`.
 
 If the database cannot be opened, the app shows a native error dialog that names the database and the log folder,
 then quits. It does not start without tracking. For a corrupt file, the dialog also offers **Move it aside and start
@@ -178,9 +182,20 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   (`true` when the file is written).
 - **Assets** ([§ Assets](#assets-icons-and-hero-images)).
   - `assets_refresh(game_id, mode)` with `mode` one of `sgdb_full`, `hero_from_icon` or `icon_from_exe`. It returns
-    `{ icon_updated, hero_updated }`.
+    `{ icon, hero }`. Each is `updated`, `unchanged` (the game shows the best image already), `kept` (the user picked
+    it), `not_found`, `failed`, or `null` when the mode is not about this kind.
   - `assets_set_custom_via_picker(game_id, kind)` and `assets_clear(game_id, kind)` with `kind` `icon` or `hero`.
     They return the changed game (`null` after a cancelled picker).
+  - `assets_use_best(game_id, kind)` gets the best SteamGridDB image and drops the pick. It returns the changed game.
+  - `assets_sgdb_preview(request, sgdb_id, kind)` returns the best image of any SteamGridDB game as a small picture:
+    `{ outcome: "ready", url, width, height }` with a `data:` URL, `{ outcome: "none" }` when there is none, or
+    `{ outcome: "cancelled" }`.
+  - `assets_sgdb_choices(sgdb_id, kind)` returns at most 30 images, best first: `{ id, width, height }`, never a URL.
+    `assets_sgdb_choice_preview(request, sgdb_id, asset_id, kind)` returns the small picture of one of them.
+  - `assets_sgdb_choose(game_id, kind, asset_id)` makes one of them the game's image and marks it as picked. The core
+    takes the ID only from its own list for the game's `sgdb_id` and the kind. It returns the changed game.
+  - `assets_sgdb_previews_cancel(request)` cancels the previews of a request. `request` is a number that the page chose
+    for one search or one dialog. It must not be used again after a cancel.
   - `assets_sgdb_search(query)` returns the candidates (ID, name, year, verified flag), never a URL or the key.
   - `assets_set_sgdb_id(game_id, sgdb_id | null)` returns the changed game.
 - **Save backups** ([§ Local save backups](#local-save-backups), [ADR 0028]).
@@ -842,9 +857,10 @@ Sources, in the order the setting `assets.prefer_sgdb` selects:
    user's API key, then none (`sgdb.no_key`) ([ADR 0046], [ADR 0090], [cloud.md § SGDB proxy](cloud.md#steamgriddb-proxy)).
    `assets_sgdb_search`, the game lookup, the asset lists and the image downloads all take this order. A proxy failure
    other than `sgdb.not_found` or `sgdb.invalid_input` falls back to the key, for the images the proxy did not
-   deliver. Through the proxy, the core reads the list of each kind (at most 500 assets, at most 1 MiB), picks the
-   best with `sgdb::select` as with the key, and downloads it (at most 20 MiB in 60 s; the `Content-Type` and the magic
-   number must both be PNG, JPEG or WebP and agree). The proxy serves no ICO; an icon from it may be PNG, JPEG or
+   deliver. An image that the user picked is kept, and one that is already the best is not downloaded again (*Picked
+   images* below). Through the proxy, the core reads the list of each kind (at most 500 assets, at most 1 MiB), picks
+   the best with `sgdb::select` as with the key, and downloads it (at most 20 MiB in 60 s; the `Content-Type` and the
+   magic number must both be PNG, JPEG or WebP and agree). The proxy serves no ICO; an icon from it may be PNG, JPEG or
    WebP. `assets_sgdb_available()` returns `{ key, proxy }`. **A name search never stores
    `sgdb_id`**: only the user's explicit pick does (`assets_sgdb_search`, then `assets_set_sgdb_id`), because the ID
    is the game's identity for shared stats ([ADR 0005], [ADR 0020]). The UI warns that a wrong pick attaches the game
@@ -903,6 +919,65 @@ there is one and it passes the checks. Then, with `assets.prefer_sgdb` on and an
 stored key): SGDB, then the local icon and the generated hero for what SGDB did not have. Otherwise: the local icon and
 the generated hero, then SGDB (with a source) for what is still missing, so a game that starts through a URI or a wrapper still gets SGDB images. A source that
 fails is logged and skipped.
+
+**Picked images** ([ADR 0100]). `game` keeps the SteamGridDB asset ID of the icon and of the hero, and whether the user
+picked the image. The same statement that writes or removes an image path writes both.
+
+| How the image came                                                            | Asset ID | Picked |
+|-------------------------------------------------------------------------------|----------|--------|
+| The automatic choice for a new game, from SteamGridDB; a SteamGridDB refresh  | yes      | no     |
+| The automatic choice for a new game, from this computer                       | none     | no     |
+| A choice among the images of SteamGridDB (`assets_sgdb_choose`)               | yes      | yes    |
+| A file from the picker; *Icon from the program*; *Hero image from the icon*   | none     | yes    |
+| *Use the best-rated image* (`assets_use_best`)                                | yes      | no     |
+| *Remove* (`assets_clear`)                                                     | none     | no     |
+
+- A SteamGridDB refresh skips a picked image. When both are picked, it makes no call. Only a pick whose file is gone
+  protects nothing: the refresh fills the place.
+- When the best asset is the one that the game shows, and its file is there, the refresh downloads and writes nothing.
+- `assets_use_best` and `assets_sgdb_choose` leave the image and the pick as they were when they fail.
+- `games_get` says for each kind `{ picked, sgdb_asset_id }` (`icon_origin`, `hero_origin`).
+- Export and import do not carry these fields.
+
+**Previews** ([ADR 0100]). The page shows images of SteamGridDB games that are not in the library, but the CSP allows no
+remote image. So the core makes a small PNG of each (an icon of at most 96 pixels on the longer side, a hero of 480) and
+answers with a `data:` URL. The page never gets SteamGridDB's bytes or a URL.
+
+```mermaid
+flowchart TD
+    ask["assets_sgdb_preview<br/>assets_sgdb_choice_preview"] --> queue["Queue<br/>newest first, 4 at once"]
+    queue --> local{"List in memory and<br/>image in the disk cache?"}
+    local -->|yes| png["Small PNG"]
+    local -->|no| pace["Pace of the source"]
+    pace -->|one call| queue
+    cancel["assets_sgdb_previews_cancel"] -.->|drops and aborts| queue
+```
+
+- **Queue.** At most 4 previews work at once, the ones that were asked for last first. The same preview asked for twice
+  runs once. A preview that waits for the pace holds no place, so one from the cache is there at once. At most 200 are
+  asked for at a time; one more cancels the oldest that waits.
+- **Pace.** The server gives a user 10 upstream calls at once and then one every 2 s ([ADR 0046]). The core starts at
+  most 8 calls at once through the proxy, and then one every 2.1 s. Every call through the proxy counts: previews,
+  refreshes, searches and lookups. When a preview and another call both wait, they take turns, so a refresh does not
+  starve. The user's own key has no such limit.
+- **After a refusal** (`sgdb.rate_limited`) every call of that source waits for `Retry-After` (10 s without one), then
+  goes on one at a time. With a key as second source, previews and refreshes take the key when the pause is over 5 s.
+  Without one, previews wait. Other actions fail with `sgdb.rate_limited` when the pause is over 15 s.
+- **Cancel.** A cancel drops what waits and aborts what runs, unless another request wants the same preview. The last 64
+  cancelled numbers count for 60 s, so a cancel that arrives before its previews works too.
+- **Lists.** The best 30 assets of each asked game and kind stay in memory for 10 minutes, at most 200 lists.
+- Only a missing or refused key is worth a message on the page. Every other error is a placeholder.
+
+**Disk cache** ([ADR 0100]). `<data>/cache/sgdb/icon-<asset ID>` and `hero-<asset ID>` hold the downloaded bytes as they
+came, so one download serves the preview, the choice and the game.
+
+- The names are made from numbers. The folders and the files are opened by handle, and a link is never followed.
+- A file is as untrusted as a download: at most 20 MiB, checked by its magic number and decoded with the limits. One
+  that fails is deleted and downloaded again. Only bytes that decode are kept.
+- Files are written to a temporary name and renamed.
+- At most 256 MiB. When a new file goes over it, the files that were not used for the longest time are deleted until
+  90 % is left. The modification time is the time of the last use.
+- A cache that cannot be read or written only means that nothing is cached.
 
 The refresh options from v2 (`Full SGDB`, `Hero Local`, `Icon Local`) map to `assets_refresh(mode)`. The user can
 also set a custom image: `assets_set_custom_via_picker(game_id, kind)` opens a native picker from Rust (PNG, JPEG,
@@ -1842,3 +1917,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 [ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 [ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
+[ADR 0100]: ../decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md

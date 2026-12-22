@@ -48,7 +48,9 @@
 use std::collections::BTreeMap;
 
 use desktop_core::Core;
-use desktop_core::assets::{ImageKind, RefreshMode, RefreshOutcome, SgdbAvailable, SgdbCandidate};
+use desktop_core::assets::{
+    ImageKind, RefreshMode, RefreshOutcome, SgdbAvailable, SgdbCandidate, SgdbChoice, SgdbPreview,
+};
 use desktop_core::backups::{
     BackupConfig, BackupConfigPatch, BackupsRootInfo, ConfigUpdateOutcome, RestoreOutcome,
     RestorePreview, RootChangeOutcome, Snapshot, SnapshotCreated, SnapshotDeleteOutcome,
@@ -137,6 +139,12 @@ pub(crate) fn collect() -> Commands<Wry> {
         assets_sgdb_search,
         assets_set_sgdb_id,
         assets_sgdb_available,
+        assets_sgdb_preview,
+        assets_sgdb_choices,
+        assets_sgdb_choice_preview,
+        assets_sgdb_previews_cancel,
+        assets_sgdb_choose,
+        assets_use_best,
         stats_playtime,
         stats_totals,
         stats_chart_save_via_picker,
@@ -619,7 +627,10 @@ pub(crate) async fn secrets_sgdb_key_clear(core: State<'_, Core>) -> IpcResult<(
 }
 
 /// Fetches or makes a game's images: `sgdb_full` (icon and hero from SteamGridDB), `icon_from_exe`
-/// or `hero_from_icon`. Runs until the images are written; other commands are not blocked.
+/// or `hero_from_icon`. Runs until the images are written; other commands are not blocked. The
+/// answer says for each kind what became of it, `null` for a kind that the mode is not about.
+/// `sgdb_full` keeps an image that the user picked; the images of the other two count as picked
+/// (ADR 0100).
 #[tauri::command]
 pub(crate) async fn assets_refresh(
     core: State<'_, Core>,
@@ -657,7 +668,7 @@ pub(crate) async fn assets_set_custom_via_picker(
     ipc(core.games().get(game_id).await.map(Some))
 }
 
-/// Removes a game's icon or hero. The UI shows the default image instead.
+/// Removes a game's icon or hero, and the pick with it. The UI shows the default image instead.
 #[tauri::command]
 pub(crate) async fn assets_clear(
     core: State<'_, Core>,
@@ -683,6 +694,85 @@ pub(crate) async fn assets_sgdb_search(
 #[tauri::command]
 pub(crate) async fn assets_sgdb_available(core: State<'_, Core>) -> IpcResult<SgdbAvailable> {
     ipc(Ok(core.assets().sgdb_available().await))
+}
+
+/// The best icon or hero of any SteamGridDB game as a small picture (ADR 0100): a `data:` URL of a
+/// PNG that the core made, at most 96 pixels a side for an icon and 480 for a hero. The core loads
+/// at most 4 at once, the ones that were asked for last first, in a pace that the source allows,
+/// so an answer can take long. `request` is a number that the page chose for one search or one
+/// dialog, for `assets_sgdb_previews_cancel`. It must not be used again after a cancel.
+#[tauri::command]
+pub(crate) async fn assets_sgdb_preview(
+    core: State<'_, Core>,
+    request: u64,
+    sgdb_id: u64,
+    kind: ImageKind,
+) -> IpcResult<SgdbPreview> {
+    ipc(core.assets().sgdb_preview(request, sgdb_id, kind).await)
+}
+
+/// The icons or heroes of a SteamGridDB game to choose from: their IDs and sizes, best first, at
+/// most 30.
+#[tauri::command]
+pub(crate) async fn assets_sgdb_choices(
+    core: State<'_, Core>,
+    sgdb_id: u64,
+    kind: ImageKind,
+) -> IpcResult<Vec<SgdbChoice>> {
+    ipc(core.assets().sgdb_choices(sgdb_id, kind).await)
+}
+
+/// One of the images of `assets_sgdb_choices` as a small picture, as `assets_sgdb_preview` gives
+/// the best one.
+#[tauri::command]
+pub(crate) async fn assets_sgdb_choice_preview(
+    core: State<'_, Core>,
+    request: u64,
+    sgdb_id: u64,
+    asset_id: u64,
+    kind: ImageKind,
+) -> IpcResult<SgdbPreview> {
+    ipc(core
+        .assets()
+        .sgdb_choice_preview(request, sgdb_id, asset_id, kind)
+        .await)
+}
+
+/// Cancels the previews of a request: the ones that wait and the ones that load answer
+/// `cancelled`.
+#[tauri::command]
+pub(crate) async fn assets_sgdb_previews_cancel(
+    core: State<'_, Core>,
+    request: u64,
+) -> IpcResult<()> {
+    core.assets().sgdb_previews_cancel(request);
+    Ok(())
+}
+
+/// Makes one of the images of `assets_sgdb_choices` the game's icon or hero, and marks it as
+/// picked. The page names the asset by its ID only, and the core takes it only from its own list
+/// for the game's SteamGridDB match.
+#[tauri::command]
+pub(crate) async fn assets_sgdb_choose(
+    core: State<'_, Core>,
+    game_id: GameId,
+    kind: ImageKind,
+    asset_id: u64,
+) -> IpcResult<GameDetail> {
+    ipc(core.assets().sgdb_choose(game_id, kind, asset_id).await)?;
+    ipc(core.games().get(game_id).await)
+}
+
+/// **Use the best-rated image**: the best SteamGridDB image of the kind, and the pick is dropped,
+/// so later refreshes change the image again. If it fails, the image and the pick stay.
+#[tauri::command]
+pub(crate) async fn assets_use_best(
+    core: State<'_, Core>,
+    game_id: GameId,
+    kind: ImageKind,
+) -> IpcResult<GameDetail> {
+    ipc(core.assets().use_best(game_id, kind).await)?;
+    ipc(core.games().get(game_id).await)
 }
 
 /// Sets the game's SteamGridDB ID from the user's explicit pick, or removes it with `null`. It is

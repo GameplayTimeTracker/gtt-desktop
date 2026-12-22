@@ -148,7 +148,9 @@ pub(crate) async fn apply(
                  imported_seconds = excluded.imported_seconds, legacy_key = excluded.legacy_key,
                  is_deleted = excluded.is_deleted, added_by_id = excluded.added_by_id,
                  created_at = excluded.created_at, updated_at = excluded.updated_at,
-                 icon_path = NULL, hero_path = NULL, icon_source = NULL",
+                 icon_path = NULL, hero_path = NULL, icon_source = NULL,
+                 icon_sgdb_asset_id = NULL, icon_picked = 0,
+                 hero_sgdb_asset_id = NULL, hero_picked = 0",
         )
         .bind(game.id)
         .bind(&game.name)
