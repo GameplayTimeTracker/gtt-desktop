@@ -19,8 +19,9 @@ and then pairing with a GTT Cloud server and session sync (M6). The record of ea
 Left open from those milestones:
 
 - **The 3.0.0 release is not published.** The release notes and the [import guide](docs/guides/import-from-v2.md)
-  are written, and the release workflow has not run yet ([release checklist](docs/release/README.md)). It waits for D3, so that users first see the redesigned look ([ADR 0092]), and for D4, the features from the redesign
-  review ([ADR 0093]).
+  are written, and the release workflow has not run yet ([release checklist](docs/release/README.md)). The
+  redesign (D3) is built ([ADR 0092]); the release now waits for D4, the features from the redesign review
+  ([ADR 0093]).
 - The Windows code paths are tested only by CI or not at all: junctions and reparse points, handle-based deletes, the
   NSIS installer and its update, the Windows Credential Manager with a refresh token, and the native dialogs and the
   browser opening on Windows.
@@ -113,22 +114,6 @@ for a timed private session beyond the 5-minute margin, and SGDB images through 
 **Needs:** nothing. The server's web UI follows in S4, which pins the `@gtt/ui` commit of this milestone. The decisions
 are [ADR 0092] and the agreed list is [ADR 0093].
 
-- **Done:** the visual audit. Screenshots of every page of the desktop (28 states) and of the web UI (57 states) in
-  both built-in themes, and a list of 43 findings. The owner's answer is [ADR 0093]: only its sections 2 and 3 are
-  built here.
-- **Done:** the shared base. New Dark and Light themes (the tokens gain `link` and `input` and lose the footer), the
-  shared styles (switches, a segmented control, tags, dashed disabled buttons, tooltips, modals, empty states), the
-  shared components in `@gtt/ui/components`, 36 new icons and a first logo mark, the bundled Inter font, the
-  component gallery, and the Playwright tests of every page: CI opens each page in Dark and Light, and
-  `scripts/screenshots.sh` compares the pictures locally ([ADR 0094]).
-- **Done:** the desktop pages ([ADR 0093] § 3):
-  - The library: outlined Stats and Settings, a primary Play, aligned stats columns, one letter tile, longer hero
-    fades, the import offer as a panel, and the cloud warning as an icon.
-  - The game page and Settings: a section navigation, short lists with a "+", icon buttons, switches, (i) help, and
-    every confirmation in the modal.
-  - Settings: live theme and layout previews ([ADR 0095]), and the picture parts.
-  - The dialogs: one modal look, with icons in the titles.
-  - Stats: a segmented range control, an empty state, and weekly bars for a year.
 - Look and layout only: the tokens, type, spacing, the shared component classes and the icons in `@gtt/ui`, and the
   layout and navigation of the desktop's pages. No new feature and no new flow.
 - Redesigned built-in Dark and Light themes, shared with the web UI. The token list may change; the theme editor and the
@@ -136,6 +121,21 @@ are [ADR 0092] and the agreed list is [ADR 0093].
 - Playwright screenshot tests of every desktop page in Dark and Light, with a mocked core. No picture is committed:
   CI opens every page, and only a local run compares pictures ([ADR 0094]). New pages and dialogs get their tests as
   they are redesigned.
+
+**Done.** The visual audit came first: screenshots of every page of the desktop (28 states) and of the web UI (57
+states) in both built-in themes, and a list of 43 findings. The owner's answer is [ADR 0093], and D3 builds its
+sections 2 and 3. The shared base: new Dark and Light themes (the tokens gain `link` and `input` and lose the footer),
+the shared styles (switches, a segmented control, tags, dashed disabled buttons, tooltips, modals, empty states), the
+shared components in `@gtt/ui/components`, 36 new icons and a first logo mark, the bundled Inter font, the component
+gallery, and the Playwright tests of every page ([ADR 0094]). The library: outlined Stats and Settings, a primary Play,
+aligned stats columns, one letter tile, longer hero fades, the import offer as a panel, and the cloud warning as an
+icon. The game page and Settings: a section navigation, short lists with a "+", icon buttons, switches, (i) help, and
+the confirmation modal, while the core keeps its native dialogs. Settings also has live theme and layout previews
+([ADR 0095]) and the shared picture parts. The dialogs have one modal look, with icons in the titles, and Stats has a
+segmented range control, an empty state and weekly bars for a year. Not tested: the redesigned pages in the real
+webviews (WebKitGTK and WebView2; the screenshot tests use Chromium with a fake core), a screen reader on the new
+components, and custom themes beyond the contrast pairs of the built-in ones. CI catches a page that breaks, but not a
+visual change that nobody meant ([ADR 0094]).
 
 ## D4: The features from the redesign review
 
