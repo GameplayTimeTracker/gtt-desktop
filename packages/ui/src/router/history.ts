@@ -1,4 +1,5 @@
 // History adapters. Paths here are router paths: encoded, starting with `/`, without the base.
+import { scrollPosition } from './scroll.ts'
 
 export interface RouterHistory {
   /** The current path. */
@@ -12,8 +13,8 @@ export interface RouterHistory {
   /** Called after each back/forward step. */
   listen(onPop: () => void): void
   createHref(path: string): string
-  /** Whether the router leaves the scroll position to the history on back and forward, as with a browser. */
-  readonly restoresScroll: boolean
+  /** The scroll position of each entry that the user left, by its index. The router reads and writes it. */
+  readonly scrolls: (number | null | undefined)[]
 }
 
 /** In-memory entries with back/forward, for the desktop webview, which has no visible URL. */
@@ -34,8 +35,21 @@ export function memoryHistory(initial = '/'): RouterHistory {
     },
     listen: (listener) => listeners.push(listener),
     createHref: (path) => path,
-    restoresScroll: false,
+    scrolls: [],
   }
+}
+
+const SCROLLS_KEY = 'gtt-scroll'
+
+/** The scroll positions that this tab kept when it left the app. */
+function storedScrolls(): RouterHistory['scrolls'] {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(SCROLLS_KEY) ?? '[]')
+    // `null` is a hole of the array.
+    if (Array.isArray(stored) && stored.every((y) => y === null || Number.isFinite(y)))
+      return stored
+  } catch {} // No storage, or no JSON: the pages start at their top.
+  return []
 }
 
 /** The History API, for the cloud web UI. `base` is the path the app is served under (default `/`). */
@@ -43,7 +57,19 @@ export function browserHistory({ base = '/' }: { base?: string } = {}): RouterHi
   const prefix = base.replace(/\/+$/, '')
   const history = window.history
   const position = (): number => (typeof history.state?.pos === 'number' ? history.state.pos : 0)
-  if (typeof history.state?.pos !== 'number') history.replaceState({ pos: 0 }, '')
+  // A page of the app that is no entry of this tab yet has no position, whatever an earlier visit left.
+  const known = typeof history.state?.pos === 'number'
+  if (!known) history.replaceState({ pos: 0 }, '')
+  // The router restores the positions: the browser does it before a page has loaded its data, and cannot wait.
+  history.scrollRestoration = 'manual'
+  const scrolls = known ? storedScrolls() : []
+  // For a reload, and for the way back from another site.
+  window.addEventListener('pagehide', () => {
+    scrolls[position()] = scrollPosition()
+    try {
+      sessionStorage.setItem(SCROLLS_KEY, JSON.stringify(scrolls))
+    } catch {} // No storage: the pages start at their top.
+  })
   return {
     location() {
       const path = window.location.pathname
@@ -56,6 +82,6 @@ export function browserHistory({ base = '/' }: { base?: string } = {}): RouterHi
     go: (delta) => history.go(delta),
     listen: (listener) => window.addEventListener('popstate', () => listener()),
     createHref: (path) => prefix + path,
-    restoresScroll: true,
+    scrolls,
   }
 }

@@ -35,9 +35,10 @@ repository. The server's web UI takes it as a git dependency pinned to a desktop
     non-API paths.
 - **Rendering.** A `<RouterView>` component renders the current route, and `<RouterLink>` renders links.
 - **Scroll position.** A page opened by a link or by code starts at its top. Back and forward return to the position that
-  the page had. `memoryHistory()` has no browser that does this, so the router keeps a position for each entry; while the
-  page loads its data and is still too short, the router tries again for about 2 s, until the user scrolls. With
-  `browserHistory()` the router leaves back and forward to the browser.
+  the page had. The router keeps a position for each entry; while the page loads its data and is still too short, the
+  router tries again for about 2 s, until the user scrolls. `browserHistory()` turns the browser's own restoring off,
+  because it does not wait for the data, and keeps the positions in `sessionStorage` for a reload and for the way back
+  from another site. A move of the focus after a navigation uses `preventScroll`.
 - **Guards.** One async `beforeEach` hook. The cloud web UI uses it for auth and role checks, mirroring the
   server-side checks ([§ Cloud web UI](#cloud-web-ui)). The client-side guard is only a convenience, never the
   security boundary.

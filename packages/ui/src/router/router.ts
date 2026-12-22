@@ -86,8 +86,6 @@ export function createRouter<R extends RouteTable>(options: RouterOptions<R>): R
   let guard: Guard<R> | undefined
   let navId = 0
   let committedPos = history.position()
-  /** The scroll position of each entry that was left, by its index. */
-  const scrolls: number[] = []
   let restoring = false
   let started: Promise<NavigationResult> | undefined
 
@@ -128,13 +126,13 @@ export function createRouter<R extends RouteTable>(options: RouterOptions<R>): R
       throw restore(kind, error)
     }
     const moved = to.path !== state.path
-    scrolls[committedPos] = scrollPosition()
+    if (state.path !== '') history.scrolls[committedPos] = scrollPosition() // Not at the start: no page yet.
     if (kind === 'push' && moved) history.push(to.path)
     else if (kind !== 'pop' || to !== target) history.replace(to.path) // A pop writes only redirects.
     committedPos = history.position()
     Object.assign(state, to)
-    if (moved && !(kind === 'pop' && history.restoresScroll)) {
-      const y = kind === 'pop' ? (scrolls[committedPos] ?? 0) : 0
+    if (moved) {
+      const y = kind === 'pop' ? (history.scrolls[committedPos] ?? 0) : 0
       void scrollPageTo(y, () => id === navId)
     }
     return 'done'

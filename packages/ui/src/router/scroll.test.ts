@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
-import { memoryHistory, type RouterHistory } from './history.ts'
+import { browserHistory, memoryHistory, type RouterHistory } from './history.ts'
 import { createRouter, defineRoutes } from './router.ts'
 
 const page = defineComponent({ render: () => h('p') })
@@ -107,14 +107,36 @@ describe('the scroll position', () => {
     expect(top).toBe(0)
   })
 
-  it('leaves back and forward to a history that restores the position itself', async () => {
-    const router = await setup({ ...memoryHistory(), restoresScroll: true })
+  it('survives a reload in a browser, and is empty for a new visit', async () => {
+    sessionStorage.clear()
+    window.history.replaceState(null, '', '/')
+    const router = await setup(browserHistory())
+    expect(window.history.scrollRestoration).toBe('manual')
     top = 600
     await router.push('game', { id: '1' })
     await vi.waitFor(() => expect(top).toBe(0))
-    top = 70
-    router.back()
-    await frames(3)
-    expect([router.route.path, top]).toEqual(['/', 70])
+    top = 250
+    window.dispatchEvent(new Event('pagehide'))
+
+    // The same entries, in a new document.
+    top = 0
+    const reloaded = browserHistory()
+    expect(reloaded.scrolls).toEqual([600, 250])
+    await setup(reloaded)
+    await vi.waitFor(() => expect(top).toBe(250))
+
+    // An address that the user typed is a new entry without a position.
+    window.history.replaceState(null, '', '/')
+    expect(browserHistory().scrolls).toEqual([])
+  })
+
+  it('ignores a stored value that it did not write', () => {
+    window.history.replaceState({ pos: 0 }, '', '/')
+    for (const text of ['{', '{"0":1}', '["1"]', 'null']) {
+      sessionStorage.setItem('gtt-scroll', text)
+      expect(browserHistory().scrolls).toEqual([])
+    }
+    sessionStorage.setItem('gtt-scroll', '[null,5]')
+    expect(browserHistory().scrolls).toEqual([null, 5])
   })
 })
