@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { applyChartPalette, BUILTIN_PALETTES, PlaytimeChart } from '@gtt/ui/chart'
 import {
   ConfirmDialog,
   EmptyState,
@@ -18,7 +19,8 @@ import PencilIcon from '@gtt/ui/icons/pencil.svg?component'
 import PlusIcon from '@gtt/ui/icons/plus.svg?component'
 import RestoreIcon from '@gtt/ui/icons/restore.svg?component'
 import TrashIcon from '@gtt/ui/icons/trash.svg?component'
-import { ref, type Component } from 'vue'
+import { onMounted, ref, type Component } from 'vue'
+import { chartSamples, type ChartSample } from './chartData'
 
 // See main.ts. Static examples only: nothing here talks to the core.
 const icons = Object.entries(
@@ -34,6 +36,16 @@ const on = ref(true)
 const off = ref(false)
 const choice = ref('merge')
 const dialog = ref<'none' | 'confirm' | 'modal'>('none')
+
+// The chart with each built-in palette, as bars and as lines. `?sample=year` opens it with another range. The palette
+// goes on the box of its charts here; the apps put it on the root, next to the theme.
+const samples = Object.keys(chartSamples) as ChartSample[]
+const asked = new URLSearchParams(window.location.search).get('sample')
+const sample = ref<ChartSample>(samples.find((name) => name === asked) ?? 'month')
+const paletteBoxes = ref<HTMLElement[]>([])
+onMounted(() => {
+  paletteBoxes.value.forEach((box, i) => applyChartPalette(BUILTIN_PALETTES[i]!.colors, box))
+})
 const files = [
   'profiles/slot1.sav',
   'screens/shot_001.png',
@@ -180,6 +192,25 @@ const files = [
     </section>
 
     <section class="panel">
+      <h2>Stats chart</h2>
+      <SegmentedControl
+        v-model="sample"
+        label="Range"
+        :options="samples.map((name) => ({ value: name, label: name }))"
+      />
+      <div v-for="palette in BUILTIN_PALETTES" :key="palette.id" ref="paletteBoxes" class="charts">
+        <h3>{{ palette.name }}</h3>
+        <PlaytimeChart
+          v-for="type in ['bar', 'line'] as const"
+          :key="type"
+          :data="chartSamples[sample]"
+          :type="type"
+          :data-testid="`chart-${palette.name}-${type}`"
+        />
+      </div>
+    </section>
+
+    <section class="panel">
       <h2>Dialogs</h2>
       <div class="form-actions">
         <button type="button" class="btn btn--quiet" @click="dialog = 'confirm'">
@@ -228,6 +259,13 @@ const files = [
 </template>
 
 <style scoped>
+.charts {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  min-width: 0;
+}
+
 .logo {
   --icon-size: 2rem;
   vertical-align: -0.3rem;

@@ -29,13 +29,18 @@ All items here were decided by the lead engineer, with their reasons, unless the
 - The chart is drawn at the width that it has on the page, so its text keeps its size on a phone.
 - **Bars** are stacked, the most played game at the bottom and "Other games" on top. **Lines** are one per game and one
   for "Other games" (the owner's decision). A range with one bucket shows a marker, because a line needs two points.
+  A line is not drawn between two empty buckets. Reason: up to eleven lines would lie on each other on the zero line.
+- **The plot has thin grid lines** in `border`, and no vertical axis line. This replaces "no grid lines" of [ADR 0023].
+  Reason: a bar in the middle of a wide chart is too far from the hours at its left. The grid is decoration, like the
+  border of a panel, so it needs no contrast pair; the labels carry the hours.
 - The legend, the caption with the range and the total, the tooltips and **Show as table** stay as in [ADR 0023]. The
   table has a column for each series.
 
 ### 2. Color is never the only cue
 
 - The legend has the order of the stack, and each entry has the game's name and its time in the range.
-- Each line has its own marker shape, which the legend shows too.
+- Each line has its own marker shape, which the legend shows too. Where the points are close together, only some of them
+  have a marker, but each line has at least one.
 - Segments of a stack are apart by a gap in the panel's color.
 - The tooltip of a mark names its game, its time and its dates.
 
@@ -61,12 +66,14 @@ All items here were decided by the lead engineer, with their reasons, unless the
 
 - **The fill is the palette's color, and its edge is derived.** A pure function, `edgeColor(color, surface)`, keeps the
   hue and moves the lightness until the edge has 3:1 to the panel. Where the fill has 3:1 itself, the edge is the
-  fill. Bars, markers and legend swatches have this edge; a line is drawn in it. Reason: the user sees the color that
+  fill. Bars, markers and legend swatches have this edge; a line is
+  drawn in it, and so is a bar that is too thin for an edge and a fill. Reason: the user sees the color that
   they chose, a pastel stays a pastel on white, and each mark still has a border that can be seen, on every theme, the
   user's own themes too.
 - **The built-in palettes are checked by tests** on `Dark` and `Light`: the edge of every color has 3:1, the fill can be
   told from the panel, and every two colors are apart by a measured distance, also for the common kinds of color
-  blindness. The numbers and the method are in the test and in frontend.md.
+  blindness. The numbers and the method are in the test and in frontend.md. The derived edges of a pastel on white
+  cannot be told apart by color blind people, because 3:1 fixes their lightness; there the marker shapes do it.
 - **An own color gives a warning, and is not refused**, when its fill is hard to tell from the panel of the theme in use,
   or from another color of the palette.
 
@@ -74,8 +81,9 @@ All items here were decided by the lead engineer, with their reasons, unless the
 
 - **The picture is drawn from the same scene** on a canvas, with the colors that the page has at that moment, at twice
   the size of the chart on the screen. It holds the range and the total as a title, the chart and the legend, on the
-  panel's color. The font is the page's own Inter, which the code loads before it draws. Reason: a picture made from
-  the SVG would lose the classes and the font, and both painters read one scene, so they cannot drift apart.
+  panel's color. The font is the page's own Inter, which the code loads before it draws. When it does not load,
+  the page gets an error and no picture. Reason: a picture made from the SVG would lose the classes and the font, and
+  both painters read one scene, so they cannot drift apart.
 - **On the desktop** the page sends the PNG's bytes to `stats_chart_save_via_picker`. The core takes at most 16 MiB,
   checks that it is a PNG of at most 8192 pixels a side, decodes it with the limits of the image pipeline and
   encodes it again. Then Rust opens the save dialog, with a name made in Rust from the dates of the range. Reason: a

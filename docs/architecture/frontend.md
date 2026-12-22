@@ -120,7 +120,8 @@ keeps the actual picture and the difference in the app's `test-results/`.
 ### Gallery
 
 The component gallery shows every shared component, class and icon on one page, in Dark (`/gallery.html`) and Light
-(`/gallery.html?scheme=light`). Only the desktop's dev server serves it; the build leaves it out.
+(`/gallery.html?scheme=light`). It has the stats chart with both palettes, as bars and as lines (`?sample=year` for
+another range). Only the desktop's dev server serves it; the build leaves it out.
 
 ## Theming
 
@@ -432,7 +433,7 @@ It shows the all-time totals (`stats_totals`, plus the running clocks) and a dai
   **Next week** and **Today** move through time. A week starts on `stats.week_start`. The page opens on the week that holds today. **Next** and
   **Today** are off while the range holds today, because nothing lies after it. A change of the week start moves the
   week at once.
-- **Dates are civil dates.** The page does all its range arithmetic on `YYYY-MM-DD` dates (`dates.ts`), never on
+- **Dates are civil dates.** The page does all its range arithmetic on `YYYY-MM-DD` dates (`@gtt/ui/chart`), never on
   instants, so month ends, leap years and DST days need no special case. The core splits the sessions at the local
   midnights of the zone that the page sends, which is `Intl.DateTimeFormat().resolvedOptions().timeZone`
   ([ADR 0022]). Today's date comes from the same zone. A zone that the core refuses shows as the core's error.
@@ -449,7 +450,10 @@ It shows the all-time totals (`stats_totals`, plus the running clocks) and a dai
 - **No playtime.** A range with no playtime shows the empty state ("No playtime in …"), not an empty chart
   ([ADR 0093]).
 
-The chart is an SVG that the component renders itself, with no chart library ([ADR 0023]):
+The page still draws its own bar chart (`DailyChart.vue`). The shared chart of
+[§ Stats chart](#stats-chart-gttuichart) replaces it in D4.
+
+This chart is an SVG that the component renders itself, with no chart library ([ADR 0023]):
 
 - Geometry is in SVG attributes, from the pure functions in `stats/layout.ts`. Colors are in classes of the
   component's style block, and every color is a token that the contrast table already covers: bars in
@@ -464,6 +468,91 @@ The chart is an SVG that the component renders itself, with no chart library ([A
   day has a `<title>`, on a column that has no fill but takes the pointer, so a day with a few minutes can be pointed at.
 - **Show as table** (a `<details>`) holds a `<table>` with one row per bar (a day or a week) and a total row: the text alternative,
   and the way to read the data with the keyboard.
+
+## Stats chart (`@gtt/ui/chart`)
+
+`PlaytimeChart` draws the playtime of a range for both apps ([ADR 0099], [ADR 0023]). It takes the answer of the stats
+query ([ADR 0098]) as `ChartData` (times in milliseconds) and the type, `bar` or `line`. It calls no API. It sits on a
+`.panel`.
+
+```mermaid
+flowchart LR
+  data[ChartData] --> scene["chartScene()<br>marks with a role"]
+  scene --> svg["PlaytimeChart.vue<br>SVG with classes"]
+  scene --> canvas["renderChartPng()<br>canvas"]
+  theme[Theme tokens] --> svg
+  palette["applyChartPalette()<br>--chart-*"] --> svg
+  theme --> canvas
+  palette --> canvas
+```
+
+- **One scene, two painters.** `chartScene` is a pure function. It gives lines, texts, bars and markers with their
+  places and a role, never a color. The component and the canvas draw the same outlines in the same order. A test
+  compares the sizes in the style block with the numbers that the canvas uses.
+- **Width.** The chart is drawn at the width that it has on the page (`ResizeObserver`), so its text is 12 px on a
+  phone too. The height is 240, 280 or 320 px, by the width.
+- **Bars** are stacked: the most played game at the bottom, "Other games" on top. The top of a stack is exact. A part
+  that would be thinner than a pixel is one pixel high, and the other parts give it that room. When a bar has fewer
+  pixels than games, the smallest parts are not drawn; the tooltip and the table have them. The parts are 2 px apart,
+  or less where the bars are thin.
+- **Lines** are one per game, on an axis for the highest single time. A line is not drawn between two empty buckets,
+  where it would only hide the zero line. Each line has a marker shape of its own. Where the points are close, a line
+  has markers only here and there, at its highest points. One bucket shows markers only.
+- **Axes.** The y axis counts in whole minutes or hours, with at most five labels, and has thin grid lines. The x axis
+  names days up to 14 days, then the first day of each week, then months or years: as many as fit without touching.
+  Today's label is in the text color, for a chart of days.
+- **Text alternative.** The `<svg>` has `role="img"` and is named by the caption, which has the range and the total. It
+  is not a tab stop. **Show as table** has a row for each bucket and a column for each series. A wide table scrolls in
+  a box that takes the focus.
+- **Tooltips** are `<title>` elements. A column lists its games, and a bar or a point names its game, its time and
+  its dates.
+- **Dates and ranges.** The civil dates, `unitForRange` (day up to 92 days, week up to 731, month above) and
+  `rangeProblem` (no date, wrong order, more than 7320 days) are here too, for both pages.
+
+### Chart as a PNG
+
+`renderChartPng(data, { type, width })`, or `toPng()` of the component, gives the bytes of a PNG: the caption, the chart
+and the legend on the panel's color, with 20 px around them. It is twice the size of the page, and at most 8192 px a
+side. It reads the colors from the custom properties of the page. It loads Inter first, and throws a
+`ChartPictureError` when the font does not load, because a canvas would silently draw with another one. Nothing turns
+the SVG into an image.
+
+### Chart palettes
+
+A palette has ten colors, `#RRGGBB` and no other form. The built-in ones, `Pastel` (the default) and `Vivid`, are in
+`packages/ui/src/chart/palettes.json`. The first color belongs to the most played game of the range.
+
+`applyChartPalette(colors)` writes them on `:root`: `--chart-1` to `--chart-10`, `--chart-other`, and for each the edge
+(`--chart-edge-1` …). It checks every color, and uses `style.setProperty`. It watches the theme's properties on the
+same element, so the edges follow a new theme or a theme preview before the next paint. An app calls it once after
+`applyTheme`, and again when the palette changes.
+
+- **The edge** (`edgeColor`) is the fill when the fill has 3:1 to the panel. Otherwise it is the nearest color of the
+  same hue that has, darker or lighter. A bar, a marker and a legend mark have the fill and the edge. A line has the
+  color of the edge, and so has a bar that is too thin for both.
+- **Distances** are Euclidean in OKLab: 0 is the same color, and black to white is 1. Color blindness is
+  simulated with the matrices of Machado, Oliveira and Fernandes (2009) at full severity.
+
+Only 3:1 comes from a standard (WCAG 1.4.11). The other limits are what a search over ten colors could reach.
+`palettes.test.ts` has them, and this table has what the palettes measure ("Other games" included, the lower number of
+the three kinds of color blindness):
+
+| Check                                               | Limit                | Pastel        | Vivid         |
+|-----------------------------------------------------|----------------------|---------------|---------------|
+| Edge to the panel, `Dark` and `Light`               | contrast 3:1         | 5.0, 3.0      | 3.0, 3.0      |
+| Fill to the panel, `Dark` and `Light`               | 0.11                 | 0.41, 0.12    | 0.31, 0.22    |
+| Every two fills, normal vision                      | 0.085                | 0.089         | 0.154         |
+| Every two fills, color blindness                    | 0.05                 | 0.052         | 0.092         |
+| Neighbors in the stack, normal vision               | 0.12                 | 0.121         | 0.250         |
+| Neighbors in the stack, color blindness             | 0.1                  | 0.103         | 0.222         |
+| Every two edges, normal vision, `Dark` and `Light`  | 0.045                | 0.089, 0.053  | 0.140, 0.106  |
+
+A pastel fill has only about 1.3:1 to a white panel, so its edge does the work there. **The edges of `Pastel` on `Light`
+are not apart for color blind people** (0.009 at the worst pair): all have nearly the same lightness, and only the hue
+is left. The marker shapes, the tooltips and the table tell the lines apart.
+
+`paletteWarnings(colors, theme)` checks the user's own colors. It warns when a fill is under 0.08 from the panel, or
+when two fills are under 0.06 (0.04 for color blindness). It never blocks. The built-in palettes give no warning.
 
 ## Import and export (desktop)
 
@@ -735,6 +824,15 @@ shows "Cannot reach the server" with a **Try again** button.
   | `focusRing`, `progressStart`, `progressEnd` | `background`, `surface`, `cardStart`, `cardEnd`    | 3:1     |
   | `buttonPositive`, `buttonNegative` (marks)  | `background`, `surface`, `input`                   | 3:1     |
 
+  The stats chart draws `text` and `textMuted` on `surface`, and one more pair whose foreground is not a token:
+
+  | Foreground                                  | Background                                         | Minimum |
+  |---------------------------------------------|----------------------------------------------------|---------|
+  | the edge of each chart color (derived)      | `surface`                                          | 3:1     |
+
+  `edgeColor` makes this pair hold on every theme ([§ Chart palettes](#chart-palettes)). The grid lines are in `border`:
+  decoration, like the border of a panel. The hours are read from the labels.
+
   `link` is apart from `button` ([ADR 0093]): a link must be readable on the page, and a button fill must be dark
   enough for its label. One color cannot do both in a dark and a light theme with the same label color.
 
@@ -750,6 +848,8 @@ shows "Cannot reach the server" with a **Try again** button.
   dialog and the Settings section).
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
+- The stats chart never uses color alone: the legend has the order of the stack, each line has a marker shape, the parts
+  of a bar are apart, and the tooltips and the table name each game ([ADR 0099]).
 - Icon-only buttons have an `aria-label`, and a tooltip with the same text (`IconButton`).
 - A modal dialog keeps the focus inside itself, closes on Escape unless a command runs, and gives the focus back to
   the control that opened it (`ModalDialog`, `useModalKeys`).
@@ -792,6 +892,8 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0065]: ../decisions/0065-the-s1-web-ui-saves-trash-retention-and-admin-storage.md
 [ADR 0066]: ../decisions/0066-s1-security-review-decisions.md
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
+[ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
+[ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
 [ADR 0078]: ../decisions/0078-the-s2-web-ui.md
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
 [ADR 0096]: ../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md

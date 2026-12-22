@@ -6,6 +6,8 @@
     "./router": "./src/router/index.ts",
     "./theme": "./src/theme/index.ts",
     "./components": "./src/components/index.ts",
+    "./chart": "./src/chart/index.ts",
+    "./chart/dates": "./src/chart/dates.ts",
     "./build/no-raw-html": "./build/no-raw-html.ts",
     "./theme/base.css": "./src/theme/base.css",
     "./styles/*": "./src/styles/*",
