@@ -106,11 +106,15 @@ on every system and the screenshot tests show what users see ([ADR 0093]). One v
 loads, so the app runs unchanged. The data is in `e2e/fixtures.ts`: invented games, generated placeholder art and a
 fixed clock. A test fails when the page logs an error, such as a command that the fake does not answer.
 
-No picture is in the repository. CI runs the tests without comparing pictures. `scripts/screenshots.sh` (Docker)
-runs them in Microsoft's Playwright container, whose tag follows the `@playwright/test` version, and compares each page
-with the picture in the ignored folder `apps/desktop/e2e/__screenshots__`. Take the pictures with
-`scripts/screenshots.sh --update` before a change to a page, and compare after it; a failure keeps the actual picture
-and the difference in `apps/desktop/test-results/`.
+`apps/cloud-web/e2e/screens.spec.ts` does the same for the web UI, with a fake API (`e2e/fake-api.ts`) that answers the
+page's requests. It also opens the pages at a phone's width, and a few at the width where the header shows only icons.
+These tests also fail when a page scrolls sideways.
+
+No picture is in the repositories. CI runs the tests without comparing pictures. In each repository,
+`scripts/screenshots.sh` (Docker) runs them in Microsoft's Playwright container, whose tag follows the
+`@playwright/test` version, and compares each page with the picture in the app's ignored folder `e2e/__screenshots__`.
+Take the pictures with `scripts/screenshots.sh --update` before a change to a page, and compare after it; a failure
+keeps the actual picture and the difference in the app's `test-results/`.
 
 ### Gallery
 
@@ -528,15 +532,38 @@ flowchart TD
 ## Cloud web UI
 
 `apps/cloud-web` is the server's web UI ([cloud.md § Web UI](cloud.md#web-ui), [ADR 0041]). It uses `@gtt/ui`: the
-router with `browserHistory()`, the theme tokens and CSS (one fixed theme), the icons and the raw HTML check. A
-component that `apps/desktop` already has (a button, a dialog, a form field) moves into `@gtt/ui` when the move is
-clean; otherwise the web UI has a minimal one of its own.
+router with `browserHistory()`, the theme tokens and CSS, the icons, the shared components and the raw HTML check. It
+shows the built-in Dark or Light theme, as the browser's `prefers-color-scheme` says. A component that `apps/desktop`
+already has (a button, a dialog, a form field) moves into `@gtt/ui` when the move is clean; otherwise the web UI has a
+minimal one of its own.
 
 The desktop has no Vue button or form-field component: its buttons, form fields, messages, panels and rows are CSS
 classes. Those classes live in `packages/ui/src/styles/components.css` (`@gtt/ui/styles/components.css`), and both apps
-import them. The desktop keeps only its page layout in `apps/desktop/src/styles/app.css`. The web UI adds its own small
-components for what the desktop does not have (`FormField`, `TextField`, `StatusMessage`). `useModalKeys` and the other
-desktop components stay in the desktop: the web UI has no modal dialog yet, and `LinkButton` calls the desktop's IPC.
+import them. Each app keeps only its page layout in its own `src/styles/app.css`. The web UI adds its own small
+components for what the desktop does not have (`FormField`, `TextField`, `StatusMessage`).
+
+### Layout ([ADR 0093] § 4)
+
+- **Header** (`AppHeader.vue`). The logo mark, the nav items (`navItems.ts`), the user's picture and **Log out**. A nav
+  item is a button with an icon. The page's section is marked, also on a page below it, such as a game's saves; the
+  mark does not change the width of an item.
+
+  | Window width     | What the header shows                                                            |
+  |------------------|----------------------------------------------------------------------------------|
+  | 78 rem and more  | Each item with its icon and its name                                             |
+  | 48 to 78 rem     | Only the icons; the name is a tooltip                                            |
+  | Less than 48 rem | The logo and a menu button. It opens a side bar (`SideMenu.vue`) with every item |
+
+- **Hiding.** The header slides out on a scroll down and comes back on a scroll up, on a new page, and when something
+  in it gets the focus (`useHideOnScroll`). The slide follows reduced motion.
+- **Pages.** Every page of a logged-in user has one width. `.page-head` holds the title, with the page's links and
+  buttons at the right. Tables sit in panels.
+- **Phone widths.** A table with many columns (`.table--stack`) becomes a list: a row is a block, and each cell is a
+  line with the name of its column, from `data-label`. A picture of the history shows its buttons behind a chevron.
+  No page scrolls sideways.
+- **Touch.** A device without hover shows no tooltips, because a tip would stay open after a tap.
+- **Confirmations** ask in `ConfirmDialog`. A dialog with a field (deleting a user, resetting a password, unlocking a
+  user's saves) is a `ModalDialog` that starts on the field.
 
 ### Pages (M5)
 
@@ -568,7 +595,7 @@ decides itself where a visitor who is not logged in goes.
 | Game     | `/games/:id`       | The totals with the breakdown by source (tracked, manual, imported), and the game's sessions |
 | Sessions | `/sessions`        | All sessions, newest first, paged, with a game filter                                     |
 | Stats    | `/stats`           | A range of 7, 30 or 90 days, a stacked daily chart (the SVG of [ADR 0023]) with its table, and the totals per game |
-| Devices  | `/devices`         | The devices: rename, the upload and download toggles (stored in M6, enforced by the server since M7), and **Revoke** with a confirmation in the page |
+| Devices  | `/devices`         | The devices: rename, the upload and download toggles (stored in M6, enforced by the server since M7), and **Revoke** with a confirmation |
 | Consent  | `/oauth/authorize` | "Connect <device name>?" for desktop pairing                                              |
 
 - **Time zone.** The stats and totals requests send the browser's IANA zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`)
