@@ -514,6 +514,9 @@ fn the_confirmation_shows_counts_and_never_a_name() {
             .contains("backup of the database is made first")
     );
 
+    // A merge deletes no image.
+    assert!(!request.message.contains("hero images"));
+
     summary.mode = ImportMode::Replace;
     summary.deleted = Some(DeletedCounts {
         games: 7,
@@ -523,7 +526,16 @@ fn the_confirmation_shows_counts_and_never_a_name() {
     let request = confirm_request(&summary, &Review::default());
     assert_eq!(request.approve, "Replace");
     assert!(request.title.contains("Replace all data"));
-    assert!(request.message.contains("ALL games, sessions"));
+    assert!(
+        request
+            .message
+            .contains("ALL games with their icons and hero images, sessions")
+    );
+    assert!(
+        request
+            .message
+            .contains("does NOT contain the icons and hero images")
+    );
     assert!(request.message.contains("Deleted: 7 games, 70 sessions"));
     assert!(
         request

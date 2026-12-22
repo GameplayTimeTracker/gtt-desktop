@@ -25,9 +25,22 @@
 //! refresh token is stored before the new access token is used. A `401` sets `needs_reauth` and
 //! deletes the stored token.
 //!
+//! **A token goes only to the address that issued it** ([ADR 0102]). **Change address** keeps the
+//! account's ID, so the ID says nothing about the address of a token:
+//!
+//! - The access token is kept with its address, and [`Cloud::access_token`] returns both from the
+//!   same place, while the account is still there.
+//! - A pairing changes the address and the refresh token under the refresh lock, and deletes the
+//!   old refresh token before it stores the new address. So a refresh reads an address and a token
+//!   that belong together, also after a crash between the two writes.
+//! - The token writes share one more lock (`pair_lock`), which is never held over a call. The answer
+//!   to a refresh counts only while the account is active at the same address: it cannot bring a
+//!   token back that **Disconnect** or **Forget server** deleted meanwhile.
+//!
 //! [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 //! [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
+//! [ADR 0102]: ../../../../docs/decisions/0102-d4-security-review-and-implementation-details.md
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -229,9 +242,10 @@ pub struct CloudStatus {
     pub cloud_backups_prompt: bool,
 }
 
-/// The access token in memory.
+/// The access token in memory, with the account and the address that it is for.
 struct AccessToken {
     account: CloudAccountId,
+    server: ServerUrl,
     token: SecretToken,
     expires_at: Instant,
 }
@@ -284,8 +298,11 @@ pub(super) struct Inner {
     client: CloudClient,
     timing: Timing,
     session: Mutex<Session>,
-    /// One refresh at a time.
+    /// One refresh at a time, and no pairing is stored meanwhile. A refresh holds it over its calls.
     refresh_lock: tokio::sync::Mutex<()>,
+    /// Held for each change of the account's status or address together with its tokens. Taken
+    /// after `refresh_lock`, and never held over a call.
+    pair_lock: tokio::sync::Mutex<()>,
     pairing: Mutex<Pairing>,
     /// The jitter of the sync backoff.
     jitter: Arc<dyn Jitter>,
@@ -368,6 +385,7 @@ impl Cloud {
                 timing,
                 session: Mutex::default(),
                 refresh_lock: tokio::sync::Mutex::new(()),
+                pair_lock: tokio::sync::Mutex::new(()),
                 pairing: Mutex::default(),
                 jitter,
                 sync: SyncShared::default(),
@@ -788,12 +806,26 @@ impl Cloud {
                 Ok(outcome)
             }
             Some(existing) => {
-                self.store_pairing(None, Some(existing.id), &account, tokens, prepared.flags)
-                    .await
+                self.store_pairing(
+                    None,
+                    Some(existing.id),
+                    &prepared.server,
+                    &account,
+                    tokens,
+                    prepared.flags,
+                )
+                .await
             }
             None => {
-                self.store_pairing(None, None, &account, tokens, prepared.flags)
-                    .await
+                self.store_pairing(
+                    None,
+                    None,
+                    &prepared.server,
+                    &account,
+                    tokens,
+                    prepared.flags,
+                )
+                .await
             }
         }
     }
@@ -832,6 +864,7 @@ impl Cloud {
         self.store_pairing(
             Some(pending.old_account),
             None,
+            &pending.server,
             &pending.account,
             pending.tokens,
             pending.flags,
@@ -844,10 +877,14 @@ impl Cloud {
     /// (`save_storage` turns cloud backups on the first time, [`accounts::record_save_storage`];
     /// [`accounts::record_server_flags`]), and queues
     /// the games to resolve. Then stores the refresh token, and keeps the access token in memory.
+    /// `server` issued the tokens, and is the address in `account`.
+    ///
+    /// The tokens of the old pairing go first: none is left to go with the new address.
     async fn store_pairing(
         &self,
         replace: Option<CloudAccountId>,
         update: Option<CloudAccountId>,
+        server: &ServerUrl,
         account: &NewCloudAccount,
         tokens: TokenResponse,
         flags: ServerFlags,
@@ -857,6 +894,17 @@ impl Cloud {
         // succession revoked its token) must not mark the new pairing `needs_reauth` and delete
         // its token. A refresh that waits for this lock sees the new generation and stops.
         let _no_refresh = self.inner.refresh_lock.lock().await;
+        let _pair = self.inner.pair_lock.lock().await;
+        self.clear_access();
+        if let Some(id) = update {
+            // A crash after the transaction would leave the old token next to the new address. If
+            // the transaction fails, the account needs a new pairing: the server revoked the old
+            // device anyway when it is the same one.
+            self.inner
+                .secrets
+                .clear(SecretName::CloudRefresh(id))
+                .await?;
+        }
         let now = db::now();
         let local_user_id = self.inner.local_user_id;
         let stored = crate::games::write_tx(&self.inner.pool, async |conn| {
@@ -925,7 +973,7 @@ impl Cloud {
             self.emit_changed().await;
             return Err(error);
         }
-        self.set_access(id, &tokens);
+        self.set_access(id, server, &tokens);
         tracing::info!(%id, queued, "paired with the server");
         // A pairing checked the versions: a pause or a backoff of the old pairing is over.
         self.inner.sync.reset();
@@ -934,10 +982,11 @@ impl Cloud {
         Ok(ConnectOutcome::Connected)
     }
 
-    fn set_access(&self, account: CloudAccountId, tokens: &TokenResponse) {
+    fn set_access(&self, account: CloudAccountId, server: &ServerUrl, tokens: &TokenResponse) {
         let mut session = self.session();
         session.access = Some(AccessToken {
             account,
+            server: server.clone(),
             token: tokens.access_token.clone(),
             expires_at: Instant::now() + Duration::from_secs(u64::from(tokens.expires_in)),
         });
@@ -990,6 +1039,7 @@ impl Cloud {
                 }
             }
         }
+        let pair = self.inner.pair_lock.lock().await;
         {
             let mut conn = self.inner.pool.acquire().await?;
             accounts::set_status(
@@ -1006,6 +1056,7 @@ impl Cloud {
             .secrets
             .clear(SecretName::CloudRefresh(account.id))
             .await;
+        drop(pair);
         tracing::info!(id = %account.id, "disconnected from the server");
         self.emit_changed().await;
         cleared
@@ -1033,6 +1084,7 @@ impl Cloud {
         if confirmer.confirm(&request).await != Confirmation::Approved {
             return Ok(ForgetOutcome::Declined);
         }
+        let pair = self.inner.pair_lock.lock().await;
         // The account may have changed while the dialog was open.
         let Some(current) = self.current().await? else {
             return Err(CloudFailure::NoAccount.into());
@@ -1057,6 +1109,7 @@ impl Cloud {
             .secrets
             .clear(SecretName::CloudRefresh(account.id))
             .await;
+        drop(pair);
         tracing::info!(id = %account.id, "forgot the server");
         self.emit_changed().await;
         cleared.map(|()| ForgetOutcome::Forgotten)
@@ -1159,23 +1212,26 @@ impl Cloud {
 
     // Tokens.
 
-    /// The stored address and a usable access token of the active account: the one in memory,
-    /// or a new one from [`refresh`](Self::refresh) when it is missing or expires within a
-    /// minute.
+    /// A usable access token of the active account with the address that issued it: the one in
+    /// memory, or a new one from [`refresh`](Self::refresh) when it is missing or expires within a
+    /// minute. Send the token to this address only.
     ///
     /// # Errors
     ///
     /// As [`refresh`](Self::refresh).
     pub(crate) async fn access_token(&self) -> CoreResult<(ServerUrl, SecretToken)> {
-        let account = self.require_account().await?;
-        let server = ServerUrl::from_stored(&account.server_url)?;
-        if let Some(token) = self.fresh_access(account.id) {
-            return Ok((server, token));
+        if let Some(access) = self.fresh_access().await? {
+            return Ok(access);
         }
-        self.refresh().await?;
-        self.fresh_access(account.id)
-            .map(|token| (server, token))
-            .ok_or_else(|| CloudFailure::NotConnected.into())
+        // Twice: a pairing that waited for the refresh may replace its token at once. The second
+        // refresh then waits for that pairing and makes no call.
+        for _ in 0..2 {
+            self.refresh().await?;
+            if let Some(access) = self.fresh_access().await? {
+                return Ok(access);
+            }
+        }
+        Err(CloudFailure::NotConnected.into())
     }
 
     /// [`access_token`](Self::access_token), but only while the account is at `server` (`None`:
@@ -1201,21 +1257,29 @@ impl Cloud {
         self.inner.reach.pairings()
     }
 
-    fn fresh_access(&self, account: CloudAccountId) -> Option<SecretToken> {
+    /// The access token in memory with its address, while the account is at that address and the
+    /// token does not expire soon.
+    async fn fresh_access(&self) -> CoreResult<Option<(ServerUrl, SecretToken)>> {
+        let account = self.require_account().await?;
         let margin = self.inner.timing.access_margin;
-        self.session()
+        Ok(self
+            .session()
             .access
             .as_ref()
-            .filter(|a| a.account == account && a.expires_at > Instant::now() + margin)
-            .map(|a| a.token.clone())
+            .filter(|a| {
+                a.account == account.id
+                    && a.server.as_str() == account.server_url
+                    && a.expires_at > Instant::now() + margin
+            })
+            .map(|a| (a.server.clone(), a.token.clone())))
     }
 
     /// Gets a new token pair with the stored refresh token (see the module documentation).
     ///
     /// # Errors
     ///
-    /// - `cloud.no_account`, `cloud.not_connected` (disconnected), `cloud.needs_reauth` (the
-    ///   account needs a new pairing, or the server refused the token now)
+    /// - `cloud.no_account`, `cloud.not_connected` (disconnected, also while the refresh ran),
+    ///   `cloud.needs_reauth` (the account needs a new pairing, or the server refused the token now)
     /// - `cloud.unreachable` after 2 minutes of network errors; `cloud.server_error`,
     ///   `cloud.bad_response`
     /// - the secrets errors, when the new refresh token cannot be stored (the new access token is
@@ -1241,8 +1305,7 @@ impl Cloud {
             .await?
         else {
             tracing::warn!("the cloud token is missing from the credential store");
-            self.mark_needs_reauth(account.id).await;
-            return Err(CloudFailure::NeedsReauth.into());
+            return Err(self.refused(account.id, &server).await);
         };
         let request = TokenRequest::RefreshToken {
             client_id: protocol::CLIENT_ID.to_owned(),
@@ -1268,13 +1331,17 @@ impl Cloud {
                 }
                 Err(error) if error.has_status(401) => {
                     tracing::warn!(?error, "the server refused the refresh token");
-                    self.mark_needs_reauth(account.id).await;
-                    return Err(CloudFailure::NeedsReauth.into());
+                    return Err(self.refused(account.id, &server).await);
                 }
                 Err(error) => return Err(error.into()),
             }
         };
         check_tokens(&tokens)?;
+        let _pair = self.inner.pair_lock.lock().await;
+        if !self.is_active_at(account.id, &server).await? {
+            tracing::info!("the account was disconnected during a refresh; its answer is dropped");
+            return Err(CloudFailure::NotConnected.into());
+        }
         // The new refresh token is stored before the new access token is used: a crash after
         // this point still holds a working pair.
         self.inner
@@ -1284,12 +1351,35 @@ impl Cloud {
                 SecretKey::cloud_token(tokens.refresh_token.expose())?,
             )
             .await?;
-        self.set_access(account.id, &tokens);
+        self.set_access(account.id, &server, &tokens);
         tracing::debug!("cloud tokens refreshed");
         Ok(())
     }
 
-    /// The server refused the token: `needs_reauth`, the stored token deleted, an event.
+    /// Whether `account` is still the active account, at `server`. Call it with `pair_lock` held.
+    async fn is_active_at(&self, account: CloudAccountId, server: &ServerUrl) -> CoreResult<bool> {
+        Ok(self.current().await?.is_some_and(|current| {
+            current.id == account
+                && current.server_url == server.as_str()
+                && current.status == AccountStatus::Active
+        }))
+    }
+
+    /// `server` refused the refresh token of `account`, or there is none: the account needs a new
+    /// pairing, unless the user disconnected or forgot it meanwhile. Returns the error to answer.
+    async fn refused(&self, account: CloudAccountId, server: &ServerUrl) -> CoreError {
+        let _pair = self.inner.pair_lock.lock().await;
+        match self.is_active_at(account, server).await {
+            Ok(true) => {
+                self.mark_needs_reauth(account).await;
+                CloudFailure::NeedsReauth.into()
+            }
+            Ok(false) => CloudFailure::NotConnected.into(),
+            Err(error) => error,
+        }
+    }
+
+    /// `needs_reauth`, the stored token deleted, an event.
     async fn mark_needs_reauth(&self, account: CloudAccountId) {
         self.clear_access();
         let marked = async {

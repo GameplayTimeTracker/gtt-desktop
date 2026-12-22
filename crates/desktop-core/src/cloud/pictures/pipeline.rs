@@ -34,7 +34,7 @@ use protocol::{PICTURE_MAX_BYTES, PICTURE_MAX_SIDE, PICTURE_SVG_MAX_BYTES, Pictu
 use serde::{Deserialize, Serialize};
 
 use super::svg::Svg;
-use crate::assets::decode::{encode_png, limits};
+use crate::assets::decode::{MAX_DIMENSION, encode_png, limits};
 use crate::error::{CloudFailure, CoreError, CoreResult, PictureFailure};
 
 /// The longest side of the crop step's preview.
@@ -285,7 +285,7 @@ pub fn decode_raster(bytes: &[u8], format: PictureFormat) -> CoreResult<DynamicI
     decode_with(
         bytes,
         image_format,
-        &limits(),
+        &limits(MAX_DIMENSION),
         |width, height| {
             check_side(width)?;
             check_side(height)
@@ -445,7 +445,7 @@ pub fn decode_download(content_type: Option<&str>, bytes: &[u8]) -> CoreResult<R
         tracing::warn!("the server sent a picture that is not a small WebP");
         return Err(bad_response());
     }
-    let mut download_limits = limits();
+    let mut download_limits = limits(MAX_DIMENSION);
     download_limits.max_image_width = Some(MAX_DOWNLOAD_SIDE);
     download_limits.max_image_height = Some(MAX_DOWNLOAD_SIDE);
     let image = decode_with(

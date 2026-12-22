@@ -1108,6 +1108,16 @@ impl Backups {
             .await
     }
 
+    /// Fails with `backups.unsafe_path` when the game's save folder is no longer `save_path`.
+    async fn same_save_path(&self, game_id: GameId, save_path: &str) -> CoreResult<()> {
+        let (_, config) = self.game_and_config(game_id).await?;
+        if config.save_path != save_path {
+            tracing::warn!(%game_id, "the save folder changed during a restore; nothing written");
+            return Err(BackupFailure::UnsafePath.into());
+        }
+        Ok(())
+    }
+
     async fn restore_from<C: BackupConfirmer>(
         &self,
         snapshot_id: SnapshotId,
@@ -1157,11 +1167,17 @@ impl Backups {
             })
             .await?
         };
+        // The `pre_restore` snapshot reads the folder of the config. It must be the folder that
+        // the restore writes to, or it is no undo: an import can change it while the dialog is open.
+        self.same_save_path(game_id, &save_path).await?;
         let pre_restore = self
             .snapshot_pre_restore(&guard, game_id)
             .await?
             .map(|created| created.snapshot.id);
         let undo = |error| with_undo(error, pre_restore);
+        self.same_save_path(game_id, &save_path)
+            .await
+            .map_err(undo)?;
         check_rows(&rows).map_err(undo)?;
 
         // Only the files that the `pre_restore` snapshot holds are deleted.

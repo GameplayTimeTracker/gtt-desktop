@@ -1,7 +1,8 @@
 # 0100: SteamGridDB previews through the core, an image cache by asset ID, and images that the user picked
 
 **Status:** Accepted (2026-12-22). Amends [ADR 0020] (a refresh and the user's images) and [ADR 0090] (SGDB images
-through the proxy).
+through the proxy). Amended by [ADR 0102](0102-d4-security-review-and-implementation-details.md) (one
+decode at a time, and the pace of the calls).
 
 ## Context
 

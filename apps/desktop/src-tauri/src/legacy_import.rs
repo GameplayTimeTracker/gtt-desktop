@@ -12,8 +12,9 @@
 //!    the page cannot trigger this dialog on its own.
 //!
 //! The import command holds the one native-dialog slot (`crate::picker::begin`) from its start to
-//! the shortcut dialog, so one import runs at a time, and no picker or other confirmation opens
-//! over its dialogs. A command that cannot claim the slot is declined without a dialog.
+//! the shortcut dialog, so no picker or other confirmation opens over its dialogs, and the core's
+//! turn ([`TransferTurn`]) until the data is written, so it never runs next to another import or an
+//! export. A command that cannot claim both is declined without a dialog.
 //!
 //! [ADR 0027]: ../../../../docs/decisions/0027-v2-importer-in-m3.md
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
@@ -21,6 +22,7 @@
 use desktop_core::Core;
 use desktop_core::error::CoreResult;
 use desktop_core::legacy::{LegacyImportOutcome, LegacyPlan, ShortcutOutcome};
+use desktop_core::transfer::TransferTurn;
 use tauri::{WebviewWindow, Wry};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -49,6 +51,7 @@ pub(crate) async fn run(
     window: &WebviewWindow<Wry>,
     core: &Core,
     plan: LegacyPlan,
+    turn: TransferTurn,
     _slot: &crate::picker::OpenGuard,
 ) -> CoreResult<LegacyImportOutcome> {
     let (title, text) = plan.confirm_text();
@@ -65,7 +68,7 @@ pub(crate) async fn run(
         tracing::info!("the v2 import was declined");
         return Ok(LegacyImportOutcome::Declined);
     }
-    let summary = core.legacy().apply(plan).await?;
+    let summary = core.legacy().apply(plan, turn).await?;
     let startup_shortcut = offer_shortcut_delete(window).await;
     Ok(LegacyImportOutcome::Imported {
         summary,

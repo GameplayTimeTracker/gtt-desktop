@@ -1,6 +1,7 @@
 # 0098: Stats over long ranges: buckets of days, weeks or months, the split per game with the top 10, and the same rules on the desktop and the server
 
 **Status:** Accepted (2026-12-22). Amends [ADR 0022] (the 366-day cap) and [ADR 0048] (the answer of the daily stats).
+Amended by [ADR 0102](0102-d4-security-review-and-implementation-details.md) (at most half of the connection pool).
 
 ## Context
 

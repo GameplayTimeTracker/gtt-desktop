@@ -33,10 +33,10 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0025 | [Manual sessions, the overlap rule, and deleting sessions](0025-manual-sessions-and-session-deletion.md) | Accepted, amended by 0047 |
 | 0026 | [Database backups: `VACUUM INTO` a private temporary file, then rename; at most one a day, on exit](0026-database-backup.md) | Accepted |
 | 0027 | [The v2 importer in M3: no save paths, no images, checked paths, and a library banner instead of a wizard](0027-v2-importer-in-m3.md) | Accepted |
-| 0028 | [Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations](0028-save-snapshots-and-restore.md) | Accepted, amended by 0050 and 0052 |
+| 0028 | [Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations](0028-save-snapshots-and-restore.md) | Accepted, amended by 0050, 0052 and 0102 |
 | 0029 | [Retention is a pure function over each game's snapshots; garbage collection runs under the root lock](0029-retention-and-blob-garbage-collection.md) | Accepted, amended by 0097 |
 | 0030 | [The backups root is internal state, changed only through a folder picker that moves the blob store](0030-the-backups-root-and-moving-it.md) | Accepted, amended by 0052 |
-| 0031 | [Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write](0031-export-format-version-2-and-the-import-review.md) | Accepted, amended by 0101 |
+| 0031 | [Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write](0031-export-format-version-2-and-the-import-review.md) | Accepted, amended by 0101 and 0102 |
 | 0032 | [The v2 import, run again, fills the save backup settings of the games it matches by `legacy_key`](0032-v2-import-re-run-fills-save-backup-settings.md) | Accepted |
 | 0033 | [External links: the page sends a link ID, and Rust opens the fixed address for it](0033-external-links-through-fixed-link-ids.md) | Accepted, amended by 0044 |
 | 0034 | [Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release](0034-installers-updater-and-release-workflow.md) | Accepted; release workflow superseded by 0035 |
@@ -49,7 +49,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0041 | [The M5 web UI: shared `@gtt/ui` parts, account and admin pages, tokens kept out of the address bar, and generated API types](0041-the-m5-web-ui.md) | Accepted |
 | 0042 | [The M5 security review: connection timeouts and a cap, rate-limited password changes, invites bound to their creator, a non-superuser database role, a stricter CSRF origin and ASCII usernames](0042-m5-security-review-decisions.md) | Accepted |
 | 0043 | [Desktop pairing on the server: the OAuth endpoints, devices, refresh rotation with an encrypted retry grace, bearer auth and revocation](0043-desktop-pairing-oauth-devices-token-rotation-revocation.md) | Accepted, amended by 0051 |
-| 0044 | [Connecting the desktop: the server URL, a native confirmation, the browser opened from Rust, the loopback listener and the stored token](0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md) | Accepted, amended by 0051 |
+| 0044 | [Connecting the desktop: the server URL, a native confirmation, the browser opened from Rust, the loopback listener and the stored token](0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md) | Accepted, amended by 0051 and 0102 |
 | 0045 | [Game identity and mapping: the resolve and map endpoints, catalog rows checked through the proxy, imported offsets, and the Identify game dialog](0045-game-identity-and-mapping.md) | Accepted, amended by 0051 |
 | 0046 | [A part of the SGDB proxy in M6: search and game lookup, with a Postgres cache, single-flight and an upstream limit](0046-sgdb-proxy-search-and-game-lookup-in-m6.md) | Accepted, amended by 0051 |
 | 0047 | [Session sync: the outbox, the sync worker, the batch API, tombstones and the history backfill](0047-session-sync-outbox-worker-batch-api-tombstones.md) | Accepted |
@@ -103,9 +103,10 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0095 | [Theme and layout previews are drawn live by the build, not stored pictures](0095-theme-and-layout-previews-are-drawn-live.md) | Accepted |
 | 0096 | [The scope of D4 after the owner's answers, theme sync and the web theme editor as D5, and the releases as the last milestones](0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md) | Accepted |
 | 0097 | [D4 owner answers, the retention question with "delete now", the state of the cloud account, and the filled device name](0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md) | Accepted |
-| 0098 | [Stats over long ranges: buckets of days, weeks or months, the split per game with the top 10, and the same rules on the desktop and the server](0098-stats-over-long-ranges-buckets-and-the-split-per-game.md) | Accepted |
+| 0098 | [Stats over long ranges: buckets of days, weeks or months, the split per game with the top 10, and the same rules on the desktop and the server](0098-stats-over-long-ranges-buckets-and-the-split-per-game.md) | Accepted, amended by 0102 |
 | 0099 | [The shared chart in `@gtt/ui`, the chart palettes, and the chart as a PNG drawn from the same scene](0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md) | Accepted |
-| 0100 | [SteamGridDB previews through the core, an image cache by asset ID, and images that the user picked](0100-sgdb-previews-the-image-cache-and-picked-images.md) | Accepted |
-| 0101 | [Export with images: format version 3, a zip with the JSON and an images folder, and exports that never overwrite](0101-export-with-images-format-version-3.md) | Accepted |
+| 0100 | [SteamGridDB previews through the core, an image cache by asset ID, and images that the user picked](0100-sgdb-previews-the-image-cache-and-picked-images.md) | Accepted, amended by 0102 |
+| 0101 | [Export with images: format version 3, a zip with the JSON and an images folder, and exports that never overwrite](0101-export-with-images-format-version-3.md) | Accepted, amended by 0102 |
+| 0102 | [The D4 security review: one image decoded at a time, what an image source said counts for that source only, stats slots within the connection pool, and the import's limits and review; and the D4 implementation details](0102-d4-security-review-and-implementation-details.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

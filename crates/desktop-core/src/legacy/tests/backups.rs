@@ -258,3 +258,57 @@ async fn the_write_never_adds_a_save_folder_that_the_review_did_not_show() {
         .count();
     assert_eq!(not_reviewed, 3);
 }
+
+/// An imported game can have snapshots and no config: then every snapshot stays. The config that the
+/// import adds deletes the old automatic ones, so the review counts them, and the write skips a
+/// config that deletes others.
+#[tokio::test]
+async fn the_review_counts_the_snapshots_that_the_added_retention_deletes() {
+    const SNAPSHOTS: &str = "INSERT INTO backup_snapshot
+         (id, game_id, trigger, file_count, total_size, created_at)
+         SELECT randomblob(16), id, 'auto', 0, 0, 1000 FROM game";
+    for (before, during, reviewed) in [(3, 0, true), (3, 1, false), (0, 2, false)] {
+        let core = core().await;
+        let dir = case("save-paths");
+        import(&core, &dir, Platform::Windows).await;
+        sqlx::query("DELETE FROM game_backup_config")
+            .execute(core.pool())
+            .await
+            .expect("no config");
+        let add = async |times: usize| {
+            for _ in 0..times {
+                sqlx::query(SNAPSHOTS)
+                    .execute(core.pool())
+                    .await
+                    .expect("snapshot");
+            }
+        };
+        add(before).await;
+        let plan = plan(&core, &dir, Platform::Windows).await.expect("plan");
+        let configs = plan.counts().backup_configs;
+        assert!(configs > 0);
+        let (_, text) = plan.confirm_text();
+        assert_eq!(
+            text.contains(&format!(
+                "Games that keep fewer save snapshots ({configs}):\n  2 snapshots. Game: "
+            )),
+            before > 0,
+            "{text}"
+        );
+        add(during).await;
+        let summary = core.legacy().apply_at(plan, NOW).await.expect("apply");
+        let not_reviewed = dropped(&summary)
+            .iter()
+            .filter(|(_, reason)| *reason == ConfigDropReason::NotReviewed)
+            .count();
+        let (added, skipped) = if reviewed {
+            (configs, 0)
+        } else {
+            (0, configs as usize)
+        };
+        assert_eq!(
+            (summary.backup_configs_added, not_reviewed),
+            (added, skipped)
+        );
+    }
+}

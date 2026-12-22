@@ -1,6 +1,7 @@
 # 0101: Export with images: format version 3, a zip with the JSON and an images folder, and exports that never overwrite
 
 **Status:** Accepted (2026-12-22). Amends [ADR 0024] and [ADR 0031] (the format, the file name and the versions).
+Amended by [ADR 0102] (compressed images, the size of an image, the review and the native-dialog slot).
 
 ## Context
 
@@ -64,18 +65,21 @@ The kind of the file comes from its first bytes, not from its name. A zip is ref
 - **Every name is one of the two exact forms** in § 1, with the ID in its canonical form. So no name is ever used as a
   path, and `..`, a drive, a backslash, a folder entry and a link have no way in. A name that appears twice is refused,
   and so is an entry whose attributes say that it is a link or a folder.
-- Only "stored" and "deflate" are allowed, with no encryption and no split archive. The JSON has at most 32 MiB, as
-  today, and an image at most 20 MiB. All entries together unpack to at most 4 GiB. The bytes that come out are
-  counted, and the sizes in the zip are not trusted.
+- The images are "stored" and the JSON is "stored" or "deflate", with no encryption and no split archive. The export
+  never compresses an image, and a PNG of one color gets a hundred times smaller again, so compressed images would let a
+  small file hold thousands of huge ones. The JSON has at most 32 MiB, as today, and an image at most 20 MiB. All
+  entries together unpack to at most 4 GiB. The bytes that come out are counted, and the sizes in the zip are not
+  trusted.
 - **The zip holds the entries, their list and the end record, and not one byte more.** The entries lie one after the
   other from the first byte, without a gap or an overlap, so no data is used twice. Each local header says the same as
   the list. There is no data descriptor, extra field, comment or Zip64 record.
 - Every image belongs to a game of the JSON, and the image fields of the games and the images name each other exactly.
 
 All of this is checked before the review and before anything is written: the core reads every entry once and keeps only
-the JSON. An image goes through the asset pipeline when its turn comes: decoded as a PNG with its limits and encoded
-again. An image that does not decode is skipped and listed; it does not refuse the file. Reason: one damaged picture
-must not cost the user the import.
+the JSON. An image goes through the asset pipeline when its turn comes: decoded as a PNG and encoded again. It may be no
+larger than an image that GTT stores: 512 pixels on each side for an icon, 3840 for a hero. The header decides that,
+before any pixel gets memory. An image that is larger or does not decode is skipped and listed; it does not refuse the
+file. Reason: one damaged picture must not cost the user the import.
 
 The core reads the zip through one open file handle, from the check to the last image, and unpacks nothing to disk. The
 JSON stays in memory from the check on. The file can still change on the disk during the review, so the header, the size
@@ -94,10 +98,13 @@ most of them. What GTT writes needs only a small part of the format. `flate2` wa
 - **Replace**: every game gets the images of the file.
 - The images are written after the database transaction, game by game, under each game's lock, as the pipeline writes
   every image. A game that got no image from the file gets the automatic choice, as today. A picked image stays picked.
-- The import review says how many images the file has. The summary counts the images that were written, kept and
+- The import review says how many images the file has. For a replace it also says that all icons and hero images are
+  deleted, and that the database backup does not contain them. The summary counts the images that were written, kept and
   skipped, and lists the skipped ones with their reason. So the import answers after the last image, which can take
   minutes for a large library. The games are in the library from the commit on.
-- The import runs in its own task from the approval on. It goes on when the page that asked for it is gone.
+- The import runs in its own task from the approval on. It goes on when the page that asked for it is gone. The
+  native-dialog slot is free from the approval on, so the user can work while the images are written. One import or
+  export runs at a time, and an update waits for it.
 - **When GTT stops between the commit and the last image**, the data is complete, no image is half written, and the
   games whose turn had not come show the image they had or the default one. The core keeps no list of what is missing.
   Reason: importing the same file again with *merge* fills exactly these gaps.
@@ -115,3 +122,4 @@ most of them. What GTT writes needs only a small part of the format. `flate2` wa
 [ADR 0031]: 0031-export-format-version-2-and-the-import-review.md
 [ADR 0096]: 0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0099]: 0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
+[ADR 0102]: 0102-d4-security-review-and-implementation-details.md

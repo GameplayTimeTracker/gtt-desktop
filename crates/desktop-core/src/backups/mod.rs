@@ -89,7 +89,9 @@ pub use self::restore::{
 };
 pub(crate) use self::restore::{RestoreShared, RowsProblem, manifest_of};
 pub use self::retention::SnapshotsWait;
-pub(crate) use self::retention::retention_of;
+pub(crate) use self::retention::{FewerSnapshots, fewer_snapshots, retention_of};
+#[cfg(test)]
+pub(crate) use self::retention::{snapshots_of, to_delete};
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
 pub use self::root_move::{RootChangeOutcome, RootRejectReason};
 use self::save_path::{KnownFolders, SavePathContext, SavePathError, SavePathReason};
@@ -495,7 +497,7 @@ impl Backups {
     }
 
     /// `backups_config_update`: changes the fields the patch sets, after checking each of them.
-    /// A change that makes a retention policy stricter ([`retention::is_stricter`]) needs the
+    /// A change that makes a retention policy stricter ([`retention::stricter`]) needs the
     /// native confirmation first; other changes need no dialog. Emits `backups-changed`.
     ///
     /// - When the new policies delete no snapshot now that the old ones keep, the question has two
@@ -540,8 +542,7 @@ impl Backups {
             retention::retention_of(&before),
             retention::retention_of(&after),
         );
-        let stricter = retention::is_stricter(old.auto, new.auto)
-            || retention::is_stricter(old.manual, new.manual);
+        let stricter = retention::stricter(&old, &new);
         // The snapshots that the question counts, and whether the user wants them deleted now.
         let mut counted = HashSet::new();
         let mut delete_now = false;
@@ -550,15 +551,7 @@ impl Backups {
                 let mut conn = self.pool.acquire().await?;
                 retention::snapshots_of(&mut conn, game_id).await?
             };
-            let now = db::now();
-            // What the old policies delete too is no result of this change: it is not counted.
-            let expired_before: HashSet<_> = retention::to_delete(&snapshots, &old, now)
-                .into_iter()
-                .collect();
-            counted = retention::to_delete(&snapshots, &new, now)
-                .into_iter()
-                .filter(|id| !expired_before.contains(id))
-                .collect();
+            counted = retention::newly_expired(&snapshots, &old, &new, db::now());
             let change = |old: RetentionPolicy, new: RetentionPolicy| {
                 (old != new).then(|| (retention::describe(old), retention::describe(new)))
             };
@@ -794,7 +787,15 @@ impl Backups {
                     config.updated_at = Some(now);
                     config
                 }
-                None => BackupConfig::new(game_id, text, now),
+                None => {
+                    let mut config = BackupConfig::new(game_id, text, now);
+                    // Without a config every snapshot stayed. The default limit would delete the
+                    // old ones at the next clean-up, and nobody asked the user (ADR 0102).
+                    if !retention::snapshots_of(conn, game_id).await?.is_empty() {
+                        config.auto_keep_days = None;
+                    }
+                    config
+                }
             };
             store_config(conn, &config).await?;
             Ok(config)

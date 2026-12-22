@@ -9,7 +9,8 @@
 //!   entries, but a standalone BMP file is refused here).
 //! - The decoder runs with [`image::Limits`]: at most [`MAX_DIMENSION`] pixels on each side and
 //!   [`MAX_ALLOC`] bytes of memory. A decompression bomb (a small file that declares a huge image)
-//!   fails before the pixel buffer is allocated.
+//!   fails before the pixel buffer is allocated. An image of an import ([`imported`]) may be no
+//!   larger than one that GTT stores.
 //! - The result is scaled down to the size the UI shows, and encoded as a new PNG. Nothing of the
 //!   original file survives but its pixels: no metadata, no colour profile, no extra chunks.
 //!
@@ -83,11 +84,12 @@ impl From<sgdb::ImageFormat> for Format {
     }
 }
 
-/// The decoder limits of desktop.md § Assets.
-pub(crate) fn limits() -> Limits {
+/// The decoder limits of desktop.md § Assets, for images of at most `max_dimension` pixels on each
+/// side.
+pub(crate) fn limits(max_dimension: u32) -> Limits {
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
+    limits.max_image_width = Some(max_dimension);
+    limits.max_image_height = Some(max_dimension);
     limits.max_alloc = Some(MAX_ALLOC);
     limits
 }
@@ -96,23 +98,37 @@ fn rejected(reason: &'static str) -> CoreError {
     CoreError::ImageRejected { reason }
 }
 
-/// Decodes untrusted bytes into RGBA pixels, with [`limits`]. The format is sniffed from the bytes
-/// and must be in `allowed`.
+/// Decodes untrusted bytes into RGBA pixels, with [`MAX_DIMENSION`] and [`MAX_ALLOC`]. The format is
+/// sniffed from the bytes and must be in `allowed`.
 ///
 /// # Errors
 ///
 /// `assets.invalid_image` if the bytes are not an allowed format, are damaged or cut short, or
 /// break a limit. The reason is fixed text; the decoder's own message goes to the `debug` log.
 pub(crate) fn decode(bytes: &[u8], allowed: &[Format]) -> CoreResult<RgbaImage> {
+    decode_up_to(
+        bytes,
+        allowed,
+        MAX_DIMENSION,
+        "it is larger than 8192×8192 pixels",
+    )
+}
+
+fn decode_up_to(
+    bytes: &[u8],
+    allowed: &[Format],
+    max_dimension: u32,
+    too_large: &'static str,
+) -> CoreResult<RgbaImage> {
     let format = Format::sniff(bytes)
         .filter(|format| allowed.contains(format))
         .ok_or_else(|| rejected("it is not a PNG, JPEG, WebP or ICO image"))?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format.image_format());
-    reader.limits(limits());
+    reader.limits(limits(max_dimension));
     let image = reader.decode().map_err(|error| {
         tracing::debug!(%error, ?format, "an image could not be decoded");
         match error {
-            ImageError::Limits(_) => rejected("it is larger than 8192×8192 pixels"),
+            ImageError::Limits(_) => rejected(too_large),
             ImageError::Unsupported(_) => rejected("it uses a feature that is not supported"),
             _ => rejected("it is damaged or incomplete"),
         }
@@ -175,6 +191,24 @@ pub(crate) fn finish(image: RgbaImage, kind: ImageKind) -> CoreResult<Vec<u8>> {
 /// As [`decode`].
 pub(crate) fn prepare(bytes: &[u8], allowed: &[Format], kind: ImageKind) -> CoreResult<Vec<u8>> {
     finish(decode(bytes, allowed)?, kind)
+}
+
+/// An image of an export file as a clean PNG for `kind`. An export holds the images as GTT stored
+/// them: PNG, and at most [`max_side`] pixels on each side. Anything larger is not from GTT, and is
+/// refused before its pixels get memory, so that a small file with thousands of huge images does not
+/// keep GTT busy for hours.
+///
+/// # Errors
+///
+/// As [`decode`].
+pub(crate) fn imported(bytes: &[u8], kind: ImageKind) -> CoreResult<Vec<u8>> {
+    let image = decode_up_to(
+        bytes,
+        &[Format::Png],
+        max_side(kind),
+        "it is larger than the images that GTT stores",
+    )?;
+    encode_png(&image)
 }
 
 /// A PNG that the core made.

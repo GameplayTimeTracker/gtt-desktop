@@ -1,6 +1,8 @@
 # 0028: Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations
 
-**Status:** Accepted (2026-12-17), amended by [ADR 0050](0050-the-deleted-games-view-on-the-desktop.md) and [ADR 0052](0052-a-private-blob-store-on-windows.md)
+**Status:** Accepted (2026-12-17), amended by [ADR 0050](0050-the-deleted-games-view-on-the-desktop.md),
+[ADR 0052](0052-a-private-blob-store-on-windows.md) and [ADR 0102](0102-d4-security-review-and-implementation-details.md) (the
+limits of a picked save folder)
 
 ## Context
 

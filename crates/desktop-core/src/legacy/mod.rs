@@ -69,6 +69,7 @@ pub use self::platform::{STARTUP_SHORTCUT_NAME, V2_FOLDER_NAME};
 use self::settings_file::PlannedSettings;
 pub use self::settings_file::wpf_to_css;
 use crate::assets::Assets;
+use crate::backups::FewerSnapshots;
 use crate::backups::save_path::KnownFolders;
 use crate::db;
 use crate::db_backup::DbBackups;
@@ -81,6 +82,7 @@ use crate::secrets::Secrets;
 use crate::sessions::Sessions;
 use crate::themes::Themes;
 use crate::transfer::ConfigDropReason;
+use crate::transfer::TransferTurn;
 use crate::transfer::review::{self, Review, ReviewEntry};
 
 /// The namespace of every `legacy_key` (legacy-import.md § Stable IDs). Fixed for good: changing it
@@ -868,6 +870,7 @@ impl Legacy {
     /// The counts and the review of `plan` against the database as it is now. Reads only.
     async fn preview(&self, plan: &LegacyPlan) -> CoreResult<(LegacyCounts, Review)> {
         let mut conn = self.pool.acquire().await?;
+        let now = db::now();
         let mut duplicates = Duplicates::default();
         let mut counts = plan.counts;
         let mut review = Review::default();
@@ -878,7 +881,7 @@ impl Legacy {
                 Some(LegacySkipReason::AlreadyImported) => {
                     match store::game_by_legacy_key(&mut conn, game.legacy_key).await? {
                         Some(existing) => {
-                            store::backup_action(&mut conn, game, Some(existing)).await?
+                            store::backup_action(&mut conn, game, Some(existing), now).await?
                         }
                         None => BackupAction::None,
                     }
@@ -888,16 +891,19 @@ impl Legacy {
                     if let Some(entry) = program_entry(game) {
                         review.push(entry);
                     }
-                    store::backup_action(&mut conn, game, None).await?
+                    store::backup_action(&mut conn, game, None, now).await?
                 }
             };
             match backup {
                 BackupAction::None => {}
                 BackupAction::AlreadySet => counts.backup_configs_already_set += 1,
                 BackupAction::Dropped(_) => counts.backup_configs_dropped += 1,
-                BackupAction::Add(backup) => {
+                BackupAction::Add { backup, fewer } => {
                     counts.backup_configs += 1;
                     review.push(save_folder_entry(game, backup));
+                    if let Some(fewer) = fewer {
+                        review.push_fewer(game.legacy_key, fewer);
+                    }
                 }
             }
             if reason.is_some() {
@@ -927,13 +933,14 @@ impl Legacy {
     }
 
     /// Runs the import (after the user confirmed): see the module documentation. Starts the asset
-    /// pipeline for the new games in the background.
+    /// pipeline for the new games in the background. `_turn` keeps other imports and exports away;
+    /// take it before the plan.
     ///
     /// # Errors
     ///
     /// - `transfer.backup_failed` if the pre-import backup fails: nothing is written
     /// - `internal.database` if the transaction fails: nothing is written
-    pub async fn apply(&self, plan: LegacyPlan) -> CoreResult<LegacySummary> {
+    pub async fn apply(&self, plan: LegacyPlan, _turn: TransferTurn) -> CoreResult<LegacySummary> {
         let summary = self.apply_at(plan, db::now()).await?;
         let ids: Vec<GameId> = summary.games.iter().map(|game| game.id).collect();
         if !ids.is_empty() {
@@ -1072,7 +1079,7 @@ impl Legacy {
 }
 
 /// What the import does with an entry's backup config.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum BackupAction<'a> {
     /// The entry has no save path, or it is skipped for a reason other than its `legacy_key`.
     None,
@@ -1081,7 +1088,11 @@ enum BackupAction<'a> {
     /// The config is dropped.
     Dropped(ConfigDropReason),
     /// The config is added.
-    Add(&'a data::PlannedBackup),
+    Add {
+        backup: &'a data::PlannedBackup,
+        /// The game is there with snapshots and without a config, which kept all of them.
+        fewer: Option<FewerSnapshots>,
+    },
 }
 
 /// The review entry of a new game's launch config, if it has one. The owner is the entry's

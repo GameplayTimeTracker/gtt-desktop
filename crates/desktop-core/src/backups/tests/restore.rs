@@ -1678,3 +1678,30 @@ fn sizes_are_shown_in_bytes_kb_mb_and_gb() {
     assert_eq!(size_text(5 * 1024 * 1024 + 512 * 1024), "5.5 MB");
     assert_eq!(size_text(3 * 1024 * 1024 * 1024), "3.0 GB");
 }
+
+/// An import can give the game another save folder while the restore dialog is open. The
+/// `pre_restore` snapshot would then hold the files of the other folder: no undo for this one.
+#[tokio::test]
+async fn a_save_folder_that_changes_during_the_dialog_stops_the_restore() {
+    let core = core().await;
+    let (saves, other) = (tempdir().expect("saves"), tempdir().expect("other"));
+    write(saves.path(), "a.sav", b"old");
+    write(other.path(), "a.sav", b"other");
+    let game = game_with(&core, saves.path(), json!({})).await;
+    let taken = snapshot(&core, game).await;
+    write(saves.path(), "a.sav", b"new");
+    let dialog = {
+        let (core, path) = (
+            core.clone(),
+            other.path().to_str().expect("utf-8").to_owned(),
+        );
+        Dialog::approving().during(async move { set_save_path(&core, game, &path).await })
+    };
+    let error = restore(&core, taken.snapshot.id, false, &dialog)
+        .await
+        .expect_err("another folder");
+    assert_eq!(error.code(), "backups.unsafe_path");
+    assert_eq!(read(saves.path(), "a.sav").as_deref(), Some(&b"new"[..]));
+    assert_eq!(read(other.path(), "a.sav").as_deref(), Some(&b"other"[..]));
+    assert_eq!(pre_restore_count(&core, game).await, 0);
+}

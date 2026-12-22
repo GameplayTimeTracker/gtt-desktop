@@ -555,7 +555,8 @@ impl Assets {
         .await
     }
 
-    /// The image of an asset as a game stores it: from the disk cache, else downloaded.
+    /// The image of an asset as a game stores it: from the disk cache, else downloaded. Call it
+    /// with a place of [`storing`](Self::storing).
     async fn asset_png(&self, from: SourceId, asset: &Asset) -> CoreResult<Vec<u8>> {
         if let Some(picture) = self.cached(from, asset, decode::stored).await {
             return Ok(picture.png);
@@ -715,6 +716,7 @@ impl Assets {
             }
             return Ok(ImageOutcome::Unchanged);
         }
+        let _place = self.storing().await?;
         let png = self.asset_png(list.from, best).await?;
         self.save(game_id, kind, png, Origin::sgdb(best.id, false))
             .await?;
@@ -791,7 +793,7 @@ impl Assets {
             .is_some_and(|list| list.iter().any(|asset| asset.id == asset_id))
     }
 
-    async fn choose_via(
+    pub(super) async fn choose_via(
         &self,
         via: Via,
         game_id: GameId,
@@ -806,6 +808,7 @@ impl Assets {
             .iter()
             .find(|asset| asset.id == asset_id)
             .ok_or_else(sgdb_not_found)?;
+        let _place = self.storing().await?;
         let png = self.asset_png(list.from, asset).await?;
         self.save(game_id, kind, png, Origin::sgdb(asset_id, true))
             .await

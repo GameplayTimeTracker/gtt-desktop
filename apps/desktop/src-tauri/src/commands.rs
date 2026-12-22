@@ -874,7 +874,8 @@ pub(crate) async fn sessions_delete(core: State<'_, Core>, id: SessionId) -> Ipc
 /// ADR 0101). The offered name is `gtt-export-<local date>-<time>` with the ending of the kind.
 /// An existing file is never overwritten, whatever the user answered in the dialog: the export
 /// gets a free name next to it. Returns the name of the written file (without its folder) and
-/// what the file leaves out, or `null` when the user cancels or a picker is already open.
+/// what the file leaves out, or `null` when the user cancels, a picker is already open, or an
+/// import runs.
 #[tauri::command]
 pub(crate) async fn transfer_export_via_picker(
     window: WebviewWindow<Wry>,
@@ -885,6 +886,10 @@ pub(crate) async fn transfer_export_via_picker(
         ExportKind::Zip
     } else {
         ExportKind::Json
+    };
+    // An export during the images of an import would miss some without saying so.
+    let Some(_turn) = core.transfer().begin() else {
+        return Ok(None);
     };
     let Some((_guard, path)) = crate::picker::pick_export_target(&window, kind).await else {
         return Ok(None);
@@ -905,20 +910,26 @@ pub(crate) async fn transfer_export_via_picker(
 /// summary, `declined` when the user did not approve (or another import runs), or `null` when the
 /// user cancels the picker or a picker is already open. The page sends only the mode: it never
 /// supplies a path and cannot answer the dialog.
+///
+/// The native-dialog slot is free again with the answer to the confirmation: the images can take
+/// minutes, and the user may delete a game or restore a save meanwhile. The core's turn keeps
+/// other imports, exports and an update away until the import is done.
 #[tauri::command]
 pub(crate) async fn transfer_import_via_picker(
     window: WebviewWindow<Wry>,
     core: State<'_, Core>,
     mode: desktop_core::transfer::ImportMode,
 ) -> IpcResult<Option<desktop_core::transfer::ImportOutcome>> {
-    // The guard stays held through the confirmation and the import: one dialog at a time.
-    let Some((_guard, path)) = crate::picker::pick_export_to_import(&window).await else {
+    let Some(turn) = core.transfer().begin() else {
+        return Ok(Some(desktop_core::transfer::ImportOutcome::Declined));
+    };
+    let Some((slot, path)) = crate::picker::pick_export_to_import(&window).await else {
         return Ok(None);
     };
-    let confirmer = crate::confirm::NativeImportConfirmer::new(window);
+    let confirmer = crate::confirm::NativeImportConfirmer::new(window, slot);
     ipc(core
         .transfer()
-        .import_file(&path, mode, &confirmer)
+        .import_file(turn, &path, mode, &confirmer)
         .await
         .map(Some))
 }
@@ -933,8 +944,8 @@ pub(crate) async fn legacy_detect(core: State<'_, Core>) -> IpcResult<Option<Leg
 
 /// Imports v2's data from the default location (Windows; the folder comes from the Known Folders
 /// API, not from the page). Rust shows a native confirmation with the counts first; `declined`
-/// when the user does not confirm, or while another native dialog (an import, a picker, a
-/// confirmation) is open. Then, on Windows, it offers to
+/// when the user does not confirm, or while another native dialog (a picker, a confirmation) is
+/// open or another import or an export runs. Then, on Windows, it offers to
 /// delete v2's Startup shortcut in a second native dialog.
 #[tauri::command]
 pub(crate) async fn legacy_import_detected(
@@ -945,14 +956,18 @@ pub(crate) async fn legacy_import_detected(
     let Some(slot) = crate::picker::begin() else {
         return Ok(LegacyImportOutcome::Declined);
     };
+    let Some(turn) = core.transfer().begin() else {
+        return Ok(LegacyImportOutcome::Declined);
+    };
     let plan = ipc(core.legacy().plan_detected().await)?;
-    ipc(crate::legacy_import::run(&window, &core, plan, &slot).await)
+    ipc(crate::legacy_import::run(&window, &core, plan, turn, &slot).await)
 }
 
 /// Opens a native folder picker over the window (on Windows in v2's default location) and imports
 /// the `data.json` and `settings.json` of the folder the user picks, after the native
 /// confirmation. Returns `null` when the user cancels the picker, `declined` when the user does
-/// not confirm or another native dialog (an import, a picker, a confirmation) is open. The page
+/// not confirm, another native dialog (a picker, a confirmation) is open, or another import or an
+/// export runs. The page
 /// sends no path (ADR 0014).
 #[tauri::command]
 pub(crate) async fn legacy_import_via_picker(
@@ -963,6 +978,9 @@ pub(crate) async fn legacy_import_via_picker(
     let Some(slot) = crate::picker::begin() else {
         return Ok(Some(LegacyImportOutcome::Declined));
     };
+    let Some(turn) = core.transfer().begin() else {
+        return Ok(Some(LegacyImportOutcome::Declined));
+    };
     let start = desktop_core::legacy::default_folder().filter(|folder| folder.is_dir());
     let Some(folder) =
         crate::picker::pick_folder(&window, crate::legacy_import::PICKER_TITLE, start, &slot).await
@@ -971,7 +989,7 @@ pub(crate) async fn legacy_import_via_picker(
     };
     tracing::debug!(folder = %folder.display(), "importing v2 data from a picked folder");
     let plan = ipc(core.legacy().plan_picked(&folder).await)?;
-    ipc(crate::legacy_import::run(&window, &core, plan, &slot)
+    ipc(crate::legacy_import::run(&window, &core, plan, turn, &slot)
         .await
         .map(Some))
 }

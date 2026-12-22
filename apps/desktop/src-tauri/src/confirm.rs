@@ -18,6 +18,8 @@
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 
+use std::sync::{Mutex, PoisonError};
+
 use desktop_core::backups::{RetentionAnswer, RetentionConfirmRequest};
 use desktop_core::launcher::{ConfirmReason, ConfirmRequest, Confirmation, LaunchConfirmer};
 use desktop_core::model::LaunchKind;
@@ -25,6 +27,8 @@ use tauri::{WebviewWindow, Wry};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
+
+use crate::picker::OpenGuard;
 
 /// The label of the button that approves. The answer counts as an approval only when the dialog
 /// returns this exact label; closing the dialog in any other way declines.
@@ -344,31 +348,44 @@ mod tests {
 /// The JSON import's review ([ADR 0024], [ADR 0031]), as a native dialog over the main window.
 ///
 /// The core writes the text ([`desktop_core::transfer::confirm_request`]): the counts in fixed
-/// words, then the programs, addresses and save folders that the import adds or changes. Those
-/// values passed checks that refuse control and format characters, and the core escapes any that
-/// slipped through; game names are never shown. Only the button with the core's approve label
+/// words, then the games that keep fewer save snapshots, and the programs, addresses and save
+/// folders that the import adds or changes. Those values passed checks that refuse control and
+/// format characters, and the core escapes any that slipped through; no game name of the file is
+/// shown. Only the button with the core's approve label
 /// (`Import` or `Replace`) approves.
 ///
 /// [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 /// [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 pub(crate) struct NativeImportConfirmer {
     window: WebviewWindow<Wry>,
+    /// The native-dialog slot of the picker, until the review is answered.
+    slot: Mutex<Option<OpenGuard>>,
 }
 
 impl NativeImportConfirmer {
-    pub(crate) const fn new(window: WebviewWindow<Wry>) -> Self {
-        Self { window }
+    pub(crate) const fn new(window: WebviewWindow<Wry>, slot: OpenGuard) -> Self {
+        Self {
+            window,
+            slot: Mutex::new(Some(slot)),
+        }
     }
 }
 
 impl desktop_core::transfer::ImportConfirmer for NativeImportConfirmer {
     /// As [`NativeConfirmer::confirm`]: the dialog runs on the main thread and this task only
-    /// awaits a channel. It claims no slot of its own: `transfer_import_via_picker` holds the one
-    /// native-dialog slot from its picker through this dialog and the import.
+    /// awaits a channel. It has the one native-dialog slot since the picker, and frees it with the
+    /// answer: the import that follows can take minutes and shows no dialog ([ADR 0102]).
+    ///
+    /// [ADR 0102]: ../../../../docs/decisions/0102-d4-security-review-and-implementation-details.md
     async fn confirm(
         &self,
         request: &desktop_core::transfer::ImportConfirmRequest,
     ) -> Confirmation {
+        let _slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let kind = match request.mode {
             desktop_core::transfer::ImportMode::Replace => MessageDialogKind::Warning,
             desktop_core::transfer::ImportMode::Merge => MessageDialogKind::Info,

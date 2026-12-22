@@ -16,7 +16,7 @@ use crate::events::CoreEvent;
 use crate::ids::{CloudAccountId, GameId};
 use crate::secrets::{SecretName, Storage};
 
-fn timing() -> Timing {
+pub(super) fn timing() -> Timing {
     Timing {
         client: ClientLimits {
             timeout: Duration::from_secs(3),
@@ -51,16 +51,16 @@ async fn setup_with(timing: Timing) -> (Core, Cloud, FakeServer) {
     (core, cloud, FakeServer::start().await)
 }
 
-async fn setup() -> (Core, Cloud, FakeServer) {
+pub(super) async fn setup() -> (Core, Cloud, FakeServer) {
     setup_with(timing()).await
 }
 
-async fn account(core: &Core) -> Option<CloudAccount> {
+pub(super) async fn account(core: &Core) -> Option<CloudAccount> {
     let mut conn = core.pool().acquire().await.expect("acquire");
     accounts::current(&mut conn).await.expect("current")
 }
 
-async fn stored_token(core: &Core, id: CloudAccountId) -> Option<String> {
+pub(super) async fn stored_token(core: &Core, id: CloudAccountId) -> Option<String> {
     core.secrets()
         .get(SecretName::CloudRefresh(id))
         .await
@@ -68,7 +68,7 @@ async fn stored_token(core: &Core, id: CloudAccountId) -> Option<String> {
         .map(|key| key.expose().to_owned())
 }
 
-async fn connect(cloud: &Cloud, server: &FakeServer) -> ConnectOutcome {
+pub(super) async fn connect(cloud: &Cloud, server: &FakeServer) -> ConnectOutcome {
     let ui = FakeUi::new(server, true, Browser::Approve);
     cloud
         .connect_begin(&server.url, "Gaming PC", &ui)
@@ -564,7 +564,7 @@ async fn another_server_or_a_downgrade_is_refused() {
 }
 
 /// The paths that `server` saw with an `Authorization` header.
-fn authorized_requests(server: &FakeServer) -> Vec<String> {
+pub(super) fn authorized_requests(server: &FakeServer) -> Vec<String> {
     server.with(|s| {
         s.seen
             .iter()

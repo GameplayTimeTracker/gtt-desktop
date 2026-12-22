@@ -239,7 +239,8 @@ export const commands = {
 	 * ADR 0101). The offered name is `gtt-export-<local date>-<time>` with the ending of the kind.
 	 * An existing file is never overwritten, whatever the user answered in the dialog: the export
 	 * gets a free name next to it. Returns the name of the written file (without its folder) and
-	 * what the file leaves out, or `null` when the user cancels or a picker is already open.
+	 * what the file leaves out, or `null` when the user cancels, a picker is already open, or an
+	 * import runs.
 	 */
 	transferExportViaPicker: (includeImages: boolean, options?: InvokeOptions) => typedError<ExportResult | null, ErrorPayload_Serialize>(__TAURI_INVOKE("transfer_export_via_picker", { includeImages }, options)),
 	/**
@@ -250,6 +251,10 @@ export const commands = {
 	 * summary, `declined` when the user did not approve (or another import runs), or `null` when the
 	 * user cancels the picker or a picker is already open. The page sends only the mode: it never
 	 * supplies a path and cannot answer the dialog.
+	 * 
+	 * The native-dialog slot is free again with the answer to the confirmation: the images can take
+	 * minutes, and the user may delete a game or restore a save meanwhile. The core's turn keeps
+	 * other imports, exports and an update away until the import is done.
 	 */
 	transferImportViaPicker: (mode: ImportMode, options?: InvokeOptions) => typedError<ImportOutcome_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("transfer_import_via_picker", { mode }, options)),
 	/**
@@ -261,8 +266,8 @@ export const commands = {
 	/**
 	 * Imports v2's data from the default location (Windows; the folder comes from the Known Folders
 	 * API, not from the page). Rust shows a native confirmation with the counts first; `declined`
-	 * when the user does not confirm, or while another native dialog (an import, a picker, a
-	 * confirmation) is open. Then, on Windows, it offers to
+	 * when the user does not confirm, or while another native dialog (a picker, a confirmation) is
+	 * open or another import or an export runs. Then, on Windows, it offers to
 	 * delete v2's Startup shortcut in a second native dialog.
 	 */
 	legacyImportDetected: (options?: InvokeOptions) => typedError<LegacyImportOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_import_detected", undefined, options)),
@@ -270,7 +275,8 @@ export const commands = {
 	 * Opens a native folder picker over the window (on Windows in v2's default location) and imports
 	 * the `data.json` and `settings.json` of the folder the user picks, after the native
 	 * confirmation. Returns `null` when the user cancels the picker, `declined` when the user does
-	 * not confirm or another native dialog (an import, a picker, a confirmation) is open. The page
+	 * not confirm, another native dialog (a picker, a confirmation) is open, or another import or an
+	 * export runs. The page
 	 * sends no path (ADR 0014).
 	 */
 	legacyImportViaPicker: (options?: InvokeOptions) => typedError<LegacyImportOutcome_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("legacy_import_via_picker", undefined, options)),
@@ -1395,7 +1401,10 @@ export type ConfigDropReason =
  *  wrong JSON type.
  */
 "invalid_value" | 
-/**  The save path was not in the import review: the data changed while the review was open. */
+/**
+ *  The save path, or the snapshots that its retention deletes, were not in the import review:
+ *  the data changed while the review was open.
+ */
 "not_reviewed";
 
 /**
@@ -1954,7 +1963,10 @@ export type ImportOutcome = ImportOutcome_Serialize | ImportOutcome_Deserialize;
  *  `{ "outcome": "imported", "summary": { … } }` or `{ "outcome": "declined" }`.
  */
 export type ImportOutcome_Deserialize = { outcome: "imported"; summary: ImportSummary_Deserialize } | 
-/**  The user declined the confirmation, or another import was running. Nothing was written. */
+/**
+ *  The user declined the confirmation, or another import or an export was running. Nothing was
+ *  written.
+ */
 { outcome: "declined" };
 
 /**
@@ -1962,7 +1974,10 @@ export type ImportOutcome_Deserialize = { outcome: "imported"; summary: ImportSu
  *  `{ "outcome": "imported", "summary": { … } }` or `{ "outcome": "declined" }`.
  */
 export type ImportOutcome_Serialize = { outcome: "imported"; summary: ImportSummary_Serialize } | 
-/**  The user declined the confirmation, or another import was running. Nothing was written. */
+/**
+ *  The user declined the confirmation, or another import or an export was running. Nothing was
+ *  written.
+ */
 { outcome: "declined" };
 
 /**  The result of an import, and the counts the confirmation shows. */
@@ -3282,8 +3297,8 @@ export type SkipReason =
 /**  The palette has the ID of a built-in palette. */
 "builtin_palette" | 
 /**
- *  The program, address or save path was not in the import review: the data changed while
- *  the review was open ([ADR 0031]).
+ *  The program, address or save path, or the snapshots that a stricter retention deletes,
+ *  were not in the import review: the data changed while the review was open ([ADR 0031]).
  * 
  *  [ADR 0031]: ../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
  */

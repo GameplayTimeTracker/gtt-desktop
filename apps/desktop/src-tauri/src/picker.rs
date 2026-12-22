@@ -228,8 +228,8 @@ pub(crate) async fn pick_export_target(
 /// Lets the user pick an export to import (`transfer_import_via_picker`), in a picker that is modal
 /// to `window` and shows JSON and zip files. The core tells them apart by their content. The page sets no option.
 ///
-/// Returns the one-picker guard with the path: the caller holds it through the confirmation and
-/// the import, so that the page cannot open a second dialog meanwhile. `None` as in
+/// Returns the one-picker guard with the path: the caller holds it through the confirmation, so
+/// that the page cannot open a second dialog meanwhile. `None` as in
 /// [`pick_export_target`].
 pub(crate) async fn pick_export_to_import(
     window: &WebviewWindow<Wry>,

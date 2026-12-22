@@ -610,7 +610,7 @@ async fn caps_count_the_database_and_the_file_together() {
 #[tokio::test]
 async fn a_second_import_while_one_runs_is_declined() {
     let core = core().await;
-    let _busy = core.transfer().inner.busy.try_lock().expect("lock");
+    let _busy = core.transfer().begin().expect("turn");
     let outcome = import(&core, &base(), ImportMode::Merge)
         .await
         .expect("import");

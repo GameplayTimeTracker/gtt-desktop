@@ -1,6 +1,7 @@
 # 0044: Connecting the desktop: the server URL, a native confirmation, the browser opened from Rust, the loopback listener and the stored token
 
-**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md)
+**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md) and
+[ADR 0102](0102-d4-security-review-and-implementation-details.md) (the tokens when the address changes)
 
 ## Context
 

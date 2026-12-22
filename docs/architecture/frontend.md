@@ -619,9 +619,10 @@ never sends a path, and it never confirms for the user.
 - **Export…** (`transfer_export_via_picker(include_images)`). A status says "Saved as" with the name of the file, which
   can differ from the chosen one, the number of images, and what was left out (images that could not be read, running
   sessions). `null` (the user closed the save dialog) shows nothing. An error shows as an alert.
-- **Import…** (`transfer_import_via_picker(mode)`). A radio group chooses *Merge into my data* (the default) or
-  *Replace all my data*. The replace text says what it deletes and that it does not run while a game runs. The core
-  shows the confirmation, so the page adds none. `declined` and `null` (the user closed the picker) show nothing.
+- **Import…** (`transfer_import_via_picker(mode)`). A radio group chooses *Merge into my data* (the default) or *Replace
+  all my data*. The replace text says what it deletes, that the images go too and are not in the backup of the database,
+  and that it does not run while a game runs. The core shows the confirmation, so the page adds none. `declined` and
+  `null` (the user closed the picker) show nothing.
 - **Import from Gameplay Time Tracker 2…** (`legacy_import_via_picker`, a folder picker, [legacy-import.md]). `null`
   and `declined` show nothing. The text says that a second run adds only the save backup settings to games that are
   already imported ([ADR 0032]).
@@ -658,9 +659,9 @@ The same two components show a result in both places. They hold no logic beyond 
   ([§ Security rules](#security-rules)). A summary has a title at the level that the page needs, and it is a labelled
   region. Its first sentence is a `role="status"`. Errors are `role="alert"`.
 - **Errors.** `transfer/errors.ts` words every code of the core in plain sentences: `transfer.invalid_file` (with the
-  place in the file from the core's message, never a value), `transfer.too_large`, `transfer.unsupported_version`
-  (both versions from the details), `transfer.session_running`, `transfer.backup_failed`, and `legacy.not_found`,
-  `legacy.file_rejected`, `legacy.too_large`, `legacy.damaged` and `legacy.unsupported_version`.
+  place in the file from the core's message, never a value), `transfer.too_large`, `transfer.unsupported_version` (both
+  versions from the details), `transfer.session_running`, `transfer.backup_failed`, `transfer.export_too_large`, and
+  `legacy.not_found`, `legacy.file_rejected`, `legacy.too_large`, `legacy.damaged` and `legacy.unsupported_version`.
 - **The release page.** `legacy.unsupported_version` carries `release_url`. The page shows the address as text only
   when it is a plain ASCII `https://` address, and never as a link. Next to it, **Open the release page** calls
   `links_open("release_v2")`: the page sends the ID, and Rust opens its own copy of the address
@@ -909,15 +910,15 @@ shows "Cannot reach the server" with a **Try again** button.
   enough for its label. One color cannot do both in a dark and a light theme with the same label color.
 
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
-  `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers, and
-  `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and the palette UI, and
+  `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers,
+  and `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and the palette UI, and
   `apps/desktop/src/transfer/contrast.test.ts` for the import UI (the summaries, the Data section and the library
-  banner).
-  `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also reads the
-  shared classes (`@gtt/ui/styles/components.css` and the desktop's `app.css`) that the part uses, and fails when one of them draws a color
-  that no pair covers. `apps/cloud-web/src/contrast.test.ts` does the same for every style of the web UI.
-  `apps/desktop/src/backups/contrast.test.ts` does the same for the save backup UI (the game page's section, the restore
-  dialog and the Settings section).
+  banner). `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also
+  reads the shared classes (`@gtt/ui/styles/components.css` and the desktop's `app.css`) that the part uses, and fails
+  when one of them draws a color that no pair covers. `apps/cloud-web/src/contrast.test.ts` does the same for every
+  style of the web UI. `apps/desktop/src/backups/contrast.test.ts` does the same for the save backup UI (the game page's
+  section, the restore dialog and the Settings section). `apps/desktop/src/sgdb/contrast.test.ts` does the same for the
+  SteamGridDB pictures, and `apps/desktop/src/cloud/contrast.test.ts` checks the mark of the server's state.
 - A hover or focus state keeps these pairs. A state that changes a fill (a `filter`, a lighter color) would need rows of
   its own, so buttons mark hover with a border in the label color, not with a changed fill.
 - The stats chart never uses color alone: the legend has the order of the stack, each line has a marker shape, the parts

@@ -14,5 +14,10 @@ blob storage and federation are in the [backlog](roadmap.md#backlog).
   **None**, and switching it off during a run ends the run's presence ([ADR 0091] I4). That is the safe reading: the
   user chose not to share play. Decide whether presence should follow the session sync choice, or only the privacy
   settings.
+- **Palettes that were imported or deleted [D5].** An import takes the `updated_at` of a palette as the file has it, so
+  it can lie far in the future, and a deleted palette leaves no mark ([ADR 0102]). When palettes are synced and the last
+  write wins, such a palette would win for good, and a deleted one would come back. Decide the cap of the time and the
+  mark of a delete with the design of the sync.
 
 [ADR 0091]: decisions/0091-d2-security-review-and-implementation-details.md
+[ADR 0102]: decisions/0102-d4-security-review-and-implementation-details.md

@@ -59,7 +59,7 @@ export const SKIP_REASONS: Record<SkipReason, string> = {
 /** Why images of an export file were not imported. Each fits after "3 images skipped:". */
 export const IMAGE_SKIP_REASONS: Record<ImageSkipReason, string> = {
   game_skipped: 'the game was skipped',
-  invalid_image: 'damaged, or not a picture that GTT can read',
+  invalid_image: 'damaged, larger than the images that GTT keeps, or not a picture',
   unreadable: 'the file changed or could not be read any more during the import',
   not_stored: 'GTT could not save it. The disk may be full',
 }

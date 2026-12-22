@@ -1,6 +1,7 @@
 //! The import review ([ADR 0031] § The import review): the programs, addresses and save folders
-//! that an import would add or change, the text of the review's sections, and the reviewed set
-//! that the second plan checks against. Both imports use it: the JSON import and the v2 import.
+//! that an import would add or change, the games whose save snapshots it would keep for a shorter
+//! time, the text of the review's sections, and the reviewed set that the second plan checks
+//! against. Both imports use it: the JSON import and the v2 import.
 //!
 //! **The reviewed set.** The first plan, in a read transaction, collects every entry the review
 //! lists, also those behind "and N more". The second plan, inside the write transaction, gets that
@@ -9,12 +10,20 @@
 //! config's ID, the game's ID, or a v2 entry's `legacy_key`) with its value: the same value for
 //! another owner is not reviewed.
 //!
+//! **Fewer snapshots** ([ADR 0102]). A stricter retention deletes snapshots at the next clean-up,
+//! without another question. It is reviewed for one game, with its exact policies and the exact
+//! snapshots that they delete: the second plan may delete fewer of them, never another one.
+//!
 //! **The text.** Every value here passed checks that refuse control characters, line breaks and
 //! Unicode format characters (the typed-path checks, the URI checks, the argument checks). The
 //! text is still escaped with [`escape_hidden`], so that a value that slipped through could not
-//! start a line of its own or reorder the text.
+//! start a line of its own or reorder the text. A game's name has fewer rules, and the user can
+//! only tell the games of the first section by it. It is the name in the library, not the one in
+//! the file, escaped, cut to [`MAX_REVIEW_NAME_CHARS`], and last on a line that starts with fixed
+//! words and the number.
 //!
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+//! [ADR 0102]: ../../../../docs/decisions/0102-d4-security-review-and-implementation-details.md
 
 use std::collections::HashSet;
 
@@ -22,7 +31,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
-use crate::backups::confirm::escape_hidden;
+use crate::backups::FewerSnapshots;
+use crate::backups::confirm::{escape_hidden, shown_name};
 use crate::backups::known;
 use crate::backups::save_path::{
     self, KnownFolders, SavePathContext, SavePathError, SavePathReason,
@@ -36,6 +46,9 @@ use crate::games::validate::Platform;
 pub const MAX_REVIEW_ENTRIES: usize = 15;
 /// The longest line of the review, in characters.
 pub const MAX_REVIEW_LINE_CHARS: usize = 120;
+/// The longest name of a game in the review, so that its line stays within
+/// [`MAX_REVIEW_LINE_CHARS`] and hardly wraps.
+pub const MAX_REVIEW_NAME_CHARS: usize = 60;
 
 /// Why a save backup config of an import was dropped. The game imports without it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -63,7 +76,8 @@ pub enum ConfigDropReason {
     /// v2 import: `isRemoteSaveEnabled`, `remoteSaveAfterMinutes` or `retainSaveForDays` has the
     /// wrong JSON type.
     InvalidValue,
-    /// The save path was not in the import review: the data changed while the review was open.
+    /// The save path, or the snapshots that its retention deletes, were not in the import review:
+    /// the data changed while the review was open.
     NotReviewed,
 }
 
@@ -179,6 +193,8 @@ pub(crate) enum ReviewEntry {
 pub struct Review {
     entries: Vec<ReviewEntry>,
     set: HashSet<ReviewEntry>,
+    /// Each with its owner, as in a [`ReviewEntry`].
+    fewer_snapshots: Vec<(Uuid, FewerSnapshots)>,
 }
 
 impl Review {
@@ -194,10 +210,62 @@ impl Review {
         self.set.contains(entry)
     }
 
+    /// Adds a game that keeps fewer snapshots.
+    pub(crate) fn push_fewer(&mut self, owner: Uuid, fewer: FewerSnapshots) {
+        self.fewer_snapshots.push((owner, fewer));
+    }
+
+    /// Whether the review had these policies for this owner, and every snapshot that they delete.
+    pub(crate) fn contains_fewer(&self, owner: Uuid, fewer: &FewerSnapshots) -> bool {
+        self.fewer_snapshots.iter().any(|(reviewed_owner, seen)| {
+            *reviewed_owner == owner
+                && seen.retention == fewer.retention
+                && fewer.deletes.is_subset(&seen.deletes)
+        })
+    }
+
     /// Whether the review lists nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.fewer_snapshots.is_empty()
+    }
+
+    /// The first section, because what it names cannot be undone: how many snapshots go, then the
+    /// games, those that lose the most first, so that "and N more" never hides the worst.
+    fn fewer_lines(&self, lines: &mut Vec<String>) {
+        if self.fewer_snapshots.is_empty() {
+            return;
+        }
+        let snapshots = |n: usize| match n {
+            0 => "no snapshot yet".to_owned(),
+            1 => "1 snapshot".to_owned(),
+            n => format!("{n} snapshots"),
+        };
+        let mut games: Vec<_> = self
+            .fewer_snapshots
+            .iter()
+            .map(|(_, fewer)| (fewer.deletes.len(), &fewer.game_name))
+            .collect();
+        games.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        let entries: Vec<Vec<String>> = games
+            .iter()
+            .map(|(count, name)| {
+                let name = cut_middle(&shown_name(name), MAX_REVIEW_NAME_CHARS);
+                vec![format!("  {}. Game: {name}", snapshots(*count))]
+            })
+            .collect();
+        section(lines, "Games that keep fewer save snapshots", &entries);
+        let total: usize = games.iter().map(|(count, _)| count).sum();
+        lines.push(if total == 0 {
+            "  The next clean-up deletes none of them, but later ones delete more than now."
+                .to_owned()
+        } else {
+            format!(
+                "  The next clean-up deletes {} of these games for good. The database backup does \
+                 not bring a snapshot back.",
+                snapshots(total)
+            )
+        });
     }
 
     /// The lines of the review's sections, each section after an empty line. Empty when there
@@ -232,6 +300,7 @@ impl Review {
             }
         }
         let mut lines = Vec::new();
+        self.fewer_lines(&mut lines);
         section(
             &mut lines,
             "Programs that the import adds or changes",
@@ -363,6 +432,47 @@ mod tests {
         assert!(review.contains(&program(39, "/games/39", None)));
         assert!(!review.contains(&program(39, "/games/38", None)));
         assert!(!review.contains(&program(40, "/games/39", None)));
+    }
+
+    #[test]
+    fn the_games_that_lose_the_most_snapshots_come_first() {
+        let ids: Vec<_> = (0..100)
+            .map(|_| crate::ids::SnapshotId::generate())
+            .collect();
+        let fewer = |deletes: usize| FewerSnapshots {
+            game_name: format!("Game {deletes}"),
+            retention: protocol::saves::GameRetention::default(),
+            deletes: ids[..deletes].iter().copied().collect(),
+        };
+        let mut review = Review::default();
+        for n in 0..40 {
+            review.push_fewer(Uuid::from_u128(n), fewer(n as usize));
+        }
+        review.push(program(1, "/games/a", None));
+        assert!(!review.is_empty());
+        let lines = review.lines();
+        assert_eq!(
+            lines[1..4],
+            [
+                "Games that keep fewer save snapshots (40):",
+                "  39 snapshots. Game: Game 39",
+                "  38 snapshots. Game: Game 38",
+            ]
+        );
+        assert_eq!(lines[17], "  and 25 more");
+        // Those behind "and N more" count too.
+        assert!(lines[18].starts_with("  The next clean-up deletes 780 snapshots of these games"));
+        assert_eq!(lines[20], "Programs that the import adds or changes (1):");
+
+        // Reviewed: these policies for this game, with these snapshots or some of them.
+        let owner = Uuid::from_u128(5);
+        assert!(review.contains_fewer(owner, &fewer(5)));
+        assert!(review.contains_fewer(owner, &fewer(4)));
+        assert!(!review.contains_fewer(owner, &fewer(6)));
+        assert!(!review.contains_fewer(Uuid::from_u128(50), &fewer(5)));
+        let mut other = fewer(5);
+        other.retention.manual.keep_last = Some(1);
+        assert!(!review.contains_fewer(owner, &other));
     }
 
     #[test]

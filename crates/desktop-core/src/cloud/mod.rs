@@ -78,6 +78,8 @@ mod sync_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod token_tests;
+#[cfg(test)]
 mod upload_tests;
 
 pub use self::accounts::{

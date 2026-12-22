@@ -75,13 +75,15 @@ whether `data.json` is in the v2.0.0 format, the number of games and their total
 there, `imported_at`, `offer_dismissed_at`, and `show_offer` (no import ran and the offer was not dismissed). After an
 import or **Not now** the offer never shows, so `legacy_detect` reads no file then: it returns `show_offer: false` with
 no counts. The import commands return the summary (`imported`) or `declined`; the picker
-command returns `null` when the user cancels the picker. One import runs at a time, and no other native dialog (a
-picker or a confirmation) opens while it runs: a command that would open one gets its "nothing happened" result.
+command returns `null` when the user cancels the picker. One import or export runs at a time, and no other native dialog
+(a picker or a confirmation) opens while a v2 import runs: a command that would open one gets its "nothing happened"
+result.
 
 Before it writes anything, the importer shows the native import review ([ADR 0031]), titled "Import Gameplay Time
-Tracker 2 data?", with the buttons **Import** and **Cancel**. It shows the counts, then each program with its
-arguments and each save folder that the import adds. It shows no game name. Only **Import** goes on. Then it makes a
-pre-import database backup
+Tracker 2 data?", with the buttons **Import** and **Cancel**. It shows the counts, then each program with its arguments
+and each save folder that the import adds. It shows no game name of the file. When an imported game has save snapshots
+and no config, the review names it and counts the snapshots that the new retention deletes. Only **Import** goes on.
+Then it makes a pre-import database backup
 ([desktop.md § Export, import and database backup](architecture/desktop.md#export-import-and-database-backup)) and
 imports in one transaction.
 
@@ -200,7 +202,8 @@ A user who imported in M3 has the games but no save backup settings. Running the
   dropped, each dropped one with its reason.
 - The write checks the duplicates again. A program or save folder that it would add and that the review did not show
   (the library changed while the dialog was open) is left out: the game comes without its launch config (path issue
-  `not_reviewed`), or the config is dropped with the reason `not_reviewed`.
+  `not_reviewed`), or the config is dropped with the reason `not_reviewed`. A config whose retention deletes a save
+  snapshot that the review did not count is dropped in the same way.
 
 ## `settings.json` → settings and themes
 

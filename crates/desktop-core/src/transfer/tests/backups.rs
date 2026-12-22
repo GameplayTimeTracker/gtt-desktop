@@ -716,3 +716,178 @@ fn an_existing_imported_save_path_is_checked_on_its_resolved_form() {
         );
     }
 }
+
+/// A file with game 1 and a config that keeps the newest `keep` snapshots of each kind.
+fn keeping(keep: u32) -> Value {
+    let mut file = base();
+    push(&mut file, "games", game(1, "The name in the file"));
+    let mut config = backup(1, "/games/hades");
+    for (field, value) in [
+        ("auto_keep_last", json!(keep)),
+        ("auto_keep_days", Value::Null),
+        ("manual_keep_last", json!(keep)),
+        ("manual_keep_days", Value::Null),
+    ] {
+        config[field] = value;
+    }
+    push(&mut file, "backup_configs", config);
+    file
+}
+
+/// Imports `file` while `sql` runs during the review. Returns the text of the review.
+async fn import_during(
+    core: &Core,
+    file: &Value,
+    mode: ImportMode,
+    sql: Vec<&'static str>,
+) -> (ImportSummary, String) {
+    let meddler = Meddler {
+        pool: core.pool().clone(),
+        sql,
+        asked: Mutex::new(Vec::new()),
+    };
+    let outcome = core
+        .transfer()
+        .import_bytes(bytes(file), mode, &meddler)
+        .await
+        .expect("import");
+    let ImportOutcome::Imported(summary) = outcome else {
+        panic!("declined");
+    };
+    let message = meddler.asked.lock().unwrap_or_else(PoisonError::into_inner)[0]
+        .message
+        .clone();
+    (*summary, message)
+}
+
+/// How many snapshots of game 1 the next clean-up leaves.
+async fn left_after_clean_up(core: &Core) -> usize {
+    let mut conn = core.pool().acquire().await.expect("conn");
+    let snapshots = crate::backups::snapshots_of(&mut conn, game_id(1))
+        .await
+        .expect("snapshots");
+    let Some(config) = crate::backups::load_config(&mut conn, game_id(1))
+        .await
+        .expect("config")
+    else {
+        return snapshots.len();
+    };
+    let retention = crate::backups::retention_of(&config);
+    snapshots.len() - crate::backups::to_delete(&snapshots, &retention, NOW).len()
+}
+
+/// Game 1 with `snapshots`, and a config with the same save folder as [`keeping`], or none.
+async fn library(config: bool, snapshots: u128) -> Core {
+    let core = core().await;
+    insert_game(&core, game_id(1), "Hades").await;
+    if config {
+        store(&core, game_id(1), "/games/hades").await;
+    }
+    for n in 0..snapshots {
+        insert_snapshot(&core, 500 + n, game_id(1)).await;
+    }
+    core
+}
+
+#[tokio::test]
+async fn the_review_counts_the_snapshots_that_a_stricter_retention_deletes() {
+    // Without a config every snapshot stays, so the file's config is stricter there too. A replace
+    // keeps the snapshots of a game that is in the file.
+    for config in [true, false] {
+        for mode in [ImportMode::Merge, ImportMode::Replace] {
+            let core = library(config, 5).await;
+            let (summary, message) = import_during(&core, &keeping(2), mode, Vec::new()).await;
+            assert!(
+                message.contains(
+                    "\nGames that keep fewer save snapshots (1):\n  3 snapshots. Game: Hades\n  \
+                     The next clean-up deletes 3 snapshots of these games for good."
+                ),
+                "{config} {mode:?}: {message}"
+            );
+            assert!(!message.contains("The name in the file"));
+            assert_eq!(summary.backup_configs.skipped, 0);
+            assert_eq!(left_after_clean_up(&core).await, 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_review_says_when_a_stricter_retention_deletes_nothing_yet_and_is_quiet_otherwise() {
+    let core = library(true, 1).await;
+    let (_, message) = import_during(&core, &keeping(1), ImportMode::Merge, Vec::new()).await;
+    assert!(
+        message.contains("(1):\n  no snapshot yet. Game: Hades\n  The next clean-up deletes none"),
+        "{message}"
+    );
+    // The same again, one that keeps more, and a game without a snapshot.
+    for (core, keep) in [(&core, 1), (&core, 2), (&library(true, 0).await, 1)] {
+        let (summary, message) =
+            import_during(core, &keeping(keep), ImportMode::Merge, Vec::new()).await;
+        assert!(!message.contains("fewer save snapshots"), "{message}");
+        assert_eq!(summary.backup_configs.skipped, 0);
+    }
+}
+
+#[tokio::test]
+async fn a_retention_that_the_review_did_not_count_is_not_written() {
+    const MORE: &str = "INSERT INTO backup_snapshot
+         (id, game_id, trigger, file_count, total_size, created_at)
+         SELECT randomblob(16), id, 'manual', 0, 0, 2000 FROM game";
+    const LOOSER: &str =
+        "UPDATE game_backup_config SET manual_keep_last = NULL, auto_keep_last = NULL";
+    let not_reviewed = SkippedEntry {
+        kind: ImportKind::BackupConfig,
+        id: Uuid::from_u128(1),
+        reason: SkipReason::NotReviewed,
+    };
+    for mode in [ImportMode::Merge, ImportMode::Replace] {
+        // The first snapshots, or one more, are made during the review.
+        for (snapshots, sql) in [(0, vec![MORE]), (0, vec![MORE, MORE]), (3, vec![MORE])] {
+            let core = library(true, snapshots).await;
+            let (summary, _) = import_during(&core, &keeping(2), mode, sql.clone()).await;
+            assert!(summary.skipped.contains(&not_reviewed), "{summary:#?}");
+            assert_eq!(
+                left_after_clean_up(&core).await as u128,
+                snapshots + sql.len() as u128
+            );
+        }
+        // The old config becomes looser: the file's was the same, so nothing was reviewed.
+        let core = library(true, 3).await;
+        import_during(&core, &keeping(2), ImportMode::Merge, Vec::new()).await;
+        let (summary, message) = import_during(&core, &keeping(2), mode, vec![LOOSER]).await;
+        assert!(!message.contains("fewer save snapshots"), "{message}");
+        assert!(summary.skipped.contains(&not_reviewed), "{summary:#?}");
+        assert_eq!(left_after_clean_up(&core).await, 3);
+    }
+    // Fewer than the review counted is no reason to skip.
+    let core = library(true, 4).await;
+    let less = "DELETE FROM backup_snapshot WHERE id IN (SELECT max(id) FROM backup_snapshot)";
+    let (summary, _) = import_during(&core, &keeping(2), ImportMode::Merge, vec![less]).await;
+    assert_eq!(summary.backup_configs.changed, 1, "{summary:#?}");
+    assert_eq!(left_after_clean_up(&core).await, 2);
+}
+
+#[tokio::test]
+async fn a_name_in_the_library_cannot_pose_as_another_line_of_the_review() {
+    let core = library(true, 4).await;
+    sqlx::query("UPDATE game SET name = ?1")
+        .bind(format!(
+            "Hades\n  no snapshot yet. Game: Other\u{202e}{}",
+            " x".repeat(200)
+        ))
+        .execute(core.pool())
+        .await
+        .expect("name");
+    let (_, message) = import_during(&core, &keeping(1), ImportMode::Merge, Vec::new()).await;
+    let line = message
+        .lines()
+        .find(|line| line.contains("Hades"))
+        .expect("the game");
+    assert!(
+        line.starts_with("  3 snapshots. Game: Hades no snapshot yet."),
+        "{line}"
+    );
+    assert!(line.chars().count() <= review::MAX_REVIEW_LINE_CHARS);
+    assert!(!message.contains('\u{202e}'));
+    assert_eq!(message.matches("\n  no snapshot yet").count(), 0);
+}

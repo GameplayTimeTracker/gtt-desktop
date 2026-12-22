@@ -17,7 +17,8 @@
 //!    command creating it would refuse. A backup config whose save path fails the save path check
 //!    is dropped and listed.
 //! 2. [`plan`](mod@plan) in a read transaction: what merge or replace does, in counts, and the
-//!    programs, addresses and save paths that it adds or changes ([`review`]).
+//!    programs, addresses and save paths that it adds or changes, and the games that keep fewer
+//!    save snapshots ([`review`]).
 //! 3. The native import review ([`ImportConfirmer`], text from [`confirm_request`]).
 //! 4. A pre-import database backup ([ADR 0026]). If it fails, nothing is written.
 //! 5. In one `BEGIN IMMEDIATE` transaction: plan again on the current state, skipping anything
@@ -27,8 +28,15 @@
 //! 7. The images of the zip, one at a time ([`images`]). Then the import answers, and the asset
 //!    pipeline picks the images that the new games still miss, in the background.
 //!
-//! One import runs at a time; a second one meanwhile is `declined`. From step 4 on the import runs
-//! in its own task, so it goes on when the page that asked for it is gone.
+//! **One at a time** ([`TransferTurn`]). An import of an export, an import of v2 data and an export
+//! never overlap: an export during the images of an import would miss some without saying so, and
+//! two imports would each write what the other one's review did not know. The shell frees its
+//! native-dialog slot with the answer to the review ([ADR 0102]), so the turn is what keeps them
+//! apart from then on. Everything else may run meanwhile, as it may next to any other write: the
+//! second plan of step 5 and the game's lock in step 7 see what changed.
+//!
+//! From step 4 on the import runs in its own task, so it goes on when the page that asked for it is
+//! gone.
 //!
 //! **When GTT stops in step 7**, the data is complete, and the games whose turn had not come show
 //! their old image or the default one. No image is half written ([`crate::assets::ImageStore`]).
@@ -38,6 +46,7 @@
 //! [ADR 0026]: ../../../docs/decisions/0026-database-backup.md
 //! [ADR 0031]: ../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 //! [ADR 0101]: ../../../docs/decisions/0101-export-with-images-format-version-3.md
+//! [ADR 0102]: ../../../docs/decisions/0102-d4-security-review-and-implementation-details.md
 
 mod apply;
 mod archive;
@@ -148,8 +157,8 @@ pub enum SkipReason {
     BuiltinTheme,
     /// The palette has the ID of a built-in palette.
     BuiltinPalette,
-    /// The program, address or save path was not in the import review: the data changed while
-    /// the review was open ([ADR 0031]).
+    /// The program, address or save path, or the snapshots that a stricter retention deletes,
+    /// were not in the import review: the data changed while the review was open ([ADR 0031]).
     ///
     /// [ADR 0031]: ../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
     NotReviewed,
@@ -299,7 +308,8 @@ const fn zero() -> ImportCounts {
 #[serde(tag = "outcome", content = "summary", rename_all = "snake_case")]
 pub enum ImportOutcome {
     Imported(Box<ImportSummary>),
-    /// The user declined the confirmation, or another import was running. Nothing was written.
+    /// The user declined the confirmation, or another import or an export was running. Nothing was
+    /// written.
     Declined,
 }
 
@@ -312,6 +322,10 @@ pub trait ImportConfirmer: Sync {
     /// that closes without an answer is [`Confirmation::Declined`].
     fn confirm(&self, request: &ImportConfirmRequest) -> impl Future<Output = Confirmation> + Send;
 }
+
+/// The right to run an import or an export ([`Transfer::begin`]). It ends when this is dropped.
+#[derive(Debug)]
+pub struct TransferTurn(#[allow(dead_code)] tokio::sync::OwnedMutexGuard<()>);
 
 /// The transfer service. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -331,7 +345,7 @@ struct Inner {
     db_backups: DbBackups,
     /// GTT's data folder, for the save path check.
     data_folder: PathBuf,
-    /// One import at a time.
+    /// The turn of [`Transfer::begin`].
     busy: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -416,6 +430,25 @@ impl Transfer {
         }
     }
 
+    /// The turn of an import or an export, or `None` while another one runs. Take it before the
+    /// picker opens: then the user picks no file for nothing.
+    #[must_use]
+    pub fn begin(&self) -> Option<TransferTurn> {
+        match Arc::clone(&self.inner.busy).try_lock_owned() {
+            Ok(guard) => Some(TransferTurn(guard)),
+            Err(_) => {
+                tracing::debug!("an import or an export is already running");
+                None
+            }
+        }
+    }
+
+    /// [`begin`](Self::begin) after the import or export that runs, for an update: its installer
+    /// must not end the app between the data and the images.
+    pub async fn wait_for_idle(&self) -> TransferTurn {
+        TransferTurn(Arc::clone(&self.inner.busy).lock_owned().await)
+    }
+
     /// Imports an export file that the user picked in a native picker
     /// (`transfer_import_via_picker`). See the module docs for the steps.
     ///
@@ -431,19 +464,16 @@ impl Transfer {
     /// lists it.
     pub async fn import_file<C: ImportConfirmer>(
         &self,
+        turn: TransferTurn,
         path: &Path,
         mode: ImportMode,
         confirmer: &C,
     ) -> CoreResult<ImportOutcome> {
-        let Ok(busy) = Arc::clone(&self.inner.busy).try_lock_owned() else {
-            tracing::debug!("an import is already running");
-            return Ok(ImportOutcome::Declined);
-        };
         tracing::debug!(path = %path.display(), ?mode, "importing an export file");
         let path = path.to_owned();
         let source = blocking(move || check::read_file(&path)).await?;
         let known = review::known_folders_from_os().await?;
-        self.import_source(source, mode, confirmer, known, busy)
+        self.import_source(source, mode, confirmer, known, turn)
             .await
     }
 
@@ -459,14 +489,14 @@ impl Transfer {
     ) -> CoreResult<ImportOutcome> {
         use std::io::Write;
 
-        let Ok(busy) = Arc::clone(&self.inner.busy).try_lock_owned() else {
+        let Some(turn) = self.begin() else {
             return Ok(ImportOutcome::Declined);
         };
         let mut file = tempfile::tempfile()?;
         file.write_all(&bytes)?;
         let source = check::read_source(file)?;
         let known = review::test_known_folders(crate::games::validate::Platform::Unix);
-        self.import_source(source, mode, confirmer, known, busy)
+        self.import_source(source, mode, confirmer, known, turn)
             .await
     }
 
@@ -476,7 +506,7 @@ impl Transfer {
         mode: ImportMode,
         confirmer: &C,
         known: KnownFolders,
-        busy: tokio::sync::OwnedMutexGuard<()>,
+        turn: TransferTurn,
     ) -> CoreResult<ImportOutcome> {
         let context = {
             let mut conn = self.inner.pool.acquire().await?;
@@ -507,10 +537,10 @@ impl Transfer {
         }
 
         // Its own task: a command is dropped when its page goes away, and that must not stop an
-        // import between the commit and the events or the images. The guard goes along.
+        // import between the commit and the events or the images. The turn goes along.
         let transfer = self.clone();
         let summary = tokio::spawn(async move {
-            let _busy = busy;
+            let _turn = turn;
             transfer.write(checked, mode, &reviewed, archive).await
         })
         .await

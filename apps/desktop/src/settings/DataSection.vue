@@ -110,8 +110,9 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
             <div class="row__main">
               <label class="modes__name" :for="ids.replace">Replace all my data</label>
               <p :id="`${ids.replace}-help`" class="muted">
-                Deletes every game with its sessions, launch configs and process matchers, every
-                custom theme and chart palette and the exported settings, then imports the file. It
+                Deletes every game with its icon and hero image, sessions, launch configs and
+                process matchers, every custom theme and chart palette and the exported settings,
+                then imports the file. The backup of the database does not contain the images. It
                 does not run while a game is running.
               </p>
             </div>

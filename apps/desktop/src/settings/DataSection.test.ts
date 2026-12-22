@@ -261,7 +261,7 @@ describe('import of a GTT export', () => {
     const content = dataText()
     expect(content).toContain('Replace all my data')
     expect(content).toContain(
-      'Deletes every game with its sessions, launch configs and process matchers, every custom theme and chart palette and the exported settings, then imports the file.',
+      'Deletes every game with its icon and hero image, sessions, launch configs and process matchers, every custom theme and chart palette and the exported settings, then imports the file. The backup of the database does not contain the images.',
     )
     expect(content).toContain('Before it changes anything, GTT asks you in a dialog')
     expect(content).toContain('makes a backup of its database first')

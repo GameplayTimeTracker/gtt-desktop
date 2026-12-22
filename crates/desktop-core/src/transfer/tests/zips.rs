@@ -192,7 +192,7 @@ fn a_plain_zip_passes() {
         vec![
             json_entry(),
             stored(image_name(1), &picture),
-            deflated(format!("images/{}/hero.png", uid(1)), &picture),
+            stored(format!("images/{}/hero.png", uid(1)), &picture),
         ],
         // The JSON last, as the export writes it, and an empty image.
         vec![stored(image_name(2), b""), json_entry()],
@@ -516,7 +516,7 @@ fn the_most_entries_pass() {
         .flat_map(|n| {
             [
                 stored(image_name(n), b"icon"),
-                deflated(format!("images/{}/hero.png", uid(n)), b"hero"),
+                stored(format!("images/{}/hero.png", uid(n)), b"hero"),
             ]
         })
         .collect();
@@ -542,25 +542,21 @@ fn an_entry_that_unpacks_to_too_much_is_refused() {
     };
     // By its own word.
     let zeros = vec![0; 100_001];
-    let bomb = zip(&[json_entry(), deflated(image_name(1), &zeros)]);
-    assert!(bomb.len() < 1000, "a small file");
+    let bomb = zip(&[json_entry(), stored(image_name(1), &zeros)]);
     let error = open_with(&bomb, limits).expect_err("too large");
     assert!(error.to_string().contains("larger than 20 MiB"), "{error}");
-    let fits = zip(&[json_entry(), deflated(image_name(1), &zeros[1..])]);
+    let fits = zip(&[json_entry(), stored(image_name(1), &zeros[1..])]);
     open_with(&fits, limits).expect("at the limit");
     let json = zip(&[deflated(JSON_NAME, &vec![b' '; 1024 * 1024 + 1])]);
+    assert!(json.len() < 2000, "a small file");
     let error = open_with(&json, limits).expect_err("too large");
     assert_eq!(error.code(), "transfer.too_large");
 
     // It lies: the bytes that come out count, and stop at the declared size.
-    for entry in [json_entry(), deflated(image_name(1), &zeros)] {
-        let lies = entry.both(|h| h.size = 10);
-        let mut entries = vec![lies];
-        if entries[0].central.name != JSON_NAME.as_bytes() {
-            entries.push(json_entry());
-        }
-        assert_refused(&zip(&entries), "larger than it says");
-    }
+    let lies = json_entry().both(|h| h.size = 10);
+    assert_refused(&zip(&[lies]), "larger than it says");
+    let lies = stored(image_name(1), &zeros).both(|h| h.size = 10);
+    assert_refused(&zip(&[lies, json_entry()]), "wrong size");
     let more = json_entry().both(|h| h.size += 1);
     assert_refused(&zip(&[more]), "smaller than it says");
     let stored = stored(JSON_NAME, JSON).both(|h| h.size += 1);
@@ -573,24 +569,40 @@ fn the_real_limits_are_the_documented_ones() {
     assert_eq!(LIMITS.unpacked, 4 << 30);
     assert_eq!(LIMITS.json, 32 << 20);
     assert_eq!(LIMITS.image, 20 << 20);
-    // A lie about a real bomb is refused from the header alone.
-    let bomb = stored(image_name(1), b"x").both(|h| h.size = (20 << 20) + 1);
-    let bomb = bomb.both(|h| h.method = DEFLATED);
-    assert_refused(&zip(&[json_entry(), bomb]), "larger than 20 MiB");
+    // Refused from the header alone.
+    let large = stored(image_name(1), b"x").both(|h| {
+        h.size = (20 << 20) + 1;
+        h.packed = h.size;
+    });
+    assert_refused(&zip(&[json_entry(), large]), "larger than 20 MiB");
+}
+
+/// The export only stores images. Deflate packs a PNG of one color again, so a small file could hold
+/// thousands of images that each take long to decode.
+#[test]
+fn a_deflated_image_is_refused() {
+    for (name, picture) in [
+        (image_name(1), vec![0; 100_000]),
+        (format!("images/{}/hero.png", uid(1)), b"small".to_vec()),
+        (image_name(2), Vec::new()),
+    ] {
+        let entries = [deflated(name, &picture), json_entry()];
+        assert_refused(&zip(&entries), "compressed image");
+    }
 }
 
 #[test]
-fn many_small_bombs_together_are_refused() {
+fn entries_that_are_too_large_together_are_refused() {
     let limits = Limits {
         unpacked: 1_000_000,
         ..LIMITS
     };
     let zeros = vec![0; 100_000];
     let mut entries = vec![json_entry()];
-    entries.extend((1..=9).map(|n| deflated(image_name(n), &zeros)));
+    entries.extend((1..=9).map(|n| stored(image_name(n), &zeros)));
     open_with(&zip(&entries), limits).expect("900 KB");
-    entries.push(deflated(image_name(10), &zeros));
-    let error = open_with(&zip(&entries), limits).expect_err("a bomb");
+    entries.push(stored(image_name(10), &zeros));
+    let error = open_with(&zip(&entries), limits).expect_err("too large");
     assert!(error.to_string().contains("too much data"), "{error}");
 }
 

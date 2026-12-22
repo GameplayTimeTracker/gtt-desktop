@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::assets::ImageKind;
 use crate::assets::ImageKind::{Hero, Icon};
+use crate::assets::decode::{MAX_HERO_SIDE, MAX_ICON_SIDE};
 use crate::transfer::archive::{LIMITS, ZipWriter};
 use crate::transfer::check::Source;
 
@@ -27,6 +28,17 @@ async fn with_images() -> WithImages {
 fn png(color: u8) -> Vec<u8> {
     let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([color, 0, 0, 255]));
     crate::assets::decode::encode_png(&image).expect("png")
+}
+
+/// A PNG whose header names another size. It has no pixels for it, so it only decodes with 8x8.
+fn sized_png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = png(1);
+    bytes[16..20].copy_from_slice(&width.to_be_bytes());
+    bytes[20..24].copy_from_slice(&height.to_be_bytes());
+    let mut crc = flate2::Crc::new();
+    crc.update(&bytes[12..29]);
+    bytes[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+    bytes
 }
 
 /// The columns of an image: the path, the pick and the asset.
@@ -244,7 +256,8 @@ async fn a_replace_takes_the_images_of_the_file() {
 
     // The hero that the file does not have: the automatic choice makes one from the icon, and
     // leaves the icon of the file alone although nobody picked it.
-    for _ in 0..200 {
+    // A debug build under load can take seconds.
+    for _ in 0..1500 {
         if here.image(1, Hero).await.is_some() {
             break;
         }
@@ -257,18 +270,8 @@ async fn a_replace_takes_the_images_of_the_file() {
 
 #[tokio::test]
 async fn a_bad_picture_is_skipped_and_listed_and_the_rest_is_imported() {
-    use crate::assets::decode::MAX_DIMENSION;
     let here = with_images().await;
-    let huge = {
-        // A header that says one pixel more than the decoder takes, with no pixels behind it.
-        let mut bytes = png(1);
-        bytes[16..20].copy_from_slice(&(MAX_DIMENSION + 1).to_be_bytes());
-        bytes[20..24].copy_from_slice(&(MAX_DIMENSION + 1).to_be_bytes());
-        let mut crc = flate2::Crc::new();
-        crc.update(&bytes[12..29]);
-        bytes[29..33].copy_from_slice(&crc.sum().to_be_bytes());
-        bytes
-    };
+    let huge = sized_png(MAX_ICON_SIDE + 1, 1);
     let jpeg = b"\xff\xd8\xff\xe0 not the format of the export".to_vec();
     let mut cut = png(1);
     cut.truncate(40);
@@ -581,7 +584,12 @@ async fn a_file_that_changes_during_the_review_gives_no_unchecked_data() {
         let outcome = here
             .core
             .transfer()
-            .import_file(&path, ImportMode::Merge, &confirmer)
+            .import_file(
+                here.core.transfer().begin().expect("turn"),
+                &path,
+                ImportMode::Merge,
+                &confirmer,
+            )
             .await
             .expect("import");
         let ImportOutcome::Imported(summary) = outcome else {
@@ -635,4 +643,74 @@ async fn an_approved_import_goes_on_when_its_page_is_gone() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the import stopped");
+}
+
+/// An export never holds a larger image than GTT stores. The header alone decides: these images have
+/// no pixels, so one that got past the check would be "damaged".
+#[test]
+fn an_imported_image_may_be_as_large_as_a_stored_one() {
+    use crate::assets::decode::imported;
+    for (kind, side) in [(Icon, MAX_ICON_SIDE), (Hero, MAX_HERO_SIDE)] {
+        for (width, height) in [(side + 1, 1), (1, side + 1), (8192, 8192)] {
+            let error = imported(&sized_png(width, height), kind).expect_err("too large");
+            assert_eq!(error.code(), "assets.invalid_image");
+            assert!(error.to_string().contains("that GTT stores"), "{error}");
+        }
+        let full = image::RgbaImage::from_pixel(side, 2, image::Rgba([9, 0, 0, 255]));
+        let full = crate::assets::decode::encode_png(&full).expect("png");
+        let png = imported(&full, kind).expect("the largest that GTT stores");
+        let image = image::load_from_memory(&png).expect("png");
+        assert_eq!((image.width(), image.height()), (side, 2));
+    }
+}
+
+/// The answer to the review ends the question: from then on only the turn is held.
+#[tokio::test]
+async fn an_import_keeps_other_imports_and_exports_away_until_its_last_image() {
+    let here = with_images().await;
+    let mut file = base();
+    let mut entry = game(1, "Hades");
+    entry["icon"] = image_field(true, None);
+    push(&mut file, "games", entry);
+    let bytes = zip(&file, &[(1, Icon, png(7))]);
+    // Somebody else changes the images of the game: the import waits with its image.
+    let held = here.core.assets().hold_game(game_id(1)).await;
+    let transfer = here.core.transfer().clone();
+    let running = tokio::spawn(async move {
+        transfer
+            .import_bytes(bytes, ImportMode::Merge, &Answer::yes())
+            .await
+    });
+    while count(&here.core, "game").await == 0 {
+        assert!(!running.is_finished());
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(here.core.transfer().begin().is_none());
+    // An update waits for it.
+    let transfer = here.core.transfer().clone();
+    let mut idle = tokio::spawn(async move { transfer.wait_for_idle().await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut idle)
+            .await
+            .is_err()
+    );
+    // The library is usable: a game can be deleted and purged. Its image is then not stored.
+    here.core.games().delete(game_id(1)).await.expect("delete");
+    here.core
+        .games()
+        .purge_unconfirmed(game_id(1))
+        .await
+        .expect("purge");
+    drop(held);
+    let outcome = running.await.expect("task").expect("import");
+    let ImportOutcome::Imported(summary) = outcome else {
+        panic!("declined");
+    };
+    assert_eq!(counts(&summary.images), (1, 0, 0, 1));
+    assert_eq!(summary.images.skipped[0].reason, ImageSkipReason::NotStored);
+    assert!(!here.images.path().join(uid(1)).exists());
+    let turn = idle.await.expect("idle");
+    assert!(here.core.transfer().begin().is_none());
+    drop(turn);
+    assert!(here.core.transfer().begin().is_some());
 }

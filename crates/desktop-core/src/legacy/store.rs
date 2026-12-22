@@ -8,7 +8,8 @@
 //! **Backup configs** ([ADR 0032]). A new game gets its config with it. An entry whose
 //! `legacy_key` a game has already gives that game a config only when it has none. A program or
 //! save folder that the import review did not show ([ADR 0031]) is not written: the game comes
-//! without it, and the summary says why.
+//! without it, and the summary says why. The same goes for a config whose retention deletes a
+//! snapshot that the review did not count: a game can have snapshots and no config.
 //!
 //! [ADR 0027]: ../../../../docs/decisions/0027-v2-importer-in-m3.md
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
@@ -20,7 +21,7 @@ use serde_json::Value;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
-use super::data::PlannedGame;
+use super::data::{PlannedBackup, PlannedGame};
 use super::settings_file::PlannedSettings;
 use super::{
     BackupAction, Duplicates, IMPORTED_AT_KEY, ImportedGame, LegacyDroppedConfig, LegacySkipReason,
@@ -82,10 +83,11 @@ pub(super) async fn write(
                 let Some(existing) = game_by_legacy_key(conn, game.legacy_key).await? else {
                     continue;
                 };
-                (existing, backup_action(conn, game, Some(existing)).await?)
+                let action = backup_action(conn, game, Some(existing), now).await?;
+                (existing, action)
             }
             None => {
-                let action = backup_action(conn, game, None).await?;
+                let action = backup_action(conn, game, None, now).await?;
                 let program_reviewed =
                     program_entry(game).is_none_or(|entry| reviewed.contains(&entry));
                 let imported = write_game(conn, user, game, program_reviewed, now).await?;
@@ -103,16 +105,18 @@ pub(super) async fn write(
             BackupAction::None => {}
             BackupAction::AlreadySet => written.backup_configs_already_set += 1,
             BackupAction::Dropped(reason) => written.backup_configs_dropped.push(drop(reason)),
-            BackupAction::Add(backup) if !reviewed.contains(&save_folder_entry(game, backup)) => {
+            BackupAction::Add { backup, fewer }
+                if !reviewed.contains(&save_folder_entry(game, backup))
+                    || fewer
+                        .as_ref()
+                        .is_some_and(|f| !reviewed.contains_fewer(game.legacy_key, f)) =>
+            {
                 written
                     .backup_configs_dropped
                     .push(drop(ConfigDropReason::NotReviewed));
             }
-            BackupAction::Add(backup) => {
-                let mut config = BackupConfig::new(game_id, backup.save_path.clone(), now);
-                config.auto_enabled = backup.auto_enabled;
-                config.min_session_minutes = backup.min_session_minutes;
-                config.auto_keep_days = Some(backup.auto_keep_days);
+            BackupAction::Add { backup, .. } => {
+                let config = backup_config(game_id, backup, now);
                 crate::backups::store_config(conn, &config).await?;
                 written.backup_configs.push(game_id);
             }
@@ -316,6 +320,7 @@ pub(super) async fn backup_action<'a>(
     conn: &mut SqliteConnection,
     game: &'a PlannedGame,
     existing: Option<GameId>,
+    now: Timestamp,
 ) -> CoreResult<BackupAction<'a>> {
     let Some(backup) = &game.backup else {
         return Ok(BackupAction::None);
@@ -324,16 +329,34 @@ pub(super) async fn backup_action<'a>(
         let has_config: Option<i64> =
             sqlx::query_scalar("SELECT 1 FROM game_backup_config WHERE game_id = ?1")
                 .bind(id)
-                .fetch_optional(conn)
+                .fetch_optional(&mut *conn)
                 .await?;
         if has_config.is_some() {
             return Ok(BackupAction::AlreadySet);
         }
     }
     Ok(match backup {
-        Ok(backup) => BackupAction::Add(backup),
+        Ok(backup) => BackupAction::Add {
+            backup,
+            fewer: match existing {
+                Some(id) => {
+                    let config = backup_config(id, backup, now);
+                    crate::backups::fewer_snapshots(conn, id, &config, now).await?
+                }
+                None => None,
+            },
+        },
         Err(reason) => BackupAction::Dropped(*reason),
     })
+}
+
+/// The config that a v2 entry gives its game.
+fn backup_config(game_id: GameId, backup: &PlannedBackup, now: Timestamp) -> BackupConfig {
+    let mut config = BackupConfig::new(game_id, backup.save_path.clone(), now);
+    config.auto_enabled = backup.auto_enabled;
+    config.min_session_minutes = backup.min_session_minutes;
+    config.auto_keep_days = Some(backup.auto_keep_days);
+    config
 }
 
 /// Whether a game that is not deleted has an executable launch config with this target key: the

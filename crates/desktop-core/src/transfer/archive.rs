@@ -14,8 +14,9 @@
 //! - The end record is the last 22 bytes: no archive comment, one disk, no Zip64.
 //! - Every name is `gtt-export.json` or `images/<game id>/icon.png` / `hero.png`, once. No name is
 //!   ever used as a path.
-//! - An entry is a regular file, stored or deflated, with no encryption, no data descriptor, no
-//!   extra field and no comment.
+//! - An entry is a regular file with no encryption, no data descriptor, no extra field and no
+//!   comment. The JSON is stored or deflated. An image is stored: the export never deflates one,
+//!   and a deflated image could hide thousands of large PNGs in a small file.
 //! - The local headers repeat the central directory's values, and the entries lie one after the
 //!   other from the first byte of the file. So two entries cannot share data.
 //! - The bytes that come out are counted, for each entry and in total. The sizes in the headers
@@ -298,7 +299,8 @@ impl Archive {
         match facts.method {
             STORED if facts.packed == facts.size => {}
             STORED => return Err(invalid("an entry has a wrong size")),
-            DEFLATED => {}
+            DEFLATED if name == EntryName::Json => {}
+            DEFLATED => return Err(invalid("it has a compressed image")),
             _ => {
                 return Err(invalid(
                     "an entry is packed in a way that GTT does not read",

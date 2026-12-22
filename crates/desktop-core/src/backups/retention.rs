@@ -6,7 +6,8 @@
 //! The blobs go with the next garbage collection ([`super::gc`]). A local snapshot is never
 //! `kept` (the server's "keep" flag): every candidate has `kept: false`.
 //!
-//! [`is_stricter`] and [`describe`] are the confirmation of a policy change, not the decision.
+//! [`stricter`], [`newly_expired`] and [`describe`] are the confirmation of a policy change, not the
+//! decision. [`fewer_snapshots`] is the same for the config of an import, which its review shows.
 //!
 //! [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
 //! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
@@ -121,6 +122,11 @@ pub(crate) fn is_stricter(old: RetentionPolicy, new: RetentionPolicy) -> bool {
     })
 }
 
+/// [`is_stricter`] for one of a game's two policies.
+pub(crate) fn stricter(old: &GameRetention, new: &GameRetention) -> bool {
+    is_stricter(old.auto, new.auto) || is_stricter(old.manual, new.manual)
+}
+
 /// A policy in words, for the confirmation: `keep all`, `keep the newest 5`, …
 pub(crate) fn describe(policy: RetentionPolicy) -> String {
     let plural = |n: u32, one: &str, many: &str| {
@@ -163,6 +169,66 @@ pub(crate) fn to_delete(
         .into_iter()
         .map(SnapshotId::from_uuid)
         .collect()
+}
+
+/// The snapshots of **one game** that `new` deletes at `now` and `old` keeps. What the old
+/// policies delete too is no result of the change.
+pub(crate) fn newly_expired(
+    snapshots: &[RetentionCandidate],
+    old: &GameRetention,
+    new: &GameRetention,
+    now: Timestamp,
+) -> HashSet<SnapshotId> {
+    let expired_before: HashSet<_> = to_delete(snapshots, old, now).into_iter().collect();
+    to_delete(snapshots, new, now)
+        .into_iter()
+        .filter(|id| !expired_before.contains(id))
+        .collect()
+}
+
+/// A stricter retention that an import gives a game with snapshots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FewerSnapshots {
+    /// The name that the game has now, not the one in the file: the user knows it.
+    pub(crate) game_name: String,
+    pub(crate) retention: GameRetention,
+    /// The snapshots that the next clean-up deletes because of it.
+    pub(crate) deletes: HashSet<SnapshotId>,
+}
+
+/// What `new` changes for the snapshots of a game, against the config that it has in the database.
+/// `None` when it has no snapshots, or when the new policies keep all that the old ones keep. A
+/// game without a config has no policies: every snapshot stays, so any limit is stricter.
+pub(crate) async fn fewer_snapshots(
+    conn: &mut SqliteConnection,
+    game_id: GameId,
+    new: &BackupConfig,
+    now: Timestamp,
+) -> CoreResult<Option<FewerSnapshots>> {
+    let snapshots = snapshots_of(&mut *conn, game_id).await?;
+    if snapshots.is_empty() {
+        return Ok(None);
+    }
+    let old = load_config(&mut *conn, game_id).await?.map_or(
+        GameRetention {
+            auto: RetentionPolicy::KEEP_ALL,
+            manual: RetentionPolicy::KEEP_ALL,
+        },
+        |config| retention_of(&config),
+    );
+    let retention = retention_of(new);
+    if !stricter(&old, &retention) {
+        return Ok(None);
+    }
+    let game_name = sqlx::query_scalar("SELECT name FROM game WHERE id = ?1")
+        .bind(game_id)
+        .fetch_one(conn)
+        .await?;
+    Ok(Some(FewerSnapshots {
+        game_name,
+        retention,
+        deletes: newly_expired(&snapshots, &old, &retention, now),
+    }))
 }
 
 #[derive(sqlx::FromRow)]

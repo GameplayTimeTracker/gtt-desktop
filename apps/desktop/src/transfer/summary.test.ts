@@ -151,7 +151,9 @@ describe('the summary of an export file', () => {
     expect(some).toContain(
       '2 images not added, because the games have one already. Your own images stay.',
     )
-    expect(some).toContain('2 images skipped: damaged, or not a picture that GTT can read.')
+    expect(some).toContain(
+      '2 images skipped: damaged, larger than the images that GTT keeps, or not a picture.',
+    )
     expect(some).toContain('1 image skipped: the file changed')
     expect(some).toContain('3 more images skipped, not listed here.')
     expect(some).not.toContain('secret-id')

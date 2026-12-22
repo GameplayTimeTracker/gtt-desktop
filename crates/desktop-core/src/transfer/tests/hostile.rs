@@ -715,7 +715,12 @@ async fn a_file_over_the_cap_is_refused_before_it_is_read() {
     drop(file);
     let error = core
         .transfer()
-        .import_file(&path, ImportMode::Merge, &Answer::yes())
+        .import_file(
+            core.transfer().begin().expect("turn"),
+            &path,
+            ImportMode::Merge,
+            &Answer::yes(),
+        )
         .await
         .expect_err("too large");
     assert_eq!(error.code(), "transfer.too_large");
@@ -723,7 +728,12 @@ async fn a_file_over_the_cap_is_refused_before_it_is_read() {
     // A folder is no file.
     let error = core
         .transfer()
-        .import_file(dir.path(), ImportMode::Merge, &Answer::yes())
+        .import_file(
+            core.transfer().begin().expect("turn"),
+            dir.path(),
+            ImportMode::Merge,
+            &Answer::yes(),
+        )
         .await
         .expect_err("a folder");
     assert_eq!(field_of(&error).as_deref(), Some("file"));
@@ -733,7 +743,12 @@ async fn a_file_over_the_cap_is_refused_before_it_is_read() {
     std::fs::write(&path, bytes(&with_game())).expect("write");
     let outcome = core
         .transfer()
-        .import_file(&path, ImportMode::Merge, &Answer::yes())
+        .import_file(
+            core.transfer().begin().expect("turn"),
+            &path,
+            ImportMode::Merge,
+            &Answer::yes(),
+        )
         .await
         .expect("import");
     assert!(matches!(outcome, ImportOutcome::Imported(s) if s.games.new == 1));
@@ -753,8 +768,12 @@ async fn a_fifo_is_refused_without_blocking() {
     assert!(status.success());
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        core.transfer()
-            .import_file(&path, ImportMode::Merge, &Answer::yes()),
+        core.transfer().import_file(
+            core.transfer().begin().expect("turn"),
+            &path,
+            ImportMode::Merge,
+            &Answer::yes(),
+        ),
     )
     .await
     .expect("no hang")
@@ -775,7 +794,12 @@ async fn a_linked_export_file_is_refused_without_being_followed() {
     std::os::unix::fs::symlink(&real, &link).expect("symlink");
     let error = core
         .transfer()
-        .import_file(&link, ImportMode::Merge, &Answer::yes())
+        .import_file(
+            core.transfer().begin().expect("turn"),
+            &link,
+            ImportMode::Merge,
+            &Answer::yes(),
+        )
         .await
         .expect_err("a link");
     assert_eq!(field_of(&error).as_deref(), Some("file"));
@@ -785,7 +809,12 @@ async fn a_linked_export_file_is_refused_without_being_followed() {
     std::os::unix::fs::symlink(dir.path().join("gone.json"), &dangling).expect("symlink");
     let error = core
         .transfer()
-        .import_file(&dangling, ImportMode::Merge, &Answer::yes())
+        .import_file(
+            core.transfer().begin().expect("turn"),
+            &dangling,
+            ImportMode::Merge,
+            &Answer::yes(),
+        )
         .await
         .expect_err("a dangling link");
     assert_eq!(field_of(&error).as_deref(), Some("file"));

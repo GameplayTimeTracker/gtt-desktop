@@ -489,6 +489,21 @@ async fn a_game_without_a_config_keeps_its_snapshots() {
     assert_eq!(snapshot_ids(&core, live).await.len(), 3);
 }
 
+/// Picking the save folder again must not start the default limit: that would delete the old
+/// snapshots without a question.
+#[tokio::test]
+async fn a_picked_folder_brings_no_limit_to_a_game_with_snapshots() {
+    let core = core().await;
+    let (live, _, saves) = two_games_with_old_snapshots(&core).await;
+    core.backups().config_clear(live).await.expect("clear");
+    let config = pick(&core, live, &saves.path().join("live"))
+        .await
+        .expect("pick");
+    assert_eq!(config.auto_keep_days, None);
+    core.backups().daily_run().await;
+    assert_eq!(snapshot_ids(&core, live).await.len(), 3);
+}
+
 #[tokio::test]
 async fn the_daily_job_runs_after_its_first_delay() {
     let core = core().await;

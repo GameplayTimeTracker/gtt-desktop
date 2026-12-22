@@ -116,6 +116,8 @@ pub(crate) struct FakeState {
     /// The refresh token the last rotation replaced, and the pair it gave.
     previous: Option<(String, TokenResponse)>,
     pub(crate) refresh_mode: RefreshMode,
+    /// Holds the answer to every refresh until it has a permit. The server has rotated by then.
+    pub(crate) refresh_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Every `/oauth/token` body, as JSON.
     pub(crate) token_requests: Vec<serde_json::Value>,
     pub(crate) refresh_calls: usize,
@@ -368,6 +370,7 @@ impl FakeServer {
             refresh: None,
             previous: None,
             refresh_mode: RefreshMode::Normal,
+            refresh_gate: None,
             token_requests: Vec::new(),
             refresh_calls: 0,
             deletes: 0,
@@ -603,6 +606,10 @@ async fn token(State(state): Shared, Json(body): Json<serde_json::Value>) -> Res
                 RefreshMode::StallFirst(wait) if first => tokio::time::sleep(wait).await,
                 RefreshMode::Slow(wait) => tokio::time::sleep(wait).await,
                 _ => {}
+            }
+            let gate = state.lock().expect("lock").refresh_gate.clone();
+            if let Some(gate) = gate {
+                let _permit = gate.acquire().await;
             }
             match answer {
                 Some(pair) => Json(pair).into_response(),

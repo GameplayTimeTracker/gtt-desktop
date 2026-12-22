@@ -1,8 +1,9 @@
 //! The text of the v2 import's native review ([ADR 0031] § The import review, [ADR 0032]).
 //!
-//! The counts come first, in fixed words; then the sections of the shared [`Review`]: each program
-//! of a new game with its arguments, and each save folder that the import adds. No game name is
-//! shown: a v2 name has fewer rules than a path, and could pose as a line of a section.
+//! The counts come first, in fixed words; then the sections of the shared [`Review`]: the games in
+//! the library that get a retention for the snapshots they have, each program of a new game with its
+//! arguments, and each save folder that the import adds. No game name of the file is shown: a v2
+//! name has fewer rules than a path, and could pose as a line of a section.
 //!
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 //! [ADR 0032]: ../../../../docs/decisions/0032-v2-import-re-run-fills-save-backup-settings.md

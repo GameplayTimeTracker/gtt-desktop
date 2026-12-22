@@ -5,7 +5,8 @@
 //! transaction, where its result is applied. The database can change while the dialog is open,
 //! so the second plan is the one that counts. The second plan gets the [`Review`] of the first,
 //! and skips every program, address or save path that it would add or change and that is not in
-//! it ([ADR 0031]).
+//! it ([ADR 0031]). It also skips a backup config that deletes a save snapshot which the review did
+//! not count ([ADR 0102]).
 //!
 //! **Replace and save snapshots** ([ADR 0028] § Deleted games and the replace import). A game
 //! that has a snapshot cannot be hard-deleted. When the file does not have its ID, it stays as a
@@ -19,6 +20,7 @@
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
 //! [ADR 0101]: ../../../../docs/decisions/0101-export-with-images-format-version-3.md
+//! [ADR 0102]: ../../../../docs/decisions/0102-d4-security-review-and-implementation-details.md
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -85,7 +87,8 @@ pub(crate) struct Plan<'a> {
     pub(crate) settings: Vec<(&'static SettingDef, &'a Value)>,
     /// Every game whose row, configs, matchers or sessions the import changes.
     pub(crate) touched: BTreeSet<GameId>,
-    /// The programs, addresses and save paths that the import adds or changes.
+    /// The programs, addresses and save paths that the import adds or changes, and the games that
+    /// keep fewer snapshots.
     pub(crate) review: Review,
 }
 
@@ -245,8 +248,8 @@ fn count(value: usize) -> u32 {
 
 /// Plans the import of `checked` in `mode`. `now` and `unwritten` come from the sessions
 /// service, read under the tracker's lock. `reviewed` is `None` for the plan of the review, and
-/// the review of that plan for the plan that is written: then a program, address or save path
-/// that is not in it is skipped (`not_reviewed`).
+/// the review of that plan for the plan that is written: then a program, address, save path or
+/// stricter retention that is not in it is skipped (`not_reviewed`).
 ///
 /// # Errors
 ///
@@ -714,19 +717,30 @@ pub(crate) async fn plan<'a>(
         } else {
             crate::backups::load_config(&mut *conn, config.game_id).await?
         };
-        if existing
+        let folder = existing
             .as_ref()
             .is_none_or(|db| db.save_path != config.save_path)
-        {
-            let review_entry = ReviewEntry::SaveFolder {
+            .then(|| ReviewEntry::SaveFolder {
                 owner: id,
                 path: config.save_path.clone(),
-            };
-            if reviewed.is_some_and(|reviewed| !reviewed.contains(&review_entry)) {
-                tally.skip(ImportKind::BackupConfig, id, SkipReason::NotReviewed);
-                continue;
-            }
-            plan.review.push(review_entry);
+            });
+        // Against the database in both modes: a replace keeps the snapshots of the game too.
+        let fewer =
+            crate::backups::fewer_snapshots(&mut *conn, config.game_id, config, now).await?;
+        if reviewed.is_some_and(|reviewed| {
+            folder.as_ref().is_some_and(|f| !reviewed.contains(f))
+                || fewer
+                    .as_ref()
+                    .is_some_and(|f| !reviewed.contains_fewer(id, f))
+        }) {
+            tally.skip(ImportKind::BackupConfig, id, SkipReason::NotReviewed);
+            continue;
+        }
+        if let Some(folder) = folder {
+            plan.review.push(folder);
+        }
+        if let Some(fewer) = fewer {
+            plan.review.push_fewer(id, fewer);
         }
         match existing {
             Some(db) if same_backup_config(&db, config) => {

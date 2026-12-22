@@ -6,10 +6,11 @@
 //! registry and the registry's own text is shown, so a file can turn off a backup or slow
 //! tracking only in plain view. Their values and the skipped keys are not shown.
 //!
-//! Then the sections of the [`Review`]: the programs, addresses and save folders that the import
-//! adds or changes. These are values from the file, each of which passed checks that refuse
-//! control characters, line breaks and format characters; the review escapes any that slipped
-//! through, and cuts each line to 120 characters. Game names are never shown.
+//! Then the sections of the [`Review`]: the games that keep fewer save snapshots, and the programs,
+//! addresses and save folders that the import adds or changes. The latter are values from the file,
+//! each of which passed checks that refuse control characters, line breaks and format characters;
+//! the review escapes any that slipped through, and cuts each line to 120 characters. No game name
+//! of the file is shown.
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
@@ -56,9 +57,9 @@ pub fn confirm_request(summary: &ImportSummary, review: &Review) -> ImportConfir
         }
         ImportMode::Replace => {
             lines.push(
-                "ALL games, sessions, launch configs, process matchers, custom themes and chart \
-                 palettes are deleted, and the settings in the file are reset. Then the file is imported in \
-                 their place."
+                "ALL games with their icons and hero images, sessions, launch configs, process \
+                 matchers, custom themes and chart palettes are deleted, and the settings in the \
+                 file are reset. Then the file is imported in their place."
                     .to_owned(),
             );
             if let Some(deleted) = &summary.deleted {
@@ -134,11 +135,16 @@ pub fn confirm_request(summary: &ImportSummary, review: &Review) -> ImportConfir
             summary.unconfirmed_launch_configs
         ));
     }
-    lines.push(
-        "A backup of the database is made first. Continue only if you trust where the file \
-         came from."
-            .to_owned(),
-    );
+    let backup = match summary.mode {
+        ImportMode::Merge => "A backup of the database is made first.",
+        ImportMode::Replace => {
+            "A backup of the database is made first. It does NOT contain the icons and hero images: \
+             they cannot be brought back from it."
+        }
+    };
+    lines.push(format!(
+        "{backup} Continue only if you trust where the file came from."
+    ));
     ImportConfirmRequest {
         mode: summary.mode,
         title: title.to_owned(),

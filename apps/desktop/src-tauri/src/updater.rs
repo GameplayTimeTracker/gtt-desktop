@@ -22,7 +22,8 @@
 //!   ([`QuestionLimiter`]). The check at start is not limited.
 //! - **Installing.** The package downloads while the app runs, with `update-status` events, and
 //!   the plugin checks its signature ([`classify_install_error`]). Then the shell waits for the
-//!   backups root lock (a running restore or root move ends first), runs the graceful shutdown of
+//!   import or export that runs, and for the backups root lock (a running restore or root move ends
+//!   first), runs the graceful shutdown of
 //!   [`crate::lifecycle`] (the tracker ends its sessions, the daily database backup runs), and only
 //!   then installs. On Windows the plugin starts the NSIS installer (passive mode) and ends the
 //!   process itself, and the installer starts the new version. On Linux the plugin replaces the
@@ -327,14 +328,15 @@ async fn download(app: &AppHandle<Wry>, update: &Update) -> Result<Vec<u8>, Erro
     })
 }
 
-/// Waits for the backups root lock, shuts the app down, installs, and restarts. Does not return
-/// on Windows when the installer starts: the plugin ends the process.
+/// Waits for a running import or export and for the backups root lock, shuts the app down, installs,
+/// and restarts. Does not return on Windows when the installer starts: the plugin ends the process.
 async fn install(app: &AppHandle<Wry>, update: Update, bytes: Vec<u8>) {
     let idle = match app.try_state::<Core>() {
         Some(core) => {
-            tracing::info!("update: waiting until no backups operation runs");
+            tracing::info!("update: waiting until no import, export or backups operation runs");
+            let turn = core.transfer().wait_for_idle().await;
             match core.backups().wait_for_idle().await {
-                Ok(idle) => Some(idle),
+                Ok(idle) => Some((turn, idle)),
                 Err(error) => {
                     tracing::error!(code = %error.code(), "update: cannot take the backups lock; not installing");
                     return;

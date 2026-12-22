@@ -88,6 +88,11 @@ pub const MAX_SGDB_CANDIDATES: usize = 20;
 /// milliseconds, and nobody sees that the next one waits for it.
 const MAX_DECODES: usize = 1;
 
+/// The most images that are on their way into the store at once: each one from before its bytes are
+/// read or downloaded (at most 20 MiB) until they are decoded and written. Everything that waits
+/// holds a few bytes only, however many games a page refreshes at once.
+const MAX_STORES: usize = 4;
+
 /// An icon or a hero image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -357,6 +362,8 @@ struct Inner {
     remote: Remote,
     /// The turns of [`Assets::decoding`].
     decodes: Arc<Semaphore>,
+    /// The places of [`Assets::storing`].
+    stores: Semaphore,
     /// Lets a test hold and count the decodes.
     #[cfg(test)]
     gate: tests::DecodeGate,
@@ -407,6 +414,7 @@ impl Assets {
                 cloud,
                 remote: Remote::new(data_folder),
                 decodes: Arc::new(Semaphore::new(MAX_DECODES)),
+                stores: Semaphore::new(MAX_STORES),
                 #[cfg(test)]
                 gate: tests::DecodeGate::default(),
             }),
@@ -442,6 +450,30 @@ impl Assets {
             work()
         })
         .await
+    }
+
+    /// A place for one image that a page can ask for, for as long as this holds its bytes: take it
+    /// before the read or the download, and keep it until the image is saved. At most
+    /// [`MAX_STORES`], first come, first served.
+    ///
+    /// No deadlock: the order is a game's lock, a place, a decode. Who holds a place waits for a
+    /// call's turn, the network, the decode or the disk, each with an end, and never for a game's
+    /// lock or a second place. The previews take no place (their queue is their limit), and neither
+    /// do an import and a file from the picker, which hold one image at a time.
+    async fn storing(&self) -> CoreResult<tokio::sync::SemaphorePermit<'_>> {
+        self.inner
+            .stores
+            .acquire()
+            .await
+            .map_err(|e| CoreError::Internal {
+                detail: e.to_string(),
+            })
+    }
+
+    /// Holds a game's lock, as a change of its images does.
+    #[cfg(test)]
+    pub(crate) async fn hold_game(&self, game_id: GameId) -> OwnedMutexGuard<()> {
+        self.inner.locks.lock(game_id).await
     }
 
     /// The image store, or `None` for a core opened without an images root (most tests).
@@ -744,13 +776,13 @@ impl Assets {
     }
 
     /// Imports an image of an export file as the game's `kind` image, of a soft-deleted game too:
-    /// decoded with the limits and encoded again, like every image. With `keep`, a game that shows
+    /// decoded with the limits of [`decode::imported`] and encoded again. With `keep`, a game that shows
     /// an image of this kind keeps it, and `load` does not run. Returns whether the image was
     /// written. `load` reads the untrusted bytes, on the blocking pool.
     ///
     /// # Errors
     ///
-    /// The error of `load`, `assets.invalid_image` for bytes that are no PNG the core can decode,
+    /// The error of `load`, `assets.invalid_image` for bytes that are no PNG that GTT can have stored,
     /// `game.not_found`, or `internal.*`.
     pub(crate) async fn import_image(
         &self,
@@ -767,9 +799,8 @@ impl Assets {
             return Ok(false);
         }
         let bytes = blocking(load).await?;
-        // The export writes PNG only, so no other decoder sees these bytes.
         let png = self
-            .decoding(move || decode::prepare(&bytes, &[Format::Png], kind))
+            .decoding(move || decode::imported(&bytes, kind))
             .await?;
         let origin = Origin {
             asset_id: sgdb_asset_id,
@@ -965,6 +996,7 @@ impl Assets {
             }
             Some((_, false)) | None => {}
         }
+        let _place = self.storing().await?;
         let png = self.first_icon(sources).await?;
         self.save(game_id, ImageKind::Icon, png, Origin::local(picked))
             .await
@@ -1007,6 +1039,7 @@ impl Assets {
             .ok_or(CoreError::NoImage {
                 reason: "The game has no icon to make a hero image from",
             })?;
+        let _place = self.storing().await?;
         let bytes = blocking(move || Ok(store.read(&path)?)).await?;
         let png = self
             .decoding(move || {

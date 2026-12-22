@@ -160,11 +160,11 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   - `palettes_delete(id)` deletes a palette of the user.
 - **Transfer** ([§ Export, import and database backup](#export-import-and-database-backup)).
   - `transfer_export_via_picker(include_images)` returns `{ file_name, running_sessions_left_out, images,
-    images_left_out }` when the file is written, and `null` when the user cancels or another native dialog is open. The
-    name comes without its folder.
+    images_left_out }` when the file is written, and `null` when the user cancels, another native dialog is open or an
+    import runs. The name comes without its folder.
   - `transfer_import_via_picker(mode)` takes `mode` `merge` or `replace`. It returns
-    `{ outcome: "imported", summary }`, `{ outcome: "declined" }` (the user did not approve), or `null` (the user
-    cancelled, or another native dialog is open).
+    `{ outcome: "imported", summary }`, `{ outcome: "declined" }` (the user did not approve, or another import or an
+    export runs), or `null` (the user cancelled, or another native dialog is open).
 - **Legacy import** ([legacy-import.md](../legacy-import.md)).
   - `legacy_detect()` returns what the default location holds, or `null`. It writes nothing.
   - `legacy_import_detected()` imports from the default location (Windows only; on Linux it fails with
@@ -419,7 +419,7 @@ cloud data (user game names, device and display names).
 - **Files come from native pickers** ([ADR 0014]). A command that needs a file the user chooses opens the picker
   from Rust and takes no path from the page. The webview has no dialog permission, and file drag and drop is off.
 - **One native dialog at a time.** Every native dialog that the page can trigger shares one slot in the shell:
-  - the pickers: add a game, **Locate…**, images, theme import and export, the picture of a chart, JSON export and
+  - the pickers: add a game, **Locate…**, images, theme import and export, the picture of a chart, data export and
     import, and the folder pickers of the v2 import, of a save folder and of the backups root
   - the launch confirmation
   - the import reviews of the JSON import and of the v2 import, and the v2 import's Startup shortcut dialog
@@ -434,8 +434,10 @@ cloud data (user game names, device and display names).
   - the confirmation of a game purge ([ADR 0050])
 
   A command that cannot claim the slot opens nothing and returns its "nothing happened" result (`null`, `false` or
-  `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds the slot throughout.
-  So a script cannot stack dialogs, or open one over a confirmation to race the user's click.
+  `declined`). A command that shows more than one dialog (a picker, then a confirmation) holds the slot until the last
+  answer. So a script cannot stack dialogs, or open one over a confirmation to race the user's click. The import of an
+  export frees the slot with the answer to its review, because its images can take minutes ([ADR 0102]). What must not
+  run next to it has a turn of its own ([§ Export, import and database backup](#export-import-and-database-backup)).
 - **Typed paths are checked in the core, as text.** A launch target, a working directory or an `exe_path` matcher
   must be absolute, and on Windows not a UNC or device path, so checking it never touches the network. The UI is not
   trusted to do it. The path that a picker returns for an import gets the same check. An import also refuses a link
@@ -448,7 +450,7 @@ cloud data (user game names, device and display names).
   Every save path also passes the save path check: never a root, the home folder, a well-known user folder itself, a
   system folder, or GTT's own data, checked on the text and on the folder's resolved form. A restore asks in a native
   dialog, and writes and deletes only through folder handles that never follow a link. A retention change that could
-  delete more snapshots asks in a native dialog too.
+  delete more snapshots asks in a native dialog too, and an import counts them in its review.
 
 ## Tracking
 
@@ -1024,11 +1026,17 @@ its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
   its caller, so it ends when the decode ends, also after a cancel. Callers wait in order and hold no thread. A game's
   lock is taken before the turn. The disk cache and files are read before it. The chart picture and the profile picture
   have limits of their own, one at a time each.
+- **Four images at most on their way into the store** (`Assets::storing`). A refresh, *Use the best image*, a choice, an
+  icon from a program and a generated hero take a place before they read or download the image (at most 20 MiB), and
+  keep it until the image is saved. So the bytes that wait for the one decode stay below 80 MiB, however many games a
+  script refreshes at once ([ADR 0102]). The order is always the game's lock, a place, the decode. Previews have the
+  limit of their queue; an import and a picked file have one image at a time.
 - Every image is untrusted: SGDB downloads, user files, PE icon resources, icon files of shortcuts, and the core's own
   files read back. Its format comes from its first bytes and must be one the caller allows. The `image` crate is built
   with the PNG, JPEG, WebP and ICO decoders only (ICO brings BMP for its entries; a standalone BMP is refused).
 - Images are decoded with `image::Limits` (at most 8192×8192 pixels and 256 MiB of memory). A broken or hostile file,
-  such as a decompression bomb, then cannot exhaust memory.
+  such as a decompression bomb, then cannot exhaust memory. An image of an import may be no larger than a stored one:
+  512 pixels on each side for an icon, 3840 for a hero ([ADR 0101] § 4).
 - Every image is re-encoded as a new PNG with only its pixels: no metadata, no colour profile, no extra chunks. Icons
   are scaled down to at most 512 pixels on the longer side, heroes to 3840; a smaller image is not scaled up.
 - SGDB downloads stop after 20 MiB.
@@ -1050,6 +1058,14 @@ its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
 - The bearer token goes in a header marked sensitive, and no error or log line holds it. `Retry-After` is read in
   seconds and capped at 1 hour. The `User-Agent` is `GameplayTimeTracker/<version>`.
 - A `401` refreshes the access token once and retries once. A refresh that the server refuses sets `needs_reauth`.
+- **A token goes only to the address that issued it** ([ADR 0102]). *Change address* keeps the account's ID, so the ID
+  does not say which address a token belongs to.
+  - The access token is in memory with its address. A caller gets both together, and only while the account is still at
+    that address.
+  - A pairing waits for a refresh that runs, and deletes the old refresh token before it stores the new address. After a
+    crash between the two, the account needs a new pairing, and no old token goes to the new address.
+  - The answer to a refresh counts only while the account is active at the same address. One that arrives after
+    *Disconnect* or *Forget server* is dropped.
 
 **SteamGridDB client.** The `sgdb` crate talks to SGDB. It has no Tauri dependency, and the cloud proxy uses it too
 (M6). Callers use the `SgdbSource` trait, so tests can use a fake, and the desktop can use the cloud proxy or the
@@ -1388,7 +1404,7 @@ of the theme does not change the palette. The module `palettes` follows the shap
 - **Names** follow the rules of the theme names ([§ Themes](#themes)): 1 to 100 characters, no control characters, bidi
   controls or line separators, unique per user without regard to case (`palette.conflict`, with the clashing palette's
   id). A copy without a name is called `<name> (copy)`, with a number when that is taken. A user has at most 200 own
-  palettes.
+  palettes; one more is `validation.invalid`. An ID that does not exist is `palette.not_found`.
 - **The palette in use** is `local_users.active_chart_palette_id`. `NULL` is the default palette. Deleting the palette
   in use goes back to it.
 - **`updated_at`** moves forward on every change of a palette, also when the clock went back, because the palette sync
@@ -1446,7 +1462,8 @@ per unique content. The default root is `<data>/backups/`.
     database while the dialog is open, the update changes nothing either: the transaction that stores the config
     compares them again.
   - Other changes, and retention changes that keep as much or more, need no dialog. The page keeps the values that the
-    user typed after a `declined`. An import is not affected: its review is its confirmation.
+    user typed after a `declined`. An import asks in its review: it counts the snapshots of each game that keeps fewer
+    ([§ Export, import and database backup](#export-import-and-database-backup)).
 
 ### Creating a snapshot
 
@@ -1524,8 +1541,9 @@ flowchart TD
 2. Ask in a native dialog from Rust. The page's `backups_restore_preview` only explains the choice; the dialog decides.
    When the save folder's resolved form is not the stored path (a link in it), the dialog names the resolved folder
    too.
-3. Check that the save folder that the plan holds open still resolves to the checked path, then make the
-   `pre_restore` snapshot.
+3. Check that the save folder that the plan holds open still resolves to the checked path and is still the folder of the
+   config (an import can change it while the dialog is open), then make the `pre_restore` snapshot. Otherwise the
+   restore stops with `backups.unsafe_path`.
 4. Validate every `relative_path` before any write with the shared rules of the server
    ([cloud.md § Snapshots](cloud.md#snapshots), [ADR 0067]): `validate_snapshot_path` for each path and
    `check_manifest` for the whole list, so no `..`, no absolute paths, no drive prefixes, no `:`, no `< > " | ? *`, no
@@ -1591,7 +1609,8 @@ UI shows it as one sentence:
 
 - If only one limit is set, the rule has no effect. If neither is set, nothing is deleted automatically.
 - Defaults: auto keeps snapshots newer than 30 days. Manual has no limits, so manual snapshots are kept until the user
-  deletes them.
+  deletes them. A game that has snapshots but no config gets a config without any limit when the user picks its save
+  folder: its snapshots stayed until then, and no question was asked ([ADR 0102]).
 - The newest snapshot of a game is never deleted by retention, whatever the policy says.
 - The policies run after each new snapshot (for that game) and in a daily job (about 10 minutes after start, then
   every 24 hours). The decision is the pure function `snapshots_to_expire` of `protocol::saves`, which the server
@@ -1765,7 +1784,7 @@ sequenceDiagram
     Shell->>Core: the picked path
     Core->>Core: read it and check it (size, type, format, every value)
     Core-->>Shell: the text of the review
-    Shell->>User: native review: counts, programs, addresses, save folders
+    Shell->>User: native review: counts, fewer snapshots, programs, addresses, save folders
     User-->>Shell: approve, or anything else
     Shell-->>Core: approved or declined
     Core->>Core: pre-import database backup, stop if it fails
@@ -1774,6 +1793,13 @@ sequenceDiagram
     Core->>Core: the images of an export with images, one at a time
     Shell-->>Page: the summary, or declined
 ```
+
+**One at a time.** An import of an export, an import of v2 data and an export share one turn in the core
+(`Transfer::begin`), from before the picker to the last image. A command that finds it taken returns its "nothing
+happened" result. An export during the images of an import would miss some of them without saying so. An update that the
+user approved waits for the turn before it closes the app. Everything else can run during an import: the second plan
+sees what changed until the write, and each image is written under the lock of its game, so a game that was purged gets
+none.
 
 The v2 import asks one more question, on Windows only and only when v2's Startup shortcut exists, after it has
 written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", with **Delete** and **Keep**.
@@ -1810,10 +1836,10 @@ written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", wi
 - **Versions.** A reader accepts version 3 only (`transfer.unsupported_version` for any other), because no build that
   wrote an older one was released. Within a version, unknown fields are refused, so every new field bumps the version.
   Unknown setting keys are skipped and listed.
-- **The zip reader** takes only what the export writes: these exact names, each once, stored or deflated, one entry
-  after the other with no other byte in the file. It counts the bytes that come out, and checks everything before the
-  review. It never unpacks to the disk, and no name in the zip is used as a path. The rules, and why the core has its
-  own reader, are in [ADR 0101] § 3.
+- **The zip reader** takes only what the export writes: these exact names, each once, the images stored and the JSON
+  stored or deflated, one entry after the other with no other byte in the file. It counts the bytes that come out, and
+  checks everything before the review. It never unpacks to the disk, and no name in the zip is used as a path. The
+  rules, and why the core has its own reader, are in [ADR 0101] § 3.
 - **Import** (`transfer_import_via_picker(mode)`) reads a file from a native picker: a plain regular file of at most
   32 MiB of JSON (a zip of at most 4 GiB), with limits per kind. The content says whether it is a zip, not the name.
   The picked path gets the typed-path text checks (on Windows no UNC or device path), and a link, a junction or
@@ -1834,34 +1860,41 @@ written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", wi
   - Imported launch configs are never confirmed, so their first Play asks ([ADR 0018]).
   - **Images** ([ADR 0101] § 4). After the commit, the core writes the images of the zip one at a time, each decoded and
     encoded again, under the game's lock. A merge keeps every image that a game shows and fills the gaps. A replace
-    writes every image of the file. A picture that cannot be used is skipped and listed. New games then get the
-    automatic choice for the kinds that they still miss, in the background. When GTT stops before the last image, the
-    data is complete, and importing the same file again with *merge* writes the missing images.
+    writes every image of the file. A picture that cannot be used, or that is larger than GTT stores, is skipped and
+    listed. New games then get the automatic choice for the kinds that they still miss, in the background. When GTT
+    stops before the last image, the data is complete, and importing the same file again with *merge* writes the missing
+    images.
   - Chart palettes merge by the rules of the themes: by ID, a taken name gets a number, built-in IDs are skipped, and
     there are at most 200.
   - Save backup configs merge by `game_id`, and the file wins. A replace import keeps every game that has snapshots,
     as a soft-deleted game with its config and snapshots, and the review says how many ([ADR 0028]).
   - The core plans the import twice: once for the review, and again inside the write transaction, on the state it
     then writes to. The counts can differ a little from what the user saw, but a program, address or save path that
-    was not in the review is skipped, never written ([ADR 0031]).
+    was not in the review is skipped, never written ([ADR 0031]). The same goes for a save backup config that deletes a
+    snapshot which the review did not count.
   - A matcher that repeats the kind and value of another matcher of its game (with the platform's case rule) is
     skipped and listed. IDs must be unique within each array; the same ID in two arrays is allowed.
   - Timestamps outside the sessions (`created_at`, `updated_at`, `exported_at`) must be from 1970 to 9999.
   - The command returns `{ outcome: "imported", summary }`, `{ outcome: "declined" }` (the user did not approve, or
-    another import runs), or `null` (the picker was cancelled, or another native dialog is open). The summary has the
-    counts per kind (new, changed, unchanged, skipped), the skipped entries with their reason (at most 100 listed),
-    the settings that changed and the setting keys that were skipped (at most 20 listed), the theme repairs (at most
-    20 listed), and for replace what was deleted. It also counts the save backup configs (`backup_config` is a kind),
-    lists the dropped ones with their reason (at most 100), and for replace counts the games kept for their backups
-    and lists those that lost their `legacy_key` or `sgdb_id`. `images` has the number of images in the file, and how
-    many were written, kept and skipped, with the reasons (at most 100). An entry that the second plan skips because
-    the review did not show it has the reason `not_reviewed`.
+    another import or an export runs), or `null` (the picker was cancelled, or another native dialog is open). The
+    summary has the counts per kind (new, changed, unchanged, skipped), the skipped entries with their reason (at most
+    100 listed), the settings that changed and the setting keys that were skipped (at most 20 listed), the theme repairs
+    (at most 20 listed), and for replace what was deleted. It also counts the save backup configs (`backup_config` is a
+    kind), lists the dropped ones with their reason (at most 100), and for replace counts the games kept for their
+    backups and lists those that lost their `legacy_key` or `sgdb_id`. `images` has the number of images in the file,
+    and how many were written, kept and skipped, with the reasons (at most 100). An entry that the second plan skips
+    because the review did not show it has the reason `not_reviewed`.
   - Errors: `transfer.invalid_file` (details `{ array, index, field }`, never the value), `transfer.too_large`,
     `transfer.unsupported_version` (details `{ found, supported }`), `transfer.session_running` and
     `transfer.backup_failed`. Nothing is written in any of these cases. For a broken zip rule, `field` is `zip`.
 - **Import review** ([ADR 0031]). An export file can come from someone else. Before an import writes anything, one
   native dialog from Rust shows:
-  - the counts, how many images the file has, and the settings that change by their registry keys
+  - the counts, how many images the file has, and the settings that change by their registry keys. A replace also says
+    that all icons and hero images are deleted, and that the database backup does not contain them.
+  - **Games that keep fewer save snapshots (N)** ([ADR 0102]): each game with snapshots whose policies the import makes
+    stricter, with the number of snapshots that the next clean-up deletes because of it. A game without a config keeps
+    every snapshot, so a config with any limit is stricter there. A replace keeps the snapshots of the games in the
+    file, so it lists them too. The games that lose the most come first, and the last line has the total.
   - **Programs that the import adds or changes (N)**: each executable launch config that the import adds or changes,
     with its arguments
   - **Addresses (URIs) that the import adds or changes (N)**: each URI, with its scheme
@@ -1871,12 +1904,14 @@ written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", wi
   replace import it is titled "Replace all data with this file?", with **Replace** and **Cancel**. The dialog of the v2
   import is titled "Import Gameplay Time Tracker 2 data?", with **Import** and **Cancel**.
 
-  Unchanged entries are not listed. Each section shows at most 15 entries, then "and N more", and each value is cut
-  in the middle to at most 120 characters. A program's arguments are on a line of their own under it
-  (`    arguments: …`), cut on their own, so a long target cannot hide them. Game names are not shown. Every value shown has passed checks that refuse
-  control characters, line breaks and Unicode format characters, so a value cannot add a line or reorder the text. The
-  core builds the text in a pure function (`transfer::confirm_request`, and `LegacyPlan::confirm_text` for the v2
-  import), and the shell shows it. Both imports use the same sections.
+  Unchanged entries are not listed. Each section shows at most 15 entries, then "and N more", and each value is cut in
+  the middle to at most 120 characters. A program's arguments are on a line of their own under it (`    arguments: …`),
+  cut on their own, so a long target cannot hide them. No game name of the file is shown. The section about snapshots
+  names the games as the library does, because the user can tell them apart by nothing else. The name is escaped, cut to
+  60 characters, and last on its line, after the number: `  12 snapshots. Game: Hades`. Every other value has passed
+  checks that refuse control characters, line breaks and Unicode format characters, so a value cannot add a line or
+  reorder the text. The core builds the text in a pure function (`transfer::confirm_request`, and
+  `LegacyPlan::confirm_text` for the v2 import), and the shell shows it. Both imports use the same sections.
 - **Database backup.** When `data.backup_db_on_exit` is on (the default), the core runs `VACUUM INTO` and writes a
   consistent copy of the database to `<data>/backups/db/`, where `<data>` is the folder of the database. This replaces
   v2's "Backup On Exit".
@@ -1961,3 +1996,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
 [ADR 0100]: ../decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
 [ADR 0101]: ../decisions/0101-export-with-images-format-version-3.md
+[ADR 0102]: ../decisions/0102-d4-security-review-and-implementation-details.md

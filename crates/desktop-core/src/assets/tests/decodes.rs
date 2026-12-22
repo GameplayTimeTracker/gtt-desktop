@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::assets::remote::Via;
 
 const ICON: ImageKind = ImageKind::Icon;
 const HERO: ImageKind = ImageKind::Hero;
@@ -183,6 +184,7 @@ fn many_games_at_once_neither_deadlock_nor_take_the_threads_of_others() {
         .await;
         assert_eq!(gate.most(), 1);
         assert_eq!(assets.inner.decodes.available_permits(), MAX_DECODES);
+        assert_eq!(assets.inner.stores.available_permits(), MAX_STORES);
     });
 }
 
@@ -205,4 +207,102 @@ async fn a_decode_that_panics_or_fails_gives_its_turn_back() {
     soon("the next decode", assets.decoding(|| Ok(())))
         .await
         .expect("free again");
+}
+
+#[tokio::test]
+async fn few_downloads_wait_for_the_decode_however_many_games_are_refreshed() {
+    let f = fixture().await;
+    f.set_key().await;
+    // Every game has a hero of its own, so that no download comes from the disk cache.
+    const GAMES: u64 = 24;
+    let id = |n: u64| 100 + n;
+    let fake = f.use_fake(FakeSgdb {
+        icons: vec![sgdb_asset(10, 7, AssetKind::Icon, 32, 32)],
+        heroes: (0..GAMES)
+            .map(|n| sgdb_asset(id(n), 7, AssetKind::Hero, 96, 31))
+            .collect(),
+        downloads: (0..GAMES)
+            .map(|n| (id(n), download(png(96, 31))))
+            .chain([(10, download(png(32, 32)))])
+            .collect(),
+        ..FakeSgdb::default()
+    });
+    let assets = f.core.assets();
+    let gate = assets.inner.gate.clone();
+    let mut games = Vec::new();
+    for n in 0..GAMES {
+        let game = crate::db::testing::insert_game(&f.core, &format!("Game {n}")).await;
+        games.push(game);
+    }
+    gate.close();
+    let mut tasks = tokio::task::JoinSet::new();
+    for (n, game) in (0..GAMES).zip(games.iter().copied()) {
+        let assets = assets.clone();
+        tasks.spawn(async move {
+            // `sgdb_choose` without the match: two games cannot have the same one.
+            let _lock = assets.hold_game(game).await;
+            assets.choose_via(Via::Key, game, 7, HERO, id(n)).await
+        });
+    }
+    gate.wait_started(1).await;
+    let downloads = || {
+        let calls = fake.calls();
+        calls.iter().filter(|c| c.starts_with("download")).count()
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(downloads(), MAX_STORES);
+    // An import does not wait behind them for a place, only for the decode.
+    let import = {
+        let (assets, game) = (
+            assets.clone(),
+            crate::db::testing::insert_game(&f.core, "X").await,
+        );
+        tokio::spawn(async move {
+            assets
+                .import_image(game, HERO, false, None, false, || Ok(png(9, 9)))
+                .await
+        })
+    };
+    gate.open();
+    soon("the games", async {
+        while let Some(done) = tasks.join_next().await {
+            done.expect("task").expect("image");
+        }
+        import.await.expect("task").expect("import");
+    })
+    .await;
+    assert_eq!(downloads(), GAMES as usize);
+    assert_eq!(assets.inner.stores.available_permits(), MAX_STORES);
+}
+
+#[tokio::test]
+async fn an_action_that_fails_or_is_dropped_gives_its_place_back() {
+    let f = fixture().await;
+    f.set_key().await;
+    f.use_fake(FakeSgdb {
+        downloads: HashMap::from([(10, download(b"no image".to_vec()))]),
+        heroes: Vec::new(),
+        ..small_images()
+    });
+    let assets = f.core.assets();
+    let game = crate::db::testing::insert_game(&f.core, "Hades").await;
+    assets.set_sgdb_id(game, Some(7)).await.expect("match");
+    for _ in 0..=MAX_STORES {
+        soon("the choice", assets.sgdb_choose(game, ICON, 10))
+            .await
+            .expect_err("no image");
+    }
+    let gate = &assets.inner.gate;
+    gate.close();
+    let before = gate.started();
+    let dropped = {
+        let assets = assets.clone();
+        tokio::spawn(async move { assets.sgdb_choose(game, ICON, 10).await })
+    };
+    gate.wait_started(before + 1).await;
+    assert_eq!(assets.inner.stores.available_permits(), MAX_STORES - 1);
+    dropped.abort();
+    assert!(dropped.await.expect_err("dropped").is_cancelled());
+    assert_eq!(assets.inner.stores.available_permits(), MAX_STORES);
+    gate.open();
 }
