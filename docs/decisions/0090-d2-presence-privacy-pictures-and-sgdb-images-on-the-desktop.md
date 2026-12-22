@@ -1,6 +1,7 @@
 # 0090: D2 on the desktop: the pin to `gtt-common` v0.4.0, migration 0011, presence, the privacy state and the tray, the picture sync and its image pipeline, and SGDB images through the proxy
 
 **Status:** Accepted (2026-12-21). Amended by [ADR 0091](0091-d2-security-review-and-implementation-details.md).
+Amended by [ADR 0100](0100-sgdb-previews-the-image-cache-and-picked-images.md).
 
 ## Context
 

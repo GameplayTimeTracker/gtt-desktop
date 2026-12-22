@@ -1,6 +1,7 @@
 # 0029: Retention is a pure function over each game's snapshots; garbage collection runs under the root lock
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17).
+Amended by [ADR 0097](0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md).
 
 ## Context
 

@@ -1,6 +1,7 @@
 # 0031: Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17).
+Amended by [ADR 0101](0101-export-with-images-format-version-3.md).
 
 ## Context
 

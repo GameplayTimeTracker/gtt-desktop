@@ -25,22 +25,22 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0017 | [The built-in themes are Dark and Light, a new install follows the OS, and both meet AA](0017-built-in-dark-and-light-themes.md) | Accepted |
 | 0018 | [Launch confirmations](0018-launch-confirmations.md) | Accepted |
 | 0019 | [Shortcut import: what `.lnk`, `.url` and `.desktop` files become](0019-shortcut-import.md) | Accepted |
-| 0020 | [SteamGridDB images and game identity in M2](0020-sgdb-images-and-game-identity.md) | Accepted, amended by 0024 |
-| 0021 | [The core reads the theme token list from a JSON file that a test generates from `tokens.ts`](0021-theme-token-list-for-the-core.md) | Accepted |
-| 0022 | [Stats split sessions into local days with `jiff`; a day runs from one local date start to the next](0022-time-zones-and-dst-for-stats.md) | Accepted |
-| 0023 | [The stats chart is an SVG that Vue renders, with a table as its text alternative](0023-stats-chart-svg-without-a-library.md) | Accepted |
-| 0024 | [The export format, and what an import may do before the M4 review](0024-export-format-and-import-safety-in-m3.md) | Accepted |
+| 0020 | [SteamGridDB images and game identity in M2](0020-sgdb-images-and-game-identity.md) | Accepted, amended by 0024 and 0100 |
+| 0021 | [The core reads the theme token list from a JSON file that a test generates from `tokens.ts`](0021-theme-token-list-for-the-core.md) | Accepted, amended by 0099 |
+| 0022 | [Stats split sessions into local days with `jiff`; a day runs from one local date start to the next](0022-time-zones-and-dst-for-stats.md) | Accepted, amended by 0098 |
+| 0023 | [The stats chart is an SVG that Vue renders, with a table as its text alternative](0023-stats-chart-svg-without-a-library.md) | Accepted, amended by 0099 |
+| 0024 | [The export format, and what an import may do before the M4 review](0024-export-format-and-import-safety-in-m3.md) | Accepted, amended by 0101 |
 | 0025 | [Manual sessions, the overlap rule, and deleting sessions](0025-manual-sessions-and-session-deletion.md) | Accepted, amended by 0047 |
 | 0026 | [Database backups: `VACUUM INTO` a private temporary file, then rename; at most one a day, on exit](0026-database-backup.md) | Accepted |
 | 0027 | [The v2 importer in M3: no save paths, no images, checked paths, and a library banner instead of a wizard](0027-v2-importer-in-m3.md) | Accepted |
 | 0028 | [Save snapshots and restore: picked save folders, a shared save path check, and native restore confirmations](0028-save-snapshots-and-restore.md) | Accepted, amended by 0050 and 0052 |
-| 0029 | [Retention is a pure function over each game's snapshots; garbage collection runs under the root lock](0029-retention-and-blob-garbage-collection.md) | Accepted |
+| 0029 | [Retention is a pure function over each game's snapshots; garbage collection runs under the root lock](0029-retention-and-blob-garbage-collection.md) | Accepted, amended by 0097 |
 | 0030 | [The backups root is internal state, changed only through a folder picker that moves the blob store](0030-the-backups-root-and-moving-it.md) | Accepted, amended by 0052 |
-| 0031 | [Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write](0031-export-format-version-2-and-the-import-review.md) | Accepted |
+| 0031 | [Export format version 2 carries save backup configs, and every import shows a native review of what it would run or write](0031-export-format-version-2-and-the-import-review.md) | Accepted, amended by 0101 |
 | 0032 | [The v2 import, run again, fills the save backup settings of the games it matches by `legacy_key`](0032-v2-import-re-run-fills-save-backup-settings.md) | Accepted |
 | 0033 | [External links: the page sends a link ID, and Rust opens the fixed address for it](0033-external-links-through-fixed-link-ids.md) | Accepted, amended by 0044 |
 | 0034 | [Unsigned NSIS, AppImage and deb installers, the Tauri updater from Rust only, and a tag-driven draft release](0034-installers-updater-and-release-workflow.md) | Accepted; release workflow superseded by 0035 |
-| 0035 | [The M4 security review: resolved save paths, a dialog for stricter retention, and signing in a job of its own](0035-m4-security-review-decisions.md) | Accepted |
+| 0035 | [The M4 security review: resolved save paths, a dialog for stricter retention, and signing in a job of its own](0035-m4-security-review-decisions.md) | Accepted, amended by 0097 |
 | 0036 | [One Postgres migration per milestone, an append-only audit log by trigger, and DB tests against a pinned Postgres 17](0036-postgres-schema-migrations-and-test-database.md) | Accepted, amended by 0042, 0043 and 0056 |
 | 0037 | [Accounts: Argon2id behind a semaphore, email login, a setup token or env bootstrap, and hashed single-use invites](0037-accounts-passwords-bootstrap-registration-invites.md) | Accepted, amended by 0042 |
 | 0038 | [Web sessions: a hashed cookie token, an Origin and header check on every write, and permissions as marker types](0038-web-sessions-csrf-and-permission-checks.md) | Accepted, amended by 0042 and 0043 |
@@ -53,7 +53,7 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0045 | [Game identity and mapping: the resolve and map endpoints, catalog rows checked through the proxy, imported offsets, and the Identify game dialog](0045-game-identity-and-mapping.md) | Accepted, amended by 0051 |
 | 0046 | [A part of the SGDB proxy in M6: search and game lookup, with a Postgres cache, single-flight and an upstream limit](0046-sgdb-proxy-search-and-game-lookup-in-m6.md) | Accepted, amended by 0051 |
 | 0047 | [Session sync: the outbox, the sync worker, the batch API, tombstones and the history backfill](0047-session-sync-outbox-worker-batch-api-tombstones.md) | Accepted |
-| 0048 | [The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page](0048-the-m6-web-ui-games-sessions-stats-devices-consent.md) | Accepted, amended by 0051 and 0055 |
+| 0048 | [The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page](0048-the-m6-web-ui-games-sessions-stats-devices-consent.md) | Accepted, amended by 0051, 0055 and 0098 |
 | 0049 | [Recovering an admin from the command line, and no published image yet](0049-recovering-an-admin-from-the-command-line-and-no-published-image-yet.md) | Accepted; the image decision superseded by 0054 |
 | 0050 | [The deleted-games view on the desktop: list, restore, and purge behind a native confirmation](0050-the-deleted-games-view-on-the-desktop.md) | Accepted |
 | 0051 | [The M6 security review: Change address as a new pairing, the bearer CSRF exemption only on bearer routes, SGDB names on verified catalog rows, limits on catalog growth, and native dialogs for lost changes](0051-m6-security-review-decisions.md) | Accepted |
@@ -95,12 +95,17 @@ are accepted. To change a decision, add a new ADR that supersedes the old one, a
 | 0087 | [The S3 web UI: the picture with its crop step and history, avatars, SGDB images, the SGDB status, the catalog merge and the audit log pages](0087-the-s3-web-ui.md) | Accepted, amended by 0088 |
 | 0088 | [The S3 security review: picture conversions in a worker process, SVG copies counted, streamed SGDB hits, a fold ends the unlocks, no-store unless marked; and the S3 implementation details](0088-s3-security-review-and-implementation-details.md) | Accepted |
 | 0089 | [D2 owner decisions: the picture with a crop step on the desktop, last write wins by timestamp, the private session as one tray toggle, and no presence at all for a private run](0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md) | Accepted |
-| 0090 | [D2 on the desktop: the pin to `gtt-common` v0.4.0, migration 0011, presence, the privacy state and the tray, the picture sync and its image pipeline, and SGDB images through the proxy](0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md) | Accepted, amended by 0091 |
+| 0090 | [D2 on the desktop: the pin to `gtt-common` v0.4.0, migration 0011, presence, the privacy state and the tray, the picture sync and its image pipeline, and SGDB images through the proxy](0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md) | Accepted, amended by 0091 and 0100 |
 | 0091 | [The D2 security review: a privacy read before the first presence call, the start's privacy kept, a compare-and-set for an offline "off", one render at a time, safe picked and pending files; and the D2 implementation details](0091-d2-security-review-and-implementation-details.md) | Accepted |
 | 0092 | [A visual redesign of both UIs before the first releases: D3 and S4, an audit first, look and layout only, shared Dark and Light themes, and screenshot tests](0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md) | Accepted, amended by 0093, 0094 and 0096 |
 | 0093 | [The redesign list from the audit: what D3 and S4 build, and the features split into D4](0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md) | Accepted, amended by 0095 and 0096 |
 | 0094 | [Screenshot pictures stay out of the repositories: CI opens every page, and only a local run compares pictures](0094-screenshot-pictures-stay-out-of-the-repositories.md) | Accepted |
 | 0095 | [Theme and layout previews are drawn live by the build, not stored pictures](0095-theme-and-layout-previews-are-drawn-live.md) | Accepted |
 | 0096 | [The scope of D4 after the owner's answers, theme sync and the web theme editor as D5, and the releases as the last milestones](0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md) | Accepted |
+| 0097 | [D4 owner answers, the retention question with "delete now", the state of the cloud account, and the filled device name](0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md) | Accepted |
+| 0098 | [Stats over long ranges: buckets of days, weeks or months, the split per game with the top 10, and the same rules on the desktop and the server](0098-stats-over-long-ranges-buckets-and-the-split-per-game.md) | Accepted |
+| 0099 | [The shared chart in `@gtt/ui`, the chart palettes, and the chart as a PNG drawn from the same scene](0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md) | Accepted |
+| 0100 | [SteamGridDB previews through the core, an image cache by asset ID, and images that the user picked](0100-sgdb-previews-the-image-cache-and-picked-images.md) | Accepted |
+| 0101 | [Export with images: format version 3, a zip with the JSON and an images folder, and exports that never overwrite](0101-export-with-images-format-version-3.md) | Accepted |
 
 Template: copy any ADR, and keep the headings **Status / Context / Decision / Consequences**.

@@ -1,6 +1,7 @@
 # 0048: The M6 web UI: read-only games, sessions and stats in the browser's time zone, the devices page, and the consent page
 
-**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md) and [ADR 0055](0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md)
+**Status:** Accepted (2026-12-18), amended by [ADR 0051](0051-m6-security-review-decisions.md) and [ADR 0055](0055-own-totals-from-the-rollup-with-a-consistency-test-and-a-rebuild.md).
+Amended by [ADR 0098](0098-stats-over-long-ranges-buckets-and-the-split-per-game.md).
 
 ## Context
 

@@ -2,6 +2,7 @@
 
 **Status:** Accepted (2026-12-16). Amended by [ADR 0024](0024-export-format-and-import-safety-in-m3.md): export and
 import do not carry `icon_source`.
+Amended by [ADR 0100](0100-sgdb-previews-the-image-cache-and-picked-images.md).
 
 ## Context
 

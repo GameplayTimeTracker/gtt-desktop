@@ -1,6 +1,7 @@
 # 0022: Stats split sessions into local days with `jiff`; a day runs from one local date start to the next
 
-**Status:** Accepted (2026-12-16)
+**Status:** Accepted (2026-12-16).
+Amended by [ADR 0098](0098-stats-over-long-ranges-buckets-and-the-split-per-game.md).
 
 ## Context
 

@@ -1,6 +1,7 @@
 # 0035: The M4 security review: resolved save paths, a dialog for stricter retention, and signing in a job of its own
 
-**Status:** Accepted (2026-12-17)
+**Status:** Accepted (2026-12-17).
+Amended by [ADR 0097](0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md).
 
 ## Context
 

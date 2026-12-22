@@ -1,6 +1,7 @@
 # 0021: The core reads the theme token list from a JSON file that a test generates from `tokens.ts`
 
-**Status:** Accepted (2026-12-16)
+**Status:** Accepted (2026-12-16).
+Amended by [ADR 0099](0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md).
 
 ## Context
 

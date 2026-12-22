@@ -1,6 +1,7 @@
 # 0023: The stats chart is an SVG that Vue renders, with a table as its text alternative
 
-**Status:** Accepted (2026-12-16)
+**Status:** Accepted (2026-12-16).
+Amended by [ADR 0099](0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md).
 
 ## Context
 

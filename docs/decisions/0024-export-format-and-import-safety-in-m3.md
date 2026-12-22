@@ -1,6 +1,7 @@
 # 0024: The export format, and what an import may do before the M4 review
 
-**Status:** Accepted (2026-12-16)
+**Status:** Accepted (2026-12-16).
+Amended by [ADR 0101](0101-export-with-images-format-version-3.md).
 
 ## Context
 
