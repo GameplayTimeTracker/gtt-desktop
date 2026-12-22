@@ -12,6 +12,8 @@ export interface RouterHistory {
   /** Called after each back/forward step. */
   listen(onPop: () => void): void
   createHref(path: string): string
+  /** Whether the router leaves the scroll position to the history on back and forward, as with a browser. */
+  readonly restoresScroll: boolean
 }
 
 /** In-memory entries with back/forward, for the desktop webview, which has no visible URL. */
@@ -32,6 +34,7 @@ export function memoryHistory(initial = '/'): RouterHistory {
     },
     listen: (listener) => listeners.push(listener),
     createHref: (path) => path,
+    restoresScroll: false,
   }
 }
 
@@ -53,5 +56,6 @@ export function browserHistory({ base = '/' }: { base?: string } = {}): RouterHi
     go: (delta) => history.go(delta),
     listen: (listener) => window.addEventListener('popstate', () => listener()),
     createHref: (path) => prefix + path,
+    restoresScroll: true,
   }
 }

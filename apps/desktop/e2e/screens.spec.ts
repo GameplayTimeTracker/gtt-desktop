@@ -144,6 +144,26 @@ for (const scheme of ['dark', 'light'] as const) {
       await shoot(page, errors, `${scheme}/game`)
     })
 
+    test('a game opens at its top, and back returns to the place in the library', async ({
+      page,
+    }) => {
+      const errors = await openApp(page, scheme)
+      const position = () => page.evaluate(() => window.scrollY)
+      await openGame(page, games[8]!.name) // The click scrolls the library to the card.
+      await page.getByRole('heading', { name: games[8]!.name, level: 1 }).waitFor()
+      await expect.poll(position).toBe(0)
+      await page.evaluate(() => window.scrollTo(0, 1500))
+      await page.keyboard.press('Alt+ArrowLeft')
+      await page.getByRole('heading', { name: 'Library', level: 1 }).waitFor()
+      await expect.poll(position).toBeGreaterThan(0)
+      const inLibrary = await position()
+      await page.keyboard.press('Alt+ArrowRight')
+      await expect.poll(position).toBe(1500)
+      await page.keyboard.press('Alt+ArrowLeft')
+      await expect.poll(position).toBe(inLibrary)
+      expect(errors).toEqual([])
+    })
+
     test('game page, never played, no images', async ({ page }) => {
       const errors = await openApp(page, scheme)
       await openGame(page, games[8]!.name)

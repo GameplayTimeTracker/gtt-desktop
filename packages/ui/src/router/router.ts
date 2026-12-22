@@ -4,6 +4,7 @@ import { readonly, shallowReactive, type App, type Component } from 'vue'
 import { ROUTER, RouterLink, RouterView } from './components.ts'
 import type { RouterHistory } from './history.ts'
 import { build, compile, match } from './match.ts'
+import { scrollPageTo, scrollPosition } from './scroll.ts'
 
 type Lazy = () => Promise<Component | { default: Component }>
 /** Any function is taken as a lazy loader, so write functional components as objects. */
@@ -85,6 +86,8 @@ export function createRouter<R extends RouteTable>(options: RouterOptions<R>): R
   let guard: Guard<R> | undefined
   let navId = 0
   let committedPos = history.position()
+  /** The scroll position of each entry that was left, by its index. */
+  const scrolls: number[] = []
   let restoring = false
   let started: Promise<NavigationResult> | undefined
 
@@ -124,10 +127,16 @@ export function createRouter<R extends RouteTable>(options: RouterOptions<R>): R
       if (id !== navId) return 'superseded'
       throw restore(kind, error)
     }
-    if (kind === 'push' && to.path !== state.path) history.push(to.path)
+    const moved = to.path !== state.path
+    scrolls[committedPos] = scrollPosition()
+    if (kind === 'push' && moved) history.push(to.path)
     else if (kind !== 'pop' || to !== target) history.replace(to.path) // A pop writes only redirects.
     committedPos = history.position()
     Object.assign(state, to)
+    if (moved && !(kind === 'pop' && history.restoresScroll)) {
+      const y = kind === 'pop' ? (scrolls[committedPos] ?? 0) : 0
+      void scrollPageTo(y, () => id === navId)
+    }
     return 'done'
   }
   // After a cancelled or failed back/forward step, step back to the committed entry.
