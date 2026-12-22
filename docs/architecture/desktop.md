@@ -843,7 +843,8 @@ icon, the UI shows the first letter of the name.
 points the database at it. Only then does it remove the old version (and any temporary file a crash left). A crash in
 between leaves an extra file, never a missing one. Each change of a game's images holds that game's lock, from the
 first read to the event, so two refreshes of one game never interleave. Other games and other commands do not wait:
-downloads are async, and decoding runs on the blocking pool. After each change the core emits `assets-changed`.
+downloads are async, and one image at a time is decoded on the blocking pool (*Limits* below). After each change the
+core emits `assets-changed`.
 
 **Asset protocol.** `tauri.conf.json` enables Tauri's asset protocol with an **empty** static scope. After the core
 opens, the shell allows the images folder, by its canonical path, recursively, and nothing else. The database, the
@@ -949,7 +950,8 @@ answers with a `data:` URL. The page never gets SteamGridDB's bytes or a URL.
 flowchart TD
     ask["assets_sgdb_preview<br/>assets_sgdb_choice_preview"] --> queue["Queue<br/>newest first, 4 at once"]
     queue --> local{"List in memory and<br/>image in the disk cache?"}
-    local -->|yes| png["Small PNG"]
+    local -->|yes| turn["Turn of the decode<br/>one image at a time"]
+    turn --> png["Small PNG"]
     local -->|no| pace["Pace of the source"]
     pace -->|one call| queue
     cancel["assets_sgdb_previews_cancel"] -.->|drops and aborts| queue
@@ -965,15 +967,27 @@ flowchart TD
 - **After a refusal** (`sgdb.rate_limited`) every call of that source waits for `Retry-After` (10 s without one), then
   goes on one at a time. With a key as second source, previews and refreshes take the key when the pause is over 5 s.
   Without one, previews wait. Other actions fail with `sgdb.rate_limited` when the pause is over 15 s.
-- **Cancel.** A cancel drops what waits and aborts what runs, unless another request wants the same preview. The last 64
-  cancelled numbers count for 60 s, so a cancel that arrives before its previews works too.
+- **Cancel.** A cancel drops what waits and aborts what runs, unless another request wants the same preview. A decode
+  that has begun cannot be stopped: it runs to its end and keeps its turn, so asking and cancelling in a loop starts no
+  second one. The last 64 cancelled numbers count for 60 s, so a cancel that arrives before its previews works too.
 - **Lists.** The best 30 assets of each asked game and kind stay in memory for 10 minutes, at most 200 lists.
+- **One server's word stays its own.** Lists, pauses and the count of the calls belong to one pairing with one server
+  address. A new pairing, another account, another address and *Forget server* start without them. A call that began for
+  the old address is not sent to the new one.
 - Only a missing or refused key is worth a message on the page. Every other error is a placeholder.
 
-**Disk cache** ([ADR 0100]). `<data>/cache/sgdb/icon-<asset ID>` and `hero-<asset ID>` hold the downloaded bytes as they
-came, so one download serves the preview, the choice and the game.
+**Disk cache** ([ADR 0100]). `<data>/cache/sgdb/` holds the downloaded bytes as they came, so one download serves the
+preview, the choice and the game:
 
-- The names are made from numbers. The folders and the files are opened by handle, and a link is never followed.
+| File name                            | Source                                                                    |
+|--------------------------------------|---------------------------------------------------------------------------|
+| `key-<kind>-<asset ID>`              | SteamGridDB, with the user's own key                                      |
+| `p<16 hex digits>-<kind>-<asset ID>` | The proxy of one server: the start of the SHA-256 of the server's address |
+
+- `<kind>` is `icon` or `hero`. An image of one source is never used for another one, so a hostile server cannot leave a
+  wrong picture behind for the next server or for the key.
+- The names are made from numbers. The folders and the files are opened by handle, and a link is never followed. A file
+  with any other name is not part of the cache: the core never reads, counts or deletes it.
 - A file is as untrusted as a download: at most 20 MiB, checked by its magic number and decoded with the limits. One
   that fails is deleted and downloaded again. Only bytes that decode are kept.
 - Files are written to a temporary name and renamed.
@@ -1004,6 +1018,12 @@ its actions ([frontend.md § Game page](frontend.md#game-page-desktop)):
 
 - All image decoding, encoding and resizing runs on the blocking thread pool (`spawn_blocking`). It never runs on the
   async runtime that also runs the tracker.
+- **One image at a time** (`Assets::decoding`): previews, downloads, choices, refreshes, custom files, icons from
+  programs, generated heroes and the images of an import share one turn. Reason: a hostile 8192×8192 image takes about
+  800 MiB while it becomes a hero, and a normal one takes only some milliseconds. The turn belongs to the work, not to
+  its caller, so it ends when the decode ends, also after a cancel. Callers wait in order and hold no thread. A game's
+  lock is taken before the turn. The disk cache and files are read before it. The chart picture and the profile picture
+  have limits of their own, one at a time each.
 - Every image is untrusted: SGDB downloads, user files, PE icon resources, icon files of shortcuts, and the core's own
   files read back. Its format comes from its first bytes and must be one the caller allows. The `image` crate is built
   with the PNG, JPEG, WebP and ICO decoders only (ICO brings BMP for its entries; a standalone BMP is refused).

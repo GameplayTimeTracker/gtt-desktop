@@ -6,7 +6,7 @@
 //!   see that, so it counts every call.
 //! - **The user's own key** has no known limit: its calls wait only after a refusal
 //!   ([`Pace::key`]).
-//! - After a refusal nothing calls before `Retry-After` ([`Pace::pause`]), and then one call at a
+//! - After a refusal nothing calls before `Retry-After` ([`Pace::pause_of`]), and then one call at a
 //!   time in the normal pace, not a new burst.
 //!
 //! **Turns.** Two kinds of callers share a pace: the previews, which the scheduler starts when a
@@ -14,6 +14,9 @@
 //! images of a new game), which wait in line ([`Pace::take`]). When both wait, they take turns, so
 //! a refresh waits for one preview at most and the images of a long import do not stop the
 //! previews.
+//!
+//! **Another account** ([`Pace::follow`]): the proxy's calls and pauses belong to one pairing. The
+//! next one starts with a full bucket.
 //!
 //! The bucket is kept as one time (`full_at`): each call moves it by one interval, and a call may
 //! start while it is less than a full bucket ahead of now.
@@ -64,6 +67,8 @@ struct State {
     preview_waits: bool,
     /// Whose turn it is when both wait.
     preview_next: bool,
+    /// The pairing whose server this is the pace of ([`Pace::follow`]). Always 0 for the key.
+    pairing: u64,
 }
 
 impl Pace {
@@ -86,6 +91,7 @@ impl Pace {
                 in_line: 0,
                 preview_waits: false,
                 preview_next: false,
+                pairing: 0,
             }),
             line: tokio::sync::Mutex::default(),
             changed: Notify::new(),
@@ -113,16 +119,41 @@ impl Pace {
     }
 
     /// A refusal: no call starts before `retry_after` ([`DEFAULT_PAUSE`] when the source gave
-    /// none), and the bucket is empty then.
-    pub(super) fn pause(&self, retry_after: Option<Duration>) {
-        let until = Instant::now() + retry_after.unwrap_or(DEFAULT_PAUSE);
+    /// none), and the bucket is empty then. Does nothing when the server of `pairing` is no longer
+    /// the one that is asked: what an old server said last does not hold up the new one.
+    pub(super) fn pause_of(&self, pairing: u64, retry_after: Option<Duration>) {
         let mut state = self.state();
-        state.full_at = state.full_at.max(until + self.slack);
+        if state.pairing == pairing {
+            let until = Instant::now() + retry_after.unwrap_or(DEFAULT_PAUSE);
+            state.full_at = state.full_at.max(until + self.slack);
+        }
+    }
+
+    /// [`pause_of`](Self::pause_of) the pairing that is asked now.
+    #[cfg(test)]
+    pub(super) fn pause(&self, retry_after: Option<Duration>) {
+        let pairing = self.state().pairing;
+        self.pause_of(pairing, retry_after);
     }
 
     /// Forgets every call and pause: another key has a limit of its own.
     pub(super) fn reset(&self) {
         self.state().full_at = Instant::now();
+        self.changed.notify_waiters();
+    }
+
+    /// [`reset`](Self::reset) when the account was paired again or forgotten since the last call:
+    /// `pairing` counts that. An older number than the last one comes from a slow caller.
+    pub(super) fn follow(&self, pairing: u64) {
+        {
+            let mut state = self.state();
+            if pairing <= state.pairing {
+                return;
+            }
+            state.pairing = pairing;
+            state.full_at = Instant::now();
+        }
+        self.changed.notify_waiters();
     }
 
     /// Takes a call for a preview, if one may start now and it is a preview's turn.
@@ -274,6 +305,33 @@ mod tests {
             pace.reset();
             assert!(pace.try_take());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_pairing_starts_anew_and_ignores_the_old_server() {
+        let pace = std::sync::Arc::new(Pace::proxy());
+        pace.pause_of(0, Some(Duration::from_secs(3600)));
+        assert_eq!(pace.wait(), Duration::from_secs(3600));
+        // The same pairing changes nothing.
+        pace.follow(0);
+        assert_eq!(pace.wait(), Duration::from_secs(3600));
+        let waiting = tokio::spawn({
+            let pace = pace.clone();
+            async move { pace.take(Duration::MAX).await }
+        });
+        while pace.state().in_line == 0 {
+            tokio::task::yield_now().await;
+        }
+        let start = Instant::now();
+        pace.follow(2);
+        waiting.await.expect("task").expect("goes on at once");
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // A late refusal of the old server, and a caller that still knows the old pairing.
+        pace.pause_of(0, Some(Duration::from_secs(3600)));
+        pace.follow(1);
+        assert_eq!(pace.wait(), Duration::ZERO);
+        pace.pause_of(2, Some(Duration::from_secs(30)));
+        assert_eq!(pace.wait(), Duration::from_secs(30));
     }
 
     #[tokio::test(start_paused = true)]

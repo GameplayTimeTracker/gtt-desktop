@@ -5,13 +5,17 @@
 //!   own key ([`Via::Key`]). An asset has the same ID in both, but their lists differ: the proxy
 //!   has no ICO, and only it has JPEG and WebP icons. So a list is kept for the source it came
 //!   from, and an image is downloaded from the source whose list names it.
+//! - **A source answers for itself only** ([`SourceId`]). The proxy of another server is another
+//!   source, and so is the same one after a new pairing: lists, cached images and pauses do not
+//!   pass from one to the next, so a hostile server cannot leave a wrong picture behind.
 //! - **Every call has a pace** ([`Pace`]): [`turn`](Assets::turn) before a call,
 //!   [`noted`](Assets::noted) after it.
 //! - **Asset lists** stay in memory for [`LIST_AGE`], at most [`MAX_LISTS`] of them, each with
 //!   its best [`MAX_CHOICES`] assets, best first.
 //! - **Images** come from the disk cache ([`DiskCache`]) when it has them. A cached file is as
 //!   untrusted as a download: it is decoded with the same limits, and one that fails is deleted
-//!   and downloaded again.
+//!   and downloaded again. Reading the file waits for nothing; only the decode takes a turn
+//!   ([`Assets::decoding`]).
 //!
 //! [ADR 0020]: ../../../../docs/decisions/0020-sgdb-images-and-game-identity.md
 //! [ADR 0090]: ../../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
@@ -28,7 +32,7 @@ use sgdb::{Asset, SgdbError, SgdbSource};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use super::cache::DiskCache;
+use super::cache::{DiskCache, Owner};
 use super::decode::{self, Format, Picture};
 use super::pace::{LONG_PAUSE, Pace};
 use super::previews::{self, Loader, PreviewKey, Previews, SgdbPreview, Step};
@@ -36,7 +40,7 @@ use super::{
     Assets, GameRow, ImageKind, ImageOutcome, MAX_SGDB_CANDIDATES, Origin, RefreshOutcome,
     SgdbAvailable, SgdbCandidate, blocking, candidate, sgdb_not_found,
 };
-use crate::cloud::CloudSgdb;
+use crate::cloud::{CloudSgdb, ServerUrl};
 use crate::error::{CoreError, CoreResult};
 use crate::ids::GameId;
 
@@ -78,6 +82,41 @@ impl Via {
     }
 }
 
+/// Whose word an answer is: the source, and for the proxy its server and the pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SourceId {
+    owner: Owner,
+    /// [`Cloud::pairings`](crate::cloud::Cloud::pairings) from before the address was read. 0 for
+    /// the key.
+    pairing: u64,
+}
+
+impl SourceId {
+    const KEY: Self = Self {
+        owner: Owner::Key,
+        pairing: 0,
+    };
+
+    const fn via(self) -> Via {
+        match self.owner {
+            Owner::Key => Via::Key,
+            Owner::Proxy(_) => Via::Proxy,
+        }
+    }
+}
+
+/// A source to call.
+struct Source {
+    id: SourceId,
+    client: Arc<dyn SgdbSource>,
+}
+
+/// An asset list and the source that gave it.
+struct AssetList {
+    from: SourceId,
+    assets: Arc<[Asset]>,
+}
+
 /// One image to choose from (`assets_sgdb_choices`). Never a URL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct SgdbChoice {
@@ -88,7 +127,7 @@ pub struct SgdbChoice {
 }
 
 /// The source, the SGDB game and the kind of an asset list.
-type ListKey = (Via, u64, ImageKind);
+type ListKey = (SourceId, u64, ImageKind);
 
 /// An asset list and when it was read.
 type TimedList = (Instant, Arc<[Asset]>);
@@ -100,16 +139,16 @@ struct Lists {
 }
 
 impl Lists {
-    fn get(&self, via: Via, sgdb_id: u64, kind: ImageKind) -> Option<Arc<[Asset]>> {
+    fn get(&self, from: SourceId, sgdb_id: u64, kind: ImageKind) -> Option<Arc<[Asset]>> {
         let map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
-        map.get(&(via, sgdb_id, kind))
+        map.get(&(from, sgdb_id, kind))
             .filter(|(at, _)| at.elapsed() < LIST_AGE)
             .map(|(_, list)| Arc::clone(list))
     }
 
-    fn put(&self, via: Via, sgdb_id: u64, kind: ImageKind, list: Arc<[Asset]>) {
+    fn put(&self, from: SourceId, sgdb_id: u64, kind: ImageKind, list: Arc<[Asset]>) {
         let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (via, sgdb_id, kind);
+        let key = (from, sgdb_id, kind);
         map.remove(&key);
         if map.len() >= MAX_LISTS {
             map.retain(|_, (at, _)| at.elapsed() < LIST_AGE);
@@ -294,11 +333,36 @@ impl Assets {
         Ok(made)
     }
 
-    async fn source(&self, via: Via) -> CoreResult<Arc<dyn SgdbSource>> {
+    /// The address of the proxy and its ID. The pairing is read first: when the account changes in
+    /// between, the ID is one that no later caller has, and nothing is kept too long.
+    async fn proxy_server(&self) -> CoreResult<(SourceId, ServerUrl)> {
+        let cloud = &self.inner.cloud;
+        let pairing = cloud.pairings();
+        let server = cloud.sgdb_server().await.ok_or(SgdbError::Network)?;
+        let owner = Owner::proxy(server.as_str());
+        Ok((SourceId { owner, pairing }, server))
+    }
+
+    /// Which source `via` is now. Makes no client.
+    async fn source_id(&self, via: Via) -> CoreResult<SourceId> {
         match via {
-            Via::Proxy => Ok(Arc::new(CloudSgdb::new(self.inner.cloud.clone()))),
-            Via::Key => self.key_client().await,
+            Via::Proxy => self.proxy_server().await.map(|(id, _)| id),
+            Via::Key => Ok(SourceId::KEY),
         }
+    }
+
+    async fn source(&self, via: Via) -> CoreResult<Source> {
+        Ok(match via {
+            Via::Proxy => {
+                let (id, server) = self.proxy_server().await?;
+                let client = Arc::new(CloudSgdb::new(self.inner.cloud.clone(), server));
+                Source { id, client }
+            }
+            Via::Key => Source {
+                id: SourceId::KEY,
+                client: self.key_client().await?,
+            },
+        })
     }
 
     /// The source, when its pace gives this caller a call. For everything but the previews.
@@ -307,7 +371,7 @@ impl Assets {
     ///
     /// `sgdb.no_key` without a key; `sgdb.rate_limited` when the source refused calls for longer
     /// than the caller waits. It was not asked then.
-    async fn turn(&self, via: Via) -> CoreResult<Arc<dyn SgdbSource>> {
+    async fn turn(&self, via: Via) -> CoreResult<Source> {
         let source = self.source(via).await?;
         let pace = self.pace(via);
         if !pace.try_take() {
@@ -323,11 +387,12 @@ impl Assets {
         Ok(source)
     }
 
-    /// The result of a call; a refusal pauses the source.
-    fn noted<T>(&self, via: Via, result: Result<T, SgdbError>) -> CoreResult<T> {
+    /// The result of a call; a refusal pauses the source, if it is still asked.
+    fn noted<T>(&self, from: SourceId, result: Result<T, SgdbError>) -> CoreResult<T> {
         if let Err(SgdbError::RateLimited { retry_after }) = &result {
+            let via = from.via();
             tracing::info!(?via, ?retry_after, "SteamGridDB calls pause");
-            self.pace(via).pause(*retry_after);
+            self.pace(via).pause_of(from.pairing, *retry_after);
         }
         Ok(result?)
     }
@@ -387,7 +452,7 @@ impl Assets {
 
     async fn search_via(&self, via: Via, term: &str) -> CoreResult<Vec<sgdb::Game>> {
         let source = self.turn(via).await?;
-        self.noted(via, source.search(term).await)
+        self.noted(source.id, source.client.search(term).await)
     }
 
     /// Looks up a game by its SGDB ID, in the order of [`sgdb_search`](Self::sgdb_search): the
@@ -413,7 +478,7 @@ impl Assets {
 
     async fn game_via(&self, via: Via, id: u64) -> CoreResult<sgdb::Game> {
         let source = self.turn(via).await?;
-        self.noted(via, source.game(id).await)
+        self.noted(source.id, source.client.game(id).await)
     }
 }
 
@@ -422,78 +487,86 @@ impl Assets {
     /// Keeps the answer of an asset list. A game that SGDB does not know has an empty list.
     fn keep_list(
         &self,
-        via: Via,
+        from: SourceId,
         sgdb_id: u64,
         kind: ImageKind,
         found: Result<Vec<Asset>, SgdbError>,
-    ) -> CoreResult<Arc<[Asset]>> {
+    ) -> CoreResult<AssetList> {
         let list = match found {
             Err(SgdbError::NotFound) => Vec::new(),
-            found => best_first(self.noted(via, found)?, kind),
+            found => best_first(self.noted(from, found)?, kind),
         };
-        let list: Arc<[Asset]> = list.into();
+        let assets: Arc<[Asset]> = list.into();
         self.inner
             .remote
             .lists
-            .put(via, sgdb_id, kind, Arc::clone(&list));
-        Ok(list)
+            .put(from, sgdb_id, kind, Arc::clone(&assets));
+        Ok(AssetList { from, assets })
     }
 
     /// The assets of an SGDB game from one source, best first.
-    async fn list(&self, via: Via, sgdb_id: u64, kind: ImageKind) -> CoreResult<Arc<[Asset]>> {
-        if let Some(list) = self.inner.remote.lists.get(via, sgdb_id, kind) {
-            return Ok(list);
+    async fn list(&self, via: Via, sgdb_id: u64, kind: ImageKind) -> CoreResult<AssetList> {
+        let from = self.source_id(via).await?;
+        if let Some(assets) = self.inner.remote.lists.get(from, sgdb_id, kind) {
+            return Ok(AssetList { from, assets });
         }
         let source = self.turn(via).await?;
-        let found = source.assets(sgdb_id, kind.sgdb()).await;
-        self.keep_list(via, sgdb_id, kind, found)
+        let found = source.client.assets(sgdb_id, kind.sgdb()).await;
+        self.keep_list(source.id, sgdb_id, kind, found)
     }
 
-    /// The picture of an asset from the disk cache. A file that does not decode is deleted.
-    async fn cached(&self, via: Via, asset: &Asset, render: Render) -> Option<Picture> {
+    /// The picture of an asset that `from` listed, from the disk cache. A file that does not
+    /// decode is deleted.
+    async fn cached(&self, from: SourceId, asset: &Asset, render: Render) -> Option<Picture> {
         let cache = self.inner.remote.cache.clone();
-        let (kind, id) = (ImageKind::from(asset.kind), asset.id);
-        blocking(move || {
-            Ok(cache.read(kind, id).and_then(|bytes| {
-                render(&bytes, &via.formats(kind), kind)
-                    .inspect_err(|error| {
-                        tracing::debug!(code = %error.code(), "a cached image is not usable");
-                        cache.remove(kind, id);
-                    })
-                    .ok()
-            }))
+        let (owner, kind, id) = (from.owner, ImageKind::from(asset.kind), asset.id);
+        // Two steps: an image that is not in the cache does not wait for a decode.
+        let reader = cache.clone();
+        let bytes = blocking(move || Ok(reader.read(owner, kind, id)))
+            .await
+            .ok()??;
+        self.decoding(move || {
+            render(&bytes, &from.via().formats(kind), kind).inspect_err(|error| {
+                tracing::debug!(code = %error.code(), "a cached image is not usable");
+                cache.remove(owner, kind, id);
+            })
         })
         .await
         .ok()
-        .flatten()
     }
 
     /// The picture of downloaded bytes. Bytes that decode go to the disk cache.
     async fn downloaded(
         &self,
-        via: Via,
+        from: SourceId,
         asset: &Asset,
         bytes: Vec<u8>,
         render: Render,
     ) -> CoreResult<Picture> {
         let cache = self.inner.remote.cache.clone();
-        let (kind, id) = (ImageKind::from(asset.kind), asset.id);
-        blocking(move || {
-            let picture = render(&bytes, &via.formats(kind), kind)?;
-            cache.write(kind, id, &bytes);
+        let (owner, kind, id) = (from.owner, ImageKind::from(asset.kind), asset.id);
+        self.decoding(move || {
+            let picture = render(&bytes, &from.via().formats(kind), kind)?;
+            // Here and not in a step of its own, so that a preview that is cancelled during the
+            // decode still leaves its download in the cache.
+            cache.write(owner, kind, id, &bytes);
             Ok(picture)
         })
         .await
     }
 
     /// The image of an asset as a game stores it: from the disk cache, else downloaded.
-    async fn asset_png(&self, via: Via, asset: &Asset) -> CoreResult<Vec<u8>> {
-        if let Some(picture) = self.cached(via, asset, decode::stored).await {
+    async fn asset_png(&self, from: SourceId, asset: &Asset) -> CoreResult<Vec<u8>> {
+        if let Some(picture) = self.cached(from, asset, decode::stored).await {
             return Ok(picture.png);
         }
-        let source = self.turn(via).await?;
-        let image = self.noted(via, source.download(asset).await)?;
-        self.downloaded(via, asset, image.bytes, decode::stored)
+        let source = self.turn(from.via()).await?;
+        if source.id != from {
+            // The account changed meanwhile: the asset is one of the old server's list.
+            return Err(SgdbError::Network.into());
+        }
+        let image = self.noted(from, source.client.download(asset).await)?;
+        self.downloaded(from, asset, image.bytes, decode::stored)
             .await
             .map(|picture| picture.png)
     }
@@ -635,14 +708,14 @@ impl Assets {
         kind: ImageKind,
     ) -> CoreResult<ImageOutcome> {
         let list = self.list(via, sgdb_id, kind).await?;
-        let best = list.first().ok_or_else(sgdb_not_found)?;
+        let best = list.assets.first().ok_or_else(sgdb_not_found)?;
         if self.shows_asset(game_id, row, kind, best.id).await {
             if row.picked(kind) {
                 self.set_picked(game_id, kind, false).await?;
             }
             return Ok(ImageOutcome::Unchanged);
         }
-        let png = self.asset_png(via, best).await?;
+        let png = self.asset_png(list.from, best).await?;
         self.save(game_id, kind, png, Origin::sgdb(best.id, false))
             .await?;
         Ok(ImageOutcome::Updated)
@@ -701,7 +774,7 @@ impl Assets {
                 Ok(()) => return Ok(()),
                 // The user can have seen the key's list, from before the proxy was there.
                 Err(CoreError::Sgdb(SgdbError::NotFound))
-                    if self.asset(Via::Key, sgdb_id, kind, asset_id).is_some() => {}
+                    if self.key_listed(sgdb_id, kind, asset_id) => {}
                 Err(error) => self.after_proxy_error(error).await?,
             }
         }
@@ -709,15 +782,13 @@ impl Assets {
             .await
     }
 
-    /// An asset of a list in memory.
-    fn asset(&self, via: Via, sgdb_id: u64, kind: ImageKind, asset_id: u64) -> Option<Asset> {
+    /// Whether the key's list in memory has the asset.
+    fn key_listed(&self, sgdb_id: u64, kind: ImageKind, asset_id: u64) -> bool {
         self.inner
             .remote
             .lists
-            .get(via, sgdb_id, kind)?
-            .iter()
-            .find(|asset| asset.id == asset_id)
-            .cloned()
+            .get(SourceId::KEY, sgdb_id, kind)
+            .is_some_and(|list| list.iter().any(|asset| asset.id == asset_id))
     }
 
     async fn choose_via(
@@ -731,10 +802,11 @@ impl Assets {
         self.source(via).await?;
         let list = self.list(via, sgdb_id, kind).await?;
         let asset = list
+            .assets
             .iter()
             .find(|asset| asset.id == asset_id)
             .ok_or_else(sgdb_not_found)?;
-        let png = self.asset_png(via, asset).await?;
+        let png = self.asset_png(list.from, asset).await?;
         self.save(game_id, kind, png, Origin::sgdb(asset_id, true))
             .await
     }
@@ -767,6 +839,7 @@ impl Assets {
             self.list(Via::Key, sgdb_id, kind).await?
         };
         Ok(list
+            .assets
             .iter()
             .map(|asset| SgdbChoice {
                 id: asset.id,
@@ -874,13 +947,14 @@ impl Assets {
             kind,
             asset_id,
         } = key;
-        let Some(list) = self.inner.remote.lists.get(via, sgdb_id, kind) else {
+        let from = self.source_id(via).await?;
+        let Some(list) = self.inner.remote.lists.get(from, sgdb_id, kind) else {
             if !call {
                 return Ok(Step::Call(via));
             }
             let source = self.source(via).await?;
-            let found = source.assets(sgdb_id, kind.sgdb()).await;
-            self.keep_list(via, sgdb_id, kind, found)?;
+            let found = source.client.assets(sgdb_id, kind.sgdb()).await;
+            self.keep_list(source.id, sgdb_id, kind, found)?;
             return Ok(Step::Again(via));
         };
         let asset = match asset_id {
@@ -890,16 +964,20 @@ impl Assets {
         let Some(asset) = asset else {
             return Ok(Step::Done(Ok(SgdbPreview::None)));
         };
-        if let Some(picture) = self.cached(via, asset, decode::preview).await {
+        if let Some(picture) = self.cached(from, asset, decode::preview).await {
             return Ok(Step::Done(Ok(ready(&picture))));
         }
         if !call {
             return Ok(Step::Call(via));
         }
         let source = self.source(via).await?;
-        let image = self.noted(via, source.download(asset).await)?;
+        if source.id != from {
+            // The account changed meanwhile: the new server has its own list.
+            return Ok(Step::Again(via));
+        }
+        let image = self.noted(from, source.client.download(asset).await)?;
         let picture = self
-            .downloaded(via, asset, image.bytes, decode::preview)
+            .downloaded(from, asset, image.bytes, decode::preview)
             .await?;
         Ok(Step::Done(Ok(ready(&picture))))
     }
@@ -912,7 +990,12 @@ impl Loader for Assets {
 
     fn pace(&self, via: Via) -> &Pace {
         match via {
-            Via::Proxy => &self.inner.remote.proxy_pace,
+            Via::Proxy => {
+                let pace = &self.inner.remote.proxy_pace;
+                // Every use of the pace comes through here, so no event has to tell it.
+                pace.follow(self.inner.cloud.pairings());
+                pace
+            }
             Via::Key => &self.inner.remote.key_pace,
         }
     }
@@ -933,23 +1016,32 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn asset_lists_last_ten_minutes_and_are_bounded() {
         let lists = Lists::default();
+        let of = |address, pairing| SourceId {
+            owner: Owner::proxy(address),
+            pairing,
+        };
+        let proxy = of("https://a.example", 1);
         let list = || Arc::from(Vec::new());
-        lists.put(Via::Proxy, 1, ImageKind::Icon, list());
-        assert!(lists.get(Via::Proxy, 1, ImageKind::Icon).is_some());
+        lists.put(proxy, 1, ImageKind::Icon, list());
+        assert!(lists.get(proxy, 1, ImageKind::Icon).is_some());
         // Another source or kind has its own list.
-        assert!(lists.get(Via::Key, 1, ImageKind::Icon).is_none());
-        assert!(lists.get(Via::Proxy, 1, ImageKind::Hero).is_none());
+        assert!(lists.get(SourceId::KEY, 1, ImageKind::Icon).is_none());
+        assert!(lists.get(proxy, 1, ImageKind::Hero).is_none());
+        // So has another server, and the same one after another pairing.
+        for other in [of("https://b.example", 1), of("https://a.example", 2)] {
+            assert!(lists.get(other, 1, ImageKind::Icon).is_none());
+        }
         tokio::time::advance(LIST_AGE - Duration::from_secs(1)).await;
-        assert!(lists.get(Via::Proxy, 1, ImageKind::Icon).is_some());
+        assert!(lists.get(proxy, 1, ImageKind::Icon).is_some());
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(lists.get(Via::Proxy, 1, ImageKind::Icon).is_none());
+        assert!(lists.get(proxy, 1, ImageKind::Icon).is_none());
         for id in 1..=1000 {
             tokio::time::advance(Duration::from_millis(1)).await;
-            lists.put(Via::Proxy, id, ImageKind::Icon, list());
+            lists.put(proxy, id, ImageKind::Icon, list());
         }
         assert_eq!(lists.map.lock().expect("map").len(), MAX_LISTS);
-        assert!(lists.get(Via::Proxy, 1000, ImageKind::Icon).is_some());
-        assert!(lists.get(Via::Proxy, 801, ImageKind::Icon).is_some());
-        assert!(lists.get(Via::Proxy, 800, ImageKind::Icon).is_none());
+        assert!(lists.get(proxy, 1000, ImageKind::Icon).is_some());
+        assert!(lists.get(proxy, 801, ImageKind::Icon).is_some());
+        assert!(lists.get(proxy, 800, ImageKind::Icon).is_none());
     }
 }

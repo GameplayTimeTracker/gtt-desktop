@@ -18,7 +18,8 @@ async fn proxy_on() -> (Core, FakeServer, CloudSgdb) {
     server.with(|s| s.info.sgdb_proxy = true);
     connect(core.cloud(), &server).await;
     core.cloud().forget_sgdb_proxy_flag();
-    let proxy = CloudSgdb::new(core.cloud().clone());
+    let address = core.cloud().sgdb_server().await.expect("address");
+    let proxy = CloudSgdb::new(core.cloud().clone(), address);
     (core, server, proxy)
 }
 
@@ -275,7 +276,9 @@ mod pipeline {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::assets::{ImageOutcome, RefreshMode, RefreshOutcome};
+    use crate::assets::{ImageKind, ImageOutcome, RefreshMode, RefreshOutcome, SgdbPreview};
+    use crate::cloud::ConnectOutcome;
+    use crate::cloud::fake_server::{ApproveAll, Browser, FakeUi};
     use crate::db::testing::insert_game;
     use crate::ids::GameId;
     use crate::secrets::SecretInput;
@@ -399,6 +402,164 @@ mod pipeline {
             self.server
                 .with(|s| (s.count("sgdb-assets"), s.count("sgdb-asset-image")))
         }
+    }
+
+    /// A PNG of `side` pixels, which tells the sources of a test apart.
+    fn square(side: u32) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(side, side, image::Rgba([1, 2, 3, 255]));
+        crate::assets::decode::encode_png(&image).expect("png")
+    }
+
+    /// Another server with the proxy on and one icon of [`GAME`], `asset`, of `side` pixels. It
+    /// names the same user as `like`.
+    async fn another_server(like: &FakeServer, asset: u64, side: u32) -> FakeServer {
+        let server = FakeServer::start().await;
+        let user = like.with(|s| s.user.clone());
+        server.with(|s| {
+            s.user = user;
+            s.info.sgdb_proxy = true;
+            s.seed_sgdb_asset(GAME, SgdbAssetKind::Icon, asset, 256, 256);
+            s.set_sgdb_asset_image(GAME, asset, "image/png", square(side));
+        });
+        server
+    }
+
+    async fn move_to(core: &Core, server: &FakeServer) {
+        let ui = FakeUi::new(server, true, Browser::Approve);
+        let url = crate::cloud::normalize(&server.url).expect("url");
+        let outcome = core
+            .cloud()
+            .change_url_checked(url, &ui)
+            .await
+            .expect("change");
+        assert_eq!(outcome, ConnectOutcome::Connected);
+    }
+
+    async fn disconnect_and_forget(core: &Core) {
+        core.cloud().disconnect().await.expect("disconnect");
+        core.cloud().forget(&ApproveAll).await.expect("forget");
+    }
+
+    /// The width of the best icon's preview: which source's picture it is.
+    async fn icon_width(core: &Core, request: u64) -> u32 {
+        let preview = core
+            .assets()
+            .sgdb_preview(request, GAME, ImageKind::Icon)
+            .await
+            .expect("preview");
+        match preview {
+            SgdbPreview::Ready { width, .. } => width,
+            other => panic!("no picture: {other:?}"),
+        }
+    }
+
+    fn cache_files(core: &Core) -> Vec<String> {
+        let folder = core.backups().data_folder().join("cache").join("sgdb");
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .expect("cache")
+            .map(|e| e.expect("entry").file_name().into_string().expect("utf-8"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Every source has an icon with the ID 77: the first server a wrong one.
+    #[tokio::test]
+    async fn a_picture_of_one_server_is_not_used_for_another_one_nor_for_the_key() {
+        let f = fixture(false).await;
+        let a = another_server(&f.server, 77, 40).await;
+        let b = another_server(&f.server, 77, 50).await;
+        move_to(&f.core, &a).await;
+        assert_eq!(icon_width(&f.core, 1).await, 40);
+        assert_eq!(cache_files(&f.core).len(), 1);
+
+        move_to(&f.core, &b).await;
+        assert_eq!(icon_width(&f.core, 2).await, 50);
+        assert_eq!(b.with(|s| s.count("sgdb-asset-image")), 1);
+        // A game gets the picture of the server that is asked, too.
+        let game = f.game().await;
+        f.core
+            .assets()
+            .sgdb_choose(game, ImageKind::Icon, 77)
+            .await
+            .expect("choose");
+        let stored = f.core.games().get(game).await.expect("game").icon_file;
+        let bytes = std::fs::read(stored.expect("icon")).expect("file");
+        assert_eq!(bytes, square(50));
+
+        disconnect_and_forget(&f.core).await;
+        f.set_key().await;
+        assert_eq!(icon_width(&f.core, 3).await, 16);
+        assert_eq!(f.key.calls(), 2);
+        let files = cache_files(&f.core);
+        assert_eq!(files.len(), 3, "{files:?}");
+        assert_eq!(files[0], "key-icon-77");
+        assert!(files[1..].iter().all(|n| n.starts_with('p')), "{files:?}");
+
+        // Back at the first server, its own files serve again, but not its old lists.
+        let ui = FakeUi::new(&a, true, Browser::Approve);
+        f.core
+            .cloud()
+            .connect_begin(&a.url, "PC", &ui)
+            .await
+            .expect("connect");
+        assert_eq!(icon_width(&f.core, 4).await, 40);
+        assert_eq!(a.with(|s| s.count("sgdb-assets")), 2);
+        assert_eq!(a.with(|s| s.count("sgdb-asset-image")), 1);
+    }
+
+    #[tokio::test]
+    async fn a_list_and_a_pause_of_one_server_do_not_reach_another_one() {
+        let f = fixture(false).await;
+        let a = another_server(&f.server, 5, 40).await;
+        let b = another_server(&f.server, 6, 50).await;
+        move_to(&f.core, &a).await;
+        let assets = f.core.assets();
+        let ids = async |kind| -> Result<Vec<u64>, String> {
+            assets
+                .sgdb_choices(GAME, kind)
+                .await
+                .map(|list| list.iter().map(|choice| choice.id).collect())
+                .map_err(|error| error.code().to_string())
+        };
+        assert_eq!(ids(ImageKind::Icon).await, Ok(vec![5]));
+        a.with(|s| s.fail("sgdb-assets", 429, "rate_limited", Some(3600)));
+        let refused = Err("sgdb.rate_limited".to_owned());
+        assert_eq!(ids(ImageKind::Hero).await, refused);
+        assert_eq!(ids(ImageKind::Hero).await, refused);
+        assert_eq!(a.with(|s| s.count("sgdb-assets")), 2, "it pauses");
+
+        move_to(&f.core, &b).await;
+        assert_eq!(ids(ImageKind::Icon).await, Ok(vec![6]));
+        assert_eq!(ids(ImageKind::Hero).await, Ok(vec![]));
+
+        // A pause ends with a forgotten account too, also at the same address.
+        b.with(|s| s.fail("sgdb-assets", 429, "rate_limited", Some(3600)));
+        let error = assets.sgdb_choices(GAME + 1, ImageKind::Icon).await;
+        assert_eq!(error.expect_err("refused").code(), "sgdb.rate_limited");
+        disconnect_and_forget(&f.core).await;
+        connect(f.core.cloud(), &b).await;
+        assert_eq!(ids(ImageKind::Icon).await, Ok(vec![6]));
+        assert_eq!(b.with(|s| s.count("sgdb-assets")), 4, "asked again");
+    }
+
+    /// A call that began for one server is not sent to the next one, which has other assets.
+    #[tokio::test]
+    async fn a_proxy_of_the_old_address_calls_nobody() {
+        let f = fixture(true).await;
+        let address = f.core.cloud().sgdb_server().await.expect("address");
+        let old = CloudSgdb::new(f.core.cloud().clone(), address);
+        old.assets(GAME, AssetKind::Icon).await.expect("before");
+        let b = another_server(&f.server, 1, 50).await;
+        move_to(&f.core, &b).await;
+        let seen = f.proxy_calls();
+        let list = old.assets(GAME, AssetKind::Icon).await;
+        assert_eq!(list.expect_err("list").code(), "sgdb.network");
+        let image = old.download(&icon(1)).await;
+        assert_eq!(image.expect_err("image").code(), "sgdb.network");
+        assert_eq!(f.proxy_calls(), seen);
+        assert_eq!(b.with(|s| s.count("sgdb-assets")), 0);
+        assert_eq!(b.with(|s| s.count("sgdb-asset-image")), 0);
     }
 
     const BOTH: RefreshOutcome = RefreshOutcome {

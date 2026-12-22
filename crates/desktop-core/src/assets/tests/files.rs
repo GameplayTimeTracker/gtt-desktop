@@ -170,7 +170,7 @@ fn an_ico_with_a_lying_directory_is_refused() {
 // ---- PE icons ----------------------------------------------------------------------------------
 
 fn pe_icon(bytes: &[u8], index: i32) -> crate::error::CoreResult<image::RgbaImage> {
-    pe::extract_icon(&mut Cursor::new(bytes), index)
+    pe::decode_icon(&pe::read_icon(&mut Cursor::new(bytes), index)?)
 }
 
 #[test]
@@ -330,6 +330,11 @@ fn truncated_and_garbled_pe_files_never_panic() {
 
 // ---- local files and icon themes ---------------------------------------------------------------
 
+/// Reads and decodes, as the service does in two steps.
+fn icon_from_file(path: &str, index: i32) -> crate::error::CoreResult<image::RgbaImage> {
+    local::read_icon_file(path, index)?.decode()
+}
+
 #[test]
 fn icon_files_are_read_by_their_content() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -345,41 +350,30 @@ fn icon_files_are_read_by_their_content() {
             icons: vec![PeIcon::png(1, 48)],
         }]),
     );
-    assert_eq!(
-        local::icon_from_file(&exe, 0).expect("pe").dimensions(),
-        (48, 48)
-    );
+    assert_eq!(icon_from_file(&exe, 0).expect("pe").dimensions(), (48, 48));
     // A PNG named `.ico` is still a PNG.
     let png_file = write("icon.ico", &png(20, 20));
     assert_eq!(
-        local::icon_from_file(&png_file, 0)
-            .expect("png")
-            .dimensions(),
+        icon_from_file(&png_file, 0).expect("png").dimensions(),
         (20, 20)
     );
     let elf = write("game", b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
-    assert_eq!(code(local::icon_from_file(&elf, 0)), "assets.no_image");
+    assert_eq!(code(icon_from_file(&elf, 0)), "assets.no_image");
     let svg = write("icon.svg", b"<svg/>");
-    assert_eq!(code(local::icon_from_file(&svg, 0)), "assets.no_image");
+    assert_eq!(code(icon_from_file(&svg, 0)), "assets.no_image");
     let bomb = write("bomb.png", &bomb_png(100_000, 100_000));
-    assert_eq!(
-        code(local::icon_from_file(&bomb, 0)),
-        "assets.invalid_image"
-    );
+    assert_eq!(code(icon_from_file(&bomb, 0)), "assets.invalid_image");
     let missing = dir.path().join("missing.exe");
     assert_eq!(
-        code(local::icon_from_file(missing.to_str().expect("utf-8"), 0)),
+        code(icon_from_file(missing.to_str().expect("utf-8"), 0)),
         "validation.invalid"
     );
     assert_eq!(
-        code(local::icon_from_file("relative/game.exe", 0)),
+        code(icon_from_file("relative/game.exe", 0)),
         "validation.invalid"
     );
     assert_eq!(
-        code(local::icon_from_file(
-            dir.path().to_str().expect("utf-8"),
-            0
-        )),
+        code(icon_from_file(dir.path().to_str().expect("utf-8"), 0)),
         "validation.invalid"
     );
 }
@@ -394,7 +388,7 @@ fn an_image_file_over_the_cap_is_refused_from_its_size() {
     std::io::Write::write_all(&mut &file, &head).expect("write");
     file.set_len(local::MAX_IMAGE_FILE_BYTES + 1).expect("grow");
     let path = path.to_str().expect("utf-8");
-    assert_eq!(code(local::icon_from_file(path, 0)), "assets.invalid_image");
+    assert_eq!(code(icon_from_file(path, 0)), "assets.invalid_image");
     assert_eq!(code(local::read_image_file(path)), "assets.invalid_image");
 }
 
@@ -409,7 +403,7 @@ fn a_fifo_is_refused_without_blocking() {
     let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo");
     let path = path.to_str().expect("utf-8");
-    assert_eq!(code(local::icon_from_file(path, 0)), "validation.invalid");
+    assert_eq!(code(icon_from_file(path, 0)), "validation.invalid");
     assert_eq!(code(local::read_image_file(path)), "validation.invalid");
 }
 
@@ -423,7 +417,7 @@ fn device_nodes_and_folders_are_refused() {
         dir.path().to_str().expect("utf-8"),
     ] {
         assert_eq!(
-            code(local::icon_from_file(path, 0)),
+            code(icon_from_file(path, 0)),
             "validation.invalid",
             "{path}"
         );

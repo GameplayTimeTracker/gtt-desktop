@@ -96,10 +96,15 @@ impl Reachability {
         self.pairing.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// How often the account was paired, replaced, moved or forgotten in this run.
+    pub(super) fn pairings(&self) -> u64 {
+        self.pairing.load(Ordering::SeqCst)
+    }
+
     pub(super) fn call_start(&self) -> CallStart {
         CallStart {
             at: Instant::now(),
-            pairing: self.pairing.load(Ordering::SeqCst),
+            pairing: self.pairings(),
         }
     }
 
@@ -206,9 +211,7 @@ impl Cloud {
             return Ok(());
         };
         let shared = self.reachability();
-        if account.server_url != server.as_str()
-            || shared.pairing.load(Ordering::SeqCst) != call.pairing
-        {
+        if account.server_url != server.as_str() || shared.pairings() != call.pairing {
             return Ok(());
         }
         let (changed, store) =

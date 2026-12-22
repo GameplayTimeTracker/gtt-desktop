@@ -1178,6 +1178,29 @@ impl Cloud {
             .ok_or_else(|| CloudFailure::NotConnected.into())
     }
 
+    /// [`access_token`](Self::access_token), but only while the account is at `server` (`None`:
+    /// wherever it is). For a caller that keeps an answer as the word of that server.
+    ///
+    /// # Errors
+    ///
+    /// As [`access_token`](Self::access_token); `cloud.not_connected` for another address.
+    pub(super) async fn access_token_at(
+        &self,
+        server: Option<&ServerUrl>,
+    ) -> CoreResult<(ServerUrl, SecretToken)> {
+        let (current, token) = self.access_token().await?;
+        if server.is_some_and(|server| *server != current) {
+            return Err(CloudFailure::NotConnected.into());
+        }
+        Ok((current, token))
+    }
+
+    /// How often the account was paired, replaced, moved or forgotten in this run: what a caller
+    /// learned of the account's server before the last time is no longer true.
+    pub(crate) fn pairings(&self) -> u64 {
+        self.inner.reach.pairings()
+    }
+
     fn fresh_access(&self, account: CloudAccountId) -> Option<SecretToken> {
         let margin = self.inner.timing.access_margin;
         self.session()

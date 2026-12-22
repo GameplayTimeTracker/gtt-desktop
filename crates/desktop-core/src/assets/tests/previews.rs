@@ -148,7 +148,7 @@ async fn a_hostile_image_gives_no_preview_and_is_not_kept() {
         .await
         .expect_err("a bomb");
     assert_eq!(error.code(), "assets.invalid_image");
-    assert!(!cached_file(&f, "icon-10").exists());
+    assert!(!cached_file(&f, "key-icon-10").exists());
 }
 
 #[tokio::test]
@@ -156,7 +156,7 @@ async fn a_damaged_cache_file_is_downloaded_again() {
     let (f, fake) = with_key(sgdb_fake_with_images(7)).await;
     let assets = f.core.assets();
     assets.sgdb_preview(1, 7, ICON).await.expect("first");
-    let file = cached_file(&f, "icon-10");
+    let file = cached_file(&f, "key-icon-10");
     let whole = std::fs::read(&file).expect("cached");
     // Cut short, a bomb with the right magic number, and no image at all.
     for damaged in [

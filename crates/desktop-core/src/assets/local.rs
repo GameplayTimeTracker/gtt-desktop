@@ -18,6 +18,9 @@
 //! and at most [`MAX_DATA_DIRS`] entries of `$XDG_DATA_DIRS`, then `/usr/share/pixmaps`. SVG icons
 //! are skipped: the core has no rasteriser and does not add one for this.
 //!
+//! Reading ([`read_icon`]) and decoding ([`IconBytes::decode`]) are two steps: a decode takes a turn
+//! that all images share, and a slow disk must not hold it.
+//!
 //! Everything here blocks. Call it from `spawn_blocking`.
 //!
 //! [ADR 0014]: ../../../docs/decisions/0014-file-paths-from-native-pickers.md
@@ -123,30 +126,37 @@ fn no_icon(reason: &'static str) -> CoreError {
     CoreError::NoImage { reason }
 }
 
-/// The first icon that one of `sources` gives, in order. An error of a source is logged and the
-/// next is tried; if none gives one, the error of the first source is returned.
+/// The untrusted bytes of an icon, read but not decoded.
+#[derive(Debug)]
+pub(crate) enum IconBytes {
+    /// An image file.
+    Image(Vec<u8>),
+    /// The icon entries of a program, best first ([`pe::read_icon`]).
+    Program(Vec<Vec<u8>>),
+}
+
+impl IconBytes {
+    /// # Errors
+    ///
+    /// `assets.invalid_image` for a damaged image file or one that breaks the limits,
+    /// `assets.no_image` for a program without an entry that decodes.
+    pub(crate) fn decode(self) -> CoreResult<RgbaImage> {
+        match self {
+            Self::Image(bytes) => decode::decode(&bytes, Format::ALL),
+            Self::Program(entries) => pe::decode_icon(&entries),
+        }
+    }
+}
+
+/// Reads the icon of a source.
 ///
 /// # Errors
 ///
-/// `assets.no_image` if there is no source; otherwise the first source's error.
-pub(crate) fn first_icon(sources: &[IconSource]) -> CoreResult<RgbaImage> {
-    let mut first_error = None;
-    for source in sources {
-        match icon_from(source) {
-            Ok(image) => return Ok(image),
-            Err(error) => {
-                tracing::debug!(code = %error.code(), "a local icon source gave no icon");
-                first_error.get_or_insert(error);
-            }
-        }
-    }
-    Err(first_error.unwrap_or_else(|| no_icon("The game has no program file or icon to read")))
-}
-
-fn icon_from(source: &IconSource) -> CoreResult<RgbaImage> {
+/// As [`read_icon_file`]; `assets.no_image` for a theme icon that is not installed.
+pub(crate) fn read_icon(source: &IconSource) -> CoreResult<IconBytes> {
     source.check()?;
     match source {
-        IconSource::File { path, index } => icon_from_file(path, *index),
+        IconSource::File { path, index } => read_icon_file(path, *index),
         IconSource::Theme { .. } if cfg!(windows) => {
             Err(no_icon("Icon theme names are used on Linux only"))
         }
@@ -157,12 +167,12 @@ fn icon_from(source: &IconSource) -> CoreResult<RgbaImage> {
             let path = path
                 .to_str()
                 .ok_or_else(|| no_icon("The icon file has a path that is not valid Unicode"))?;
-            icon_from_file(path, 0)
+            read_icon_file(path, 0)
         }
     }
 }
 
-/// The icon of a file: a PE file's icon resource at `index`, or the image in an image file.
+/// Reads the icon of a file: a PE file's icon resource at `index`, or an image file.
 ///
 /// # Errors
 ///
@@ -170,15 +180,15 @@ fn icon_from(source: &IconSource) -> CoreResult<RgbaImage> {
 ///   does not exist or cannot be opened
 /// - `assets.no_image` for a file with no usable icon (a native ELF program, an SVG, a PE file
 ///   without icons)
-/// - `assets.invalid_image` for a damaged image or one that breaks the limits
-pub(crate) fn icon_from_file(path: &str, index: i32) -> CoreResult<RgbaImage> {
+/// - `assets.invalid_image` for an image file over the cap
+pub(crate) fn read_icon_file(path: &str, index: i32) -> CoreResult<IconBytes> {
     validate::absolute_path("icon", path)?;
     let (mut file, len) = open_regular("icon", path)?;
     let mut head = [0_u8; 16];
     let read = read_up_to(&mut file, &mut head)?;
     let head = &head[..read];
     if pe::is_pe(head) {
-        return pe::extract_icon(&mut file, index);
+        return pe::read_icon(&mut file, index).map(IconBytes::Program);
     }
     if Format::sniff(head).is_none() {
         return Err(no_icon(
@@ -191,8 +201,7 @@ pub(crate) fn icon_from_file(path: &str, index: i32) -> CoreResult<RgbaImage> {
         });
     }
     file.seek(SeekFrom::Start(0))?;
-    let bytes = read_capped(file, MAX_IMAGE_FILE_BYTES)?;
-    decode::decode(&bytes, Format::ALL)
+    read_capped(file, MAX_IMAGE_FILE_BYTES).map(IconBytes::Image)
 }
 
 /// Reads an image file the user picked, at most [`MAX_IMAGE_FILE_BYTES`].

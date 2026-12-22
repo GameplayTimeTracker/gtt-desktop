@@ -688,7 +688,17 @@ impl Cloud {
         request: &Request<'_>,
         body: Option<&B>,
     ) -> Result<T, ApiError> {
-        let (server, token) = self.access_token().await.map_err(ApiError::Core)?;
+        self.api_at(None, request, body).await
+    }
+
+    /// [`api`](Self::api), but only while the account is at the address `at`, also for the retry.
+    pub(super) async fn api_at<T: DeserializeOwned, B: Serialize + ?Sized>(
+        &self,
+        at: Option<&ServerUrl>,
+        request: &Request<'_>,
+        body: Option<&B>,
+    ) -> Result<T, ApiError> {
+        let (server, token) = self.access_token_at(at).await.map_err(ApiError::Core)?;
         match self
             .client()
             .call_with(&server, request, Some(&token), body)
@@ -702,7 +712,7 @@ impl Cloud {
                 );
                 drop(token);
                 self.refresh().await.map_err(ApiError::Core)?;
-                let (server, token) = self.access_token().await.map_err(ApiError::Core)?;
+                let (server, token) = self.access_token_at(at).await.map_err(ApiError::Core)?;
                 self.client()
                     .call_with(&server, request, Some(&token), body)
                     .await
@@ -1561,6 +1571,12 @@ impl Cloud {
         };
         self.sync_shared().lock().proxy = Some((on, Instant::now()));
         on
+    }
+
+    /// The address whose SGDB proxy is asked: the account's. `None` without an account.
+    pub(crate) async fn sgdb_server(&self) -> Option<ServerUrl> {
+        let account = self.current_account().await.ok()??;
+        ServerUrl::from_stored(&account.server_url).ok()
     }
 
     /// Forgets the cached `sgdb_proxy` flag, so that the next lookup asks `server-info`.

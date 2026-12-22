@@ -6,7 +6,8 @@
 //!   from the icon ([`RefreshMode::HeroFromIcon`], [`hero::generate`]), or a file the user picks in a
 //!   native picker opened from Rust ([`Assets::set_custom_from_file`], [ADR 0014]).
 //! - **Untrusted bytes.** Every image is decoded with limits and re-encoded as PNG ([`decode`]),
-//!   on the blocking thread pool. PE files are read in parts ([`pe`]).
+//!   on the blocking thread pool, [`MAX_DECODES`] at a time ([`Assets::decoding`]). PE files are
+//!   read in parts ([`pe`]).
 //! - **SteamGridDB** ([`remote`]): the two sources, the pace of their calls ([`pace`]), the queue
 //!   of the previews ([`previews`]) and the disk cache of downloads ([`cache`]) ([ADR 0100]).
 //! - **Picked images.** `game` says for each kind which SteamGridDB asset the image is, and whether
@@ -51,7 +52,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sgdb::SgdbError;
 use sqlx::SqlitePool;
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore};
 
 use self::decode::Format;
 use self::local::IconSource;
@@ -81,6 +82,11 @@ struct DefaultExecutable {
 
 /// The most search results returned to the UI.
 pub const MAX_SGDB_CANDIDATES: usize = 20;
+
+/// The most images that are decoded at once, over the whole pipeline. A hostile image of 8192×8192
+/// pixels takes about 800 MiB while it becomes a hero, so there is one: a normal image takes some
+/// milliseconds, and nobody sees that the next one waits for it.
+const MAX_DECODES: usize = 1;
 
 /// An icon or a hero image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -349,6 +355,11 @@ struct Inner {
     /// [ADR 0046]: ../../../docs/decisions/0046-sgdb-proxy-search-and-game-lookup-in-m6.md
     cloud: Cloud,
     remote: Remote,
+    /// The turns of [`Assets::decoding`].
+    decodes: Arc<Semaphore>,
+    /// Lets a test hold and count the decodes.
+    #[cfg(test)]
+    gate: tests::DecodeGate,
 }
 
 impl fmt::Debug for Assets {
@@ -359,7 +370,8 @@ impl fmt::Debug for Assets {
     }
 }
 
-/// Runs blocking work (file I/O, decoding) on the blocking thread pool.
+/// Runs blocking work (file I/O) on the blocking thread pool. Decodes go through
+/// [`Assets::decoding`].
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> CoreResult<T> + Send + 'static,
 ) -> CoreResult<T> {
@@ -394,8 +406,42 @@ impl Assets {
                 locks: GameLocks::default(),
                 cloud,
                 remote: Remote::new(data_folder),
+                decodes: Arc::new(Semaphore::new(MAX_DECODES)),
+                #[cfg(test)]
+                gate: tests::DecodeGate::default(),
             }),
         }
+    }
+
+    /// Runs a decode, with the resize and the encode after it, on the blocking thread pool. Every
+    /// decode of the pipeline goes through here, at most [`MAX_DECODES`] at once.
+    ///
+    /// - The permit moves into the work: a caller that is dropped (a cancelled preview) stops
+    ///   waiting, but the decode runs on, and its memory counts until it ends.
+    /// - The wait for the permit is async and first come, first served, so callers that wait hold
+    ///   no thread of the pool.
+    /// - No deadlock: `work` gets no permit and waits for nothing but the disk. A game's lock is
+    ///   taken before the permit, never by `work`. Read files that the user or a shortcut named
+    ///   before this call: a slow disk would hold up every other image.
+    async fn decoding<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> CoreResult<T> + Send + 'static,
+    ) -> CoreResult<T> {
+        let permit = Arc::clone(&self.inner.decodes)
+            .acquire_owned()
+            .await
+            .map_err(|e| CoreError::Internal {
+                detail: e.to_string(),
+            })?;
+        #[cfg(test)]
+        let gate = self.inner.gate.clone();
+        blocking(move || {
+            let _permit = permit;
+            #[cfg(test)]
+            let _running = gate.enter();
+            work()
+        })
+        .await
     }
 
     /// The image store, or `None` for a core opened without an images root (most tests).
@@ -690,11 +736,10 @@ impl Assets {
         let _lock = self.inner.locks.lock(game_id).await;
         self.game_row(game_id).await?;
         let path = path.to_owned();
-        let png = blocking(move || {
-            let bytes = local::read_image_file(&path)?;
-            decode::prepare(&bytes, Format::ALL, kind)
-        })
-        .await?;
+        let bytes = blocking(move || local::read_image_file(&path)).await?;
+        let png = self
+            .decoding(move || decode::prepare(&bytes, Format::ALL, kind))
+            .await?;
         self.save(game_id, kind, png, Origin::local(true)).await
     }
 
@@ -721,8 +766,11 @@ impl Assets {
         if keep && self.has_file(game_id, &row, kind).await {
             return Ok(false);
         }
+        let bytes = blocking(load).await?;
         // The export writes PNG only, so no other decoder sees these bytes.
-        let png = blocking(move || decode::prepare(&load()?, &[Format::Png], kind)).await?;
+        let png = self
+            .decoding(move || decode::prepare(&bytes, &[Format::Png], kind))
+            .await?;
         let origin = Origin {
             asset_id: sgdb_asset_id,
             picked,
@@ -917,10 +965,35 @@ impl Assets {
             }
             Some((_, false)) | None => {}
         }
-        let png =
-            blocking(move || decode::finish(local::first_icon(&sources)?, ImageKind::Icon)).await?;
+        let png = self.first_icon(sources).await?;
         self.save(game_id, ImageKind::Icon, png, Origin::local(picked))
             .await
+    }
+
+    /// The first icon that one of `sources` gives, in order, as a PNG to store. An error of a
+    /// source is logged and the next is tried; if none gives one, the error of the first source is
+    /// returned, or `assets.no_image` without a source.
+    async fn first_icon(&self, sources: Vec<IconSource>) -> CoreResult<Vec<u8>> {
+        let mut first_error = None;
+        for source in sources {
+            let icon = match blocking(move || local::read_icon(&source)).await {
+                Ok(bytes) => {
+                    self.decoding(move || decode::finish(bytes.decode()?, ImageKind::Icon))
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            match icon {
+                Ok(png) => return Ok(png),
+                Err(error) => {
+                    tracing::debug!(code = %error.code(), "a local icon source gave no icon");
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        Err(first_error.unwrap_or(CoreError::NoImage {
+            reason: "The game has no program file or icon to read",
+        }))
     }
 
     /// A hero made from the game's current icon. Call it with the game's lock held.
@@ -934,13 +1007,14 @@ impl Assets {
             .ok_or(CoreError::NoImage {
                 reason: "The game has no icon to make a hero image from",
             })?;
-        let png = blocking(move || {
-            let bytes = store.read(&path)?;
-            // The core wrote this file, but it is read back from disk: the same limits apply.
-            let icon = decode::decode(&bytes, &[Format::Png])?;
-            decode::finish(hero::generate(&icon), ImageKind::Hero)
-        })
-        .await?;
+        let bytes = blocking(move || Ok(store.read(&path)?)).await?;
+        let png = self
+            .decoding(move || {
+                // The core wrote this file, but it is read back from disk: the same limits apply.
+                let icon = decode::decode(&bytes, &[Format::Png])?;
+                decode::finish(hero::generate(&icon), ImageKind::Hero)
+            })
+            .await?;
         self.save(game_id, ImageKind::Hero, png, Origin::local(picked))
             .await
     }

@@ -82,6 +82,7 @@ use sqlx::SqliteConnection;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::super::url::ServerUrl;
 use super::{ApiError, RunContext, RunError, Trigger};
 use crate::backups::{RowsProblem, SnapshotFile, SnapshotTrigger, manifest_of, wire_time};
 use crate::cloud::accounts::{self, CloudAccount, CloudBackups, UploadsPaused};
@@ -1078,7 +1079,17 @@ impl Cloud {
         &self,
         exchange: &Exchange<'_>,
     ) -> Result<Answer, ApiError> {
-        let (server, token) = self.access_token().await.map_err(ApiError::Core)?;
+        self.exchange_at(None, exchange).await
+    }
+
+    /// [`exchange`](Self::exchange), but only while the account is at the address `at`, also for
+    /// the retry.
+    pub(in crate::cloud) async fn exchange_at(
+        &self,
+        at: Option<&ServerUrl>,
+        exchange: &Exchange<'_>,
+    ) -> Result<Answer, ApiError> {
+        let (server, token) = self.access_token_at(at).await.map_err(ApiError::Core)?;
         match self
             .client()
             .exchange(&server, exchange, Some(&token))
@@ -1091,7 +1102,7 @@ impl Cloud {
                 );
                 drop(token);
                 self.refresh().await.map_err(ApiError::Core)?;
-                let (server, token) = self.access_token().await.map_err(ApiError::Core)?;
+                let (server, token) = self.access_token_at(at).await.map_err(ApiError::Core)?;
                 self.client()
                     .exchange(&server, exchange, Some(&token))
                     .await

@@ -1,6 +1,7 @@
 //! Tests of the asset pipeline: hostile files (`files`), and the service over a real in-memory
 //! database, a temporary images folder and a fake SteamGridDB (here).
 
+mod decodes;
 mod files;
 pub(super) mod fixtures;
 mod picked;
@@ -20,6 +21,73 @@ use crate::Core;
 use crate::events::CoreEvent;
 use crate::games::GameDetail;
 use crate::secrets::SecretInput;
+
+/// Holds and counts the decodes of [`Assets::decoding`]. Open unless a test closes it.
+#[derive(Clone, Default)]
+pub(crate) struct DecodeGate(Arc<(std::sync::Mutex<GateState>, std::sync::Condvar)>);
+
+#[derive(Default)]
+struct GateState {
+    closed: bool,
+    running: usize,
+    most: usize,
+    started: usize,
+}
+
+/// A decode that runs.
+pub(crate) struct GateEntry(DecodeGate);
+
+impl DecodeGate {
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.0.0.lock().expect("gate")
+    }
+
+    /// Counts a decode, and keeps its thread while the gate is closed: at most 30 s, so that a
+    /// failed test ends.
+    pub(crate) fn enter(&self) -> GateEntry {
+        let mut state = self.state();
+        state.started += 1;
+        state.running += 1;
+        state.most = state.most.max(state.running);
+        let wait = std::time::Duration::from_secs(30);
+        drop(self.0.1.wait_timeout_while(state, wait, |s| s.closed));
+        GateEntry(self.clone())
+    }
+
+    fn close(&self) {
+        self.state().closed = true;
+    }
+
+    fn open(&self) {
+        self.state().closed = false;
+        self.0.1.notify_all();
+    }
+
+    fn started(&self) -> usize {
+        self.state().started
+    }
+
+    /// The most decodes that ran at once.
+    fn most(&self) -> usize {
+        self.state().most
+    }
+
+    async fn wait_started(&self, count: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while self.started() < count {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("a decode starts");
+    }
+}
+
+impl Drop for GateEntry {
+    fn drop(&mut self) {
+        self.0.state().running -= 1;
+    }
+}
 
 const BOTH_UPDATED: RefreshOutcome = RefreshOutcome {
     icon: Some(ImageOutcome::Updated),

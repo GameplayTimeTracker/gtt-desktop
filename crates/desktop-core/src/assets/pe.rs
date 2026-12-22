@@ -17,6 +17,8 @@
 //!   A BMP is wrapped in a one-entry ICO file (the format the `image` crate reads it from). Both go
 //!   through [`decode::decode`] with its limits. An entry larger than [`MAX_ICON_BYTES`] is
 //!   skipped.
+//! - **Two steps.** [`read_icon`] reads the entries, [`decode_icon`] decodes them, so that a slow
+//!   disk does not hold up the images that wait for their decode.
 //!
 //! Everything here blocks. Call it from `spawn_blocking`.
 
@@ -58,14 +60,15 @@ fn no_icon() -> CoreError {
     }
 }
 
-/// Reads the icon of a PE file. `index` is the icon index of a shortcut (0 for the first icon).
+/// Reads the icon of a PE file, not decoded: the best entries of the group, best first, each as a
+/// PNG or a one-entry ICO file. `index` is the icon index of a shortcut (0 for the first icon).
 ///
 /// # Errors
 ///
-/// - `assets.no_image` if the file is no PE file, has no resources or no group icon, the index
-///   matches no group, or no entry of the group decodes
+/// - `assets.no_image` if the file is no PE file, has no resources or no group icon, or the index
+///   matches no group
 /// - `internal.io` if reading fails
-pub(crate) fn extract_icon<R: Read + Seek>(file: &mut R, index: i32) -> CoreResult<RgbaImage> {
+pub(crate) fn read_icon<R: Read + Seek>(file: &mut R, index: i32) -> CoreResult<Vec<Vec<u8>>> {
     file.seek(SeekFrom::Start(0))?;
     let mut raw = Vec::new();
     file.by_ref().take(MAX_HEADER_BYTES).read_to_end(&mut raw)?;
@@ -110,14 +113,31 @@ pub(crate) fn extract_icon<R: Read + Seek>(file: &mut R, index: i32) -> CoreResu
     let group = select_group(resources, index).ok_or_else(no_icon)?;
     let mut entries: Vec<&GRPICONDIRENTRY> = group.entries().iter().collect();
     entries.sort_by_key(|entry| std::cmp::Reverse(entry_rank(entry)));
-    for entry in entries.into_iter().take(MAX_ATTEMPTS) {
-        let Ok(data) = group.image(entry.nId) else {
-            continue;
-        };
-        if data.len() > MAX_ICON_BYTES {
-            continue;
-        }
-        match decode_entry(entry, data) {
+    Ok(entries
+        .into_iter()
+        .take(MAX_ATTEMPTS)
+        .filter_map(|entry| {
+            let data = group.image(entry.nId).ok()?;
+            if data.len() > MAX_ICON_BYTES {
+                return None;
+            }
+            Some(if Format::sniff(data) == Some(Format::Png) {
+                data.to_vec()
+            } else {
+                single_icon_file(entry, data)
+            })
+        })
+        .collect())
+}
+
+/// The first of the entries of [`read_icon`] that decodes.
+///
+/// # Errors
+///
+/// `assets.no_image` if none does.
+pub(crate) fn decode_icon(entries: &[Vec<u8>]) -> CoreResult<RgbaImage> {
+    for entry in entries {
+        match decode::decode(entry, &[Format::Png, Format::Ico]) {
             Ok(image) => return Ok(image),
             Err(error) => tracing::debug!(code = %error.code(), "an icon entry did not decode"),
         }
@@ -179,14 +199,6 @@ fn select_group(resources: Resources<'_>, index: i32) -> Option<GroupResource<'_
 fn entry_rank(entry: &GRPICONDIRENTRY) -> (u32, u16) {
     let side = |b: u8| if b == 0 { 256 } else { u32::from(b) };
     (side(entry.bWidth) * side(entry.bHeight), entry.wBitCount)
-}
-
-/// Decodes one `RT_ICON` resource: a PNG, or a BMP that gets the ICO header it lacks.
-fn decode_entry(entry: &GRPICONDIRENTRY, data: &[u8]) -> CoreResult<RgbaImage> {
-    if Format::sniff(data) == Some(Format::Png) {
-        return decode::decode(data, &[Format::Png]);
-    }
-    decode::decode(&single_icon_file(entry, data), &[Format::Ico])
 }
 
 /// An ICO file with one entry, `data`. An ICO file is the group directory with a file offset

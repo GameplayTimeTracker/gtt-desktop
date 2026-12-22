@@ -34,6 +34,9 @@ All items here were decided by the lead engineer, with their reasons, unless the
   `Retry-After`. Reason: a refused call costs the user's limit too, and the refresh of a game needs that limit as well.
   So every call through the proxy counts in the bucket, and when a preview and another call both wait, they take turns.
   With a key of the user as second source, a long pause of the proxy sends the previews to the key.
+- **The core decodes one image at a time**, in the whole asset pipeline. A decode that has begun runs to its end and
+  keeps its turn, also when its preview is cancelled. Reason: a hostile image of 8192×8192 pixels takes about 800 MiB
+  while it is decoded and scaled, and a page or a server could pile such decodes up.
 - **A request can be cancelled.** `request` is a number that the page chose for one search or one dialog.
   `assets_sgdb_previews_cancel(request)` drops what waits and stops what runs. A new search and a closed dialog
   cancel the old ones.
@@ -42,9 +45,14 @@ All items here were decided by the lead engineer, with their reasons, unless the
 
 ### 2. The image cache
 
-- The bytes of a downloaded image are kept in `<data>/cache/sgdb/`, one file per asset, named by the kind and the asset
-  ID, as they came. The folder is outside the images folder, so the asset protocol does not serve it. Reason: the
-  images of an asset ID do not change ([ADR 0084]), and one download serves the preview, the choice and the game.
+- The bytes of a downloaded image are kept in `<data>/cache/sgdb/`, one file per source and asset, as they came. The
+  name has the source, the kind and the asset ID: `key-icon-<id>` for the user's own key, `p<16 hex digits>-icon-<id>`
+  for a server's proxy, with the start of the SHA-256 of the server's address. The folder is outside the images folder,
+  so the asset protocol does not serve it. Reason: the images of an asset ID do not change ([ADR 0084]), and one
+  download serves the preview, the choice and the game.
+- **What one source said counts for that source only.** The proxy of another address is another source. The asset lists
+  in memory and the pause after a `429` belong to one pairing, and end with it. Reason: a hostile server could
+  otherwise leave a wrong picture that is shown later for the same asset ID with another server or with the key.
 - **A cached file is untrusted.** It is opened without following a link, read with the size cap, checked by its magic
   number and decoded with the limits, as a download is. A file that fails is deleted and downloaded again.
 - **At most 256 MiB.** When a new file goes over the cap, the files that were not used for the longest time are deleted

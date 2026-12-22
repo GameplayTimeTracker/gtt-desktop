@@ -1230,7 +1230,8 @@ async fn sgdb_search_uses_the_cloud_proxy_then_the_own_key_then_none() {
         "sgdb.not_found"
     );
     // Proxy images: an unknown game has none (proxy_tests.rs has the rest).
-    let proxy = super::CloudSgdb::new(core.cloud().clone());
+    let address = core.cloud().sgdb_server().await.expect("address");
+    let proxy = super::CloudSgdb::new(core.cloud().clone(), address);
     assert_eq!(
         sgdb::SgdbSource::assets(&proxy, 1, sgdb::AssetKind::Icon)
             .await

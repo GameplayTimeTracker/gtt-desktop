@@ -32,6 +32,7 @@ use sgdb::{
 use super::Cloud;
 use super::http::{Exchange, HttpError, Payload, Request};
 use super::sync::ApiError;
+use super::url::ServerUrl;
 
 /// The most games of a search answer that are kept.
 const MAX_RESULTS: usize = 50;
@@ -65,15 +66,21 @@ pub(crate) const fn proxy_formats(kind: AssetKind) -> &'static [ImageFormat] {
     }
 }
 
-/// The cloud proxy of the account's server. Cheap to clone.
+/// The cloud proxy of one server. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct CloudSgdb {
     cloud: Cloud,
+    /// The account's address when this was made. After a change every call fails with
+    /// `sgdb.network` and none is sent, so an answer is always this server's: the caller keeps
+    /// lists and images as its word ([ADR 0100] § 2).
+    ///
+    /// [ADR 0100]: ../../../../docs/decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+    server: ServerUrl,
 }
 
 impl CloudSgdb {
-    pub(crate) fn new(cloud: Cloud) -> Self {
-        Self { cloud }
+    pub(crate) fn new(cloud: Cloud, server: ServerUrl) -> Self {
+        Self { cloud, server }
     }
 
     fn error(&self, error: ApiError) -> SgdbError {
@@ -244,7 +251,7 @@ impl SgdbSource for CloudSgdb {
             };
             let games: Vec<SgdbGame> = self
                 .cloud
-                .api(&request, None::<&()>)
+                .api_at(Some(&self.server), &request, None::<&()>)
                 .await
                 .map_err(|e| self.error(e))?;
             Ok(games
@@ -267,7 +274,7 @@ impl SgdbSource for CloudSgdb {
             };
             let game: SgdbGame = self
                 .cloud
-                .api(&request, None::<&()>)
+                .api_at(Some(&self.server), &request, None::<&()>)
                 .await
                 .map_err(|e| self.error(e))?;
             if game.id != id {
@@ -294,7 +301,7 @@ impl SgdbSource for CloudSgdb {
             };
             let list: SgdbAssets = self
                 .cloud
-                .api(&request, None::<&()>)
+                .api_at(Some(&self.server), &request, None::<&()>)
                 .await
                 .map_err(|e| self.error(e))?;
             Ok(list
@@ -323,7 +330,7 @@ impl SgdbSource for CloudSgdb {
             // A `Content-Length` above the cap fails before the body; a redirect is refused.
             let answer = self
                 .cloud
-                .exchange(&exchange)
+                .exchange_at(Some(&self.server), &exchange)
                 .await
                 .map_err(|e| self.error(e))?;
             check_image(
