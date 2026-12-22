@@ -3,6 +3,7 @@
 // The clock is fixed, so the dates and the "last played" texts never change.
 import { readFileSync } from 'node:fs'
 import type { FakeCore } from './fake-core'
+import { pngUrl } from './png'
 
 const read = (path: string): unknown =>
   JSON.parse(readFileSync(new URL(`../../../packages/ui/src/${path}`, import.meta.url), 'utf8'))
@@ -524,10 +525,11 @@ export function fixturesFor({
         { snapshots: [], next_before: null },
       ),
       themes_get: { arg: 'id', map: themeProfiles },
-      // The previews show the pictures of the first game.
+      // Some have no picture, so that a placeholder shows.
       assets_sgdb_preview: {
-        arg: 'kind',
-        map: { icon: sgdbPreview('icon.3e8.png'), hero: sgdbPreview('hero.7d0.png') },
+        arg: ['sgdbId', 'kind'],
+        map: bestPictures(),
+        fallback: { outcome: 'none' },
       },
       assets_sgdb_choices: {
         arg: 'kind',
@@ -538,9 +540,10 @@ export function fixturesFor({
       },
       assets_sgdb_choice_preview: {
         arg: 'assetId',
-        map: Object.fromEntries(
-          [...sgdbChoices.icon, ...sgdbChoices.hero].map(({ id, file }) => [id, sgdbPreview(file)]),
-        ),
+        map: Object.fromEntries([
+          ...sgdbChoices.icon.map(({ id, file }) => [id, sgdbPreview('icon', art[file]!.hue)]),
+          ...sgdbChoices.hero.map(({ id, file }) => [id, sgdbPreview('hero', art[file]!.hue)]),
+        ]),
         fallback: { outcome: 'none' },
       },
       assets_sgdb_choose: perGame((g) => details[g.id], null),
@@ -597,15 +600,30 @@ const sgdbChoices = {
     .map((file, i) => ({ id: 7_100_000 + i, file })),
 }
 
-/** The answer of a preview command with this placeholder picture. */
-function sgdbPreview(file: string) {
-  const [width, height] = file.startsWith('hero.') ? [480, 155] : [96, 96]
-  return {
-    outcome: 'ready',
-    url: `data:image/svg+xml,${encodeURIComponent(artSvg(file))}`,
-    width,
-    height,
-  }
+/** The answer of a preview command with a picture of this hue, in the sizes that the core makes. */
+function sgdbPreview(kind: 'icon' | 'hero', hue: number) {
+  const [width, height] = kind === 'hero' ? [480, 155] : [96, 96]
+  return { outcome: 'ready', url: pngUrl(width, height, hue), width, height }
+}
+
+/**
+ * The best pictures, by `sgdbId:kind`: both for two of the search results, and the icons of the user's games and of
+ * two candidates of the identify dialog. The third result and the third candidate have none.
+ */
+function bestPictures(): Record<string, unknown> {
+  const pictures: [number, 'icon' | 'hero', number][] = [
+    [5_000_001, 'icon', 32],
+    [5_000_001, 'hero', 32],
+    [5_000_101, 'icon', 12],
+    [6_000_000, 'icon', 190],
+    [6_000_001, 'icon', 260],
+    ...games.flatMap((g, i): [number, 'icon', number][] =>
+      g.sgdb_id === null ? [] : [[g.sgdb_id, 'icon', GAMES[i]![1]]],
+    ),
+  ]
+  return Object.fromEntries(
+    pictures.map(([id, kind, hue]) => [`${id}:${kind}`, sgdbPreview(kind, hue)]),
+  )
 }
 
 /** A placeholder picture as SVG: a gradient with soft shapes and the game's initials. */

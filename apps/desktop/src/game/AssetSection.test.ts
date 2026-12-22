@@ -5,6 +5,7 @@ import { mountApp } from '../test/app'
 import { commands, emit, fail, ok, resetCore } from '../test/core'
 import { alerts, button, hasButton, link, text } from '../test/dom'
 import { detail } from '../test/fixtures'
+import { see } from '../test/intersection'
 
 vi.mock('../bindings', () => import('../test/core'))
 vi.mock('@tauri-apps/api/core', () => ({
@@ -68,7 +69,13 @@ describe('the hero and the icon', () => {
 
   it('has no literal color, radius or shadow in its styles', async () => {
     const files = import.meta.glob(
-      ['./AssetSection.vue', './AssetMenu.vue', './SgdbMatchSection.vue'],
+      [
+        './AssetSection.vue',
+        './AssetMenu.vue',
+        './SgdbMatchSection.vue',
+        './SgdbChoiceDialog.vue',
+        '../sgdb/SgdbPicture.vue',
+      ],
       {
         query: '?raw',
         import: 'default',
@@ -151,7 +158,7 @@ describe('refreshing', () => {
     await open()
     commands.assetsRefresh.mockResolvedValue(ok({ icon: 'unchanged', hero: 'unchanged' }))
     await refreshWith('Icon from the program')
-    expect(text(section())).toContain('Nothing changed.')
+    expect(text(section())).toContain('The icon and the hero image are already the best ones.')
   })
 
   it('loads the game again after a change', async () => {
@@ -316,5 +323,197 @@ describe('assets-changed', () => {
     await flushPromises()
     expect(heroStyle()).toBe('var(--card-background)')
     expect(section().querySelector('img')).toBeNull()
+  })
+})
+
+describe('the answer of a SteamGridDB refresh', () => {
+  it.each([
+    ['updated', null, ['Updated the icon.'], []],
+    [null, 'updated', ['Updated the hero image.'], []],
+    ['updated', 'updated', ['Updated the icon and the hero image.'], []],
+    ['unchanged', 'unchanged', ['The icon and the hero image are already the best ones.'], []],
+    ['kept', 'kept', ['Kept the icon and the hero image that you picked.'], []],
+    ['not_found', 'not_found', ['SteamGridDB has no icon and no hero image for this game.'], []],
+    ['failed', 'failed', [], ['The icon and the hero image could not be loaded.']],
+    ['kept', 'updated', ['Kept the icon that you picked. Updated the hero image.'], []],
+    [
+      'unchanged',
+      'not_found',
+      ['The icon is already the best one. SteamGridDB has no hero image for this game.'],
+      [],
+    ],
+    ['updated', 'failed', ['Updated the icon.'], ['The hero image could not be loaded.']],
+    ['failed', 'kept', ['Kept the hero image that you picked.'], ['The icon could not be loaded.']],
+    [null, null, ['Nothing changed.'], []],
+  ])('says for icon %s and hero %s what happened', async (icon, heroOutcome, done, failed) => {
+    await open(detail(), true)
+    commands.assetsRefresh.mockResolvedValue(ok({ icon, hero: heroOutcome }))
+    await refreshWith('Icon and hero image from SteamGridDB')
+    expect([...section().querySelectorAll('.notice')].map((p) => text(p))).toEqual(done)
+    expect(alerts()).toEqual(failed)
+  })
+})
+
+const ORIGIN = { picked: true, sgdb_asset_id: 12 }
+
+describe('a picked image', () => {
+  it('is tagged, and can go back to the best-rated one', async () => {
+    await open(detail({ icon_file: ICON, icon_origin: ORIGIN }), true)
+    expect([...section().querySelectorAll('h3 .tag')].map((t) => text(t))).toEqual([
+      'Picked by you',
+    ])
+    expect(hasButton('Use the best-rated image (hero image)')).toBe(false)
+
+    commands.assetsUseBest.mockResolvedValue(ok(detail()))
+    commands.gamesGet.mockResolvedValue(ok(detail({ icon_file: ICON })))
+    const useBest = button('Use the best-rated image (icon)')
+    ;(useBest.element as HTMLElement).focus()
+    await useBest.trigger('click')
+    await flushPromises()
+    expect(commands.assetsUseBest).toHaveBeenCalledWith('g1', 'icon')
+    expect(text(section())).toContain('The icon is now the best-rated one.')
+    expect(section().querySelector('.tag')).toBeNull()
+    expect(document.activeElement).toBe(button('Choose icon…').element)
+  })
+
+  it('stays when the best-rated image cannot be got', async () => {
+    await open(detail({ hero_file: HERO, hero_origin: ORIGIN }), true)
+    commands.assetsUseBest.mockResolvedValue(fail('sgdb.network', 'no network'))
+    await button('Use the best-rated image (hero image)').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([
+      'GTT could not connect to SteamGridDB. Check your connection and try again. The hero image stays as it is.',
+    ])
+    expect(section().querySelector('h3 .tag')).not.toBeNull()
+  })
+
+  it('has no way back without a SteamGridDB source', async () => {
+    await open(detail({ icon_file: ICON, icon_origin: ORIGIN }))
+    expect(section().querySelector('h3 .tag')).not.toBeNull()
+    expect(hasButton(/best-rated/)).toBe(false)
+  })
+
+  it('is named by the two menu actions that replace it', async () => {
+    await open(detail({ icon_file: ICON, icon_origin: ORIGIN, hero_origin: ORIGIN }))
+    await button('Refresh images').trigger('click')
+    expect(hasButton('Icon from the program (replaces your pick)')).toBe(true)
+    expect(hasButton('Hero image from the icon (replaces your pick)')).toBe(true)
+  })
+})
+
+const CHOICES = [
+  { id: 11, width: 512, height: 512 },
+  { id: 12, width: 256, height: 256 },
+]
+const matched = (overrides = {}) =>
+  detail({ sgdb_id: 1145, icon_file: ICON, icon_origin: ORIGIN, ...overrides })
+const dialog = (): HTMLElement | null => document.querySelector('[role="dialog"]')
+const tiles = (): HTMLButtonElement[] => [
+  ...dialog()!.querySelectorAll<HTMLButtonElement>('.choice__tile'),
+]
+const opener = () => button('Choose from SteamGridDB… (icon)')
+
+async function openDialog(): Promise<void> {
+  ;(opener().element as HTMLElement).focus()
+  await opener().trigger('click')
+  await flushPromises()
+}
+
+describe('choosing among the images of SteamGridDB', () => {
+  it('is offered only for a game with a match and a source', async () => {
+    await open(detail(), true)
+    expect(hasButton(/Choose from SteamGridDB/)).toBe(false)
+    app.wrapper.unmount()
+    resetStores()
+    await open(matched(), false)
+    expect(hasButton(/Choose from SteamGridDB/)).toBe(false)
+  })
+
+  it('lists the images with their sizes and marks the current one, which has the focus', async () => {
+    commands.assetsSgdbChoices.mockResolvedValue(ok(CHOICES))
+    await open(matched(), true)
+    await openDialog()
+    expect(commands.assetsSgdbChoices).toHaveBeenCalledWith(1145, 'icon')
+    expect(text(dialog()!)).toContain('Choose an icon')
+    expect(tiles().map((t) => t.getAttribute('aria-label'))).toEqual([
+      'Icon 1 of 2, 512 × 512',
+      'Icon 2 of 2, 256 × 256',
+    ])
+    expect(tiles().map((t) => t.getAttribute('aria-pressed'))).toEqual(['false', 'true'])
+    expect(tiles().map((t) => t.querySelector('.choice__tick') !== null)).toEqual([false, true])
+    expect(text(tiles()[0]!)).toContain('512 × 512')
+    expect(document.activeElement).toBe(tiles()[1])
+  })
+
+  it('sets the clicked image, closes, and gives the focus back', async () => {
+    commands.assetsSgdbChoices.mockResolvedValue(ok(CHOICES))
+    commands.assetsSgdbChoose.mockResolvedValue(ok(detail()))
+    await open(matched(), true)
+    await openDialog()
+    tiles()[0]!.click()
+    await flushPromises()
+    expect(commands.assetsSgdbChoose).toHaveBeenCalledWith('g1', 'icon', 11)
+    expect(dialog()).toBeNull()
+    expect(text(section())).toContain('Changed the icon.')
+    expect(document.activeElement).toBe(opener().element)
+  })
+
+  it('stays open while it sets one, and after a failure', async () => {
+    commands.assetsSgdbChoices.mockResolvedValue(ok(CHOICES))
+    let finish!: (value: unknown) => void
+    commands.assetsSgdbChoose.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    await open(matched(), true)
+    await openDialog()
+    tiles()[0]!.click()
+    tiles()[1]!.click()
+    await flushPromises()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(dialog()).not.toBeNull()
+    expect(commands.assetsSgdbChoose).toHaveBeenCalledTimes(1)
+    finish(fail('assets.invalid_image', 'The image cannot be used'))
+    await flushPromises()
+    expect(alerts()).toEqual(['The image cannot be used'])
+    expect(dialog()).not.toBeNull()
+  })
+
+  it('closes with Escape, cancels its previews and gives the focus back', async () => {
+    commands.assetsSgdbChoices.mockResolvedValue(ok(CHOICES))
+    commands.assetsSgdbChoicePreview.mockReturnValue(new Promise(() => {}))
+    await open(matched(), true)
+    await openDialog()
+    see()
+    const [request] = commands.assetsSgdbChoicePreview.mock.calls[0]!
+    expect(commands.assetsSgdbChoicePreview.mock.calls.map((c) => c.slice(1))).toEqual([
+      [1145, 12, 'icon'],
+      [1145, 11, 'icon'],
+    ])
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(dialog()).toBeNull()
+    expect(commands.assetsSgdbPreviewsCancel).toHaveBeenCalledWith(request)
+    expect(commands.assetsSgdbChoose).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(opener().element)
+  })
+
+  it('says when there is none', async () => {
+    commands.assetsSgdbChoices.mockResolvedValue(ok([]))
+    await open(matched(), true)
+    await openDialog()
+    expect(text(dialog()!)).toContain('SteamGridDB has no icons for this game.')
+  })
+
+  it('shows why the list did not load, and tries again', async () => {
+    commands.assetsSgdbChoices.mockResolvedValueOnce(fail('sgdb.timeout'))
+    commands.assetsSgdbChoices.mockResolvedValue(ok(CHOICES))
+    await open(matched(), true)
+    await button('Choose from SteamGridDB… (hero image)').trigger('click')
+    await flushPromises()
+    expect(text(dialog()!)).toContain('Choose a hero image')
+    expect(alerts()).toEqual(['SteamGridDB did not answer in time. Try again later.'])
+    await button('Try again').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([])
+    expect(tiles()).toHaveLength(2)
   })
 })

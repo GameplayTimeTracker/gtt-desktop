@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { commands, fail, ok, resetCore } from '../test/core'
 import { alerts, button, field, hasButton, text } from '../test/dom'
+import { see } from '../test/intersection'
 import { userGame } from './fixtures'
 import IdentifyDialog from './IdentifyDialog.vue'
 
@@ -140,5 +141,49 @@ describe('the Identify game dialog', () => {
     await open()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     expect(wrapper.emitted('close')).toBeTruthy()
+  })
+})
+
+const asked = () => commands.assetsSgdbPreview.mock.calls.map((call) => call.slice(1))
+
+describe('the icons of the Identify game dialog', () => {
+  it('shows one for each row with an SGDB ID, and cancels on close', async () => {
+    const identified = userGame({ id: 'u3', display_name: 'Bastion', sgdb_id: 8 })
+    commands.cloudGameCandidates.mockResolvedValue(
+      ok({ outcome: 'needs_decision', candidates: [identified] }),
+    )
+    commands.assetsSgdbPreview.mockReturnValue(new Promise(() => {}))
+    await open()
+    await button('Search').trigger('click')
+    await flushPromises()
+    see()
+    // One icon for each row with an SGDB ID. Each list asks in reverse order, so the core loads its top row first:
+    // the candidate (8), the user games (5254, 3), and the search result.
+    expect(asked()).toEqual([
+      [3, 'icon'],
+      [a.sgdb_id, 'icon'],
+      [8, 'icon'],
+      [1245, 'icon'],
+    ])
+    const numbers = commands.assetsSgdbPreview.mock.calls.map((call) => call[0])
+    wrapper.unmount()
+    expect(commands.assetsSgdbPreviewsCancel.mock.calls.map((call) => call[0]).toSorted()).toEqual(
+      [...new Set(numbers)].toSorted(),
+    )
+  })
+
+  it('cancels only the old search on a new search', async () => {
+    commands.assetsSgdbPreview.mockReturnValue(new Promise(() => {}))
+    await open()
+    see()
+    const lists = commands.assetsSgdbPreview.mock.calls[0]![0]
+    await button('Search').trigger('click')
+    await flushPromises()
+    see()
+    const first = commands.assetsSgdbPreview.mock.lastCall![0]
+    await button('Search').trigger('click')
+    await flushPromises()
+    expect(commands.assetsSgdbPreviewsCancel).toHaveBeenCalledExactlyOnceWith(first)
+    expect(first).not.toBe(lists)
   })
 })

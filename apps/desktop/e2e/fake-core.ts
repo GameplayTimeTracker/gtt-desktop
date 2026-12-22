@@ -6,8 +6,11 @@
 export interface FakeCore {
   /** Answers by command name. */
   static: Record<string, unknown>
-  /** Answers by the value of one argument, such as `gameId`. */
-  byArg: Record<string, { arg: string; map: Record<string, unknown>; fallback?: unknown }>
+  /** Answers by the value of one argument, such as `gameId`, or of several, joined with `:`. */
+  byArg: Record<
+    string,
+    { arg: string | string[]; map: Record<string, unknown>; fallback?: unknown }
+  >
   /** The clock of the fixtures, for the generated playtime. */
   now: number
   /** Whether there is any generated playtime: a new install has none. */
@@ -89,7 +92,10 @@ export function installFakeCore(fx: FakeCore): void {
     if (cmd === 'stats_playtime') return Promise.resolve(playtime(args as never))
     const byArg = fx.byArg[cmd]
     if (byArg !== undefined) {
-      const key = String(args?.[byArg.arg])
+      const key = [byArg.arg]
+        .flat()
+        .map((name) => String(args?.[name]))
+        .join(':')
       return Promise.resolve(
         structuredClone(key in byArg.map ? byArg.map[key] : (byArg.fallback ?? null)),
       )

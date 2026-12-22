@@ -3,7 +3,7 @@
 // SCREENSHOTS_COMPARE=1 (scripts/screenshots.sh) it also compares each page with the picture in the ignored local
 // folder e2e/__screenshots__; CI does not compare, because no picture is in the repository. To take new pictures:
 // scripts/screenshots.sh --update.
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { installFakeCore } from './fake-core'
 import { artSvg, fixturesFor, games, NOW, type Scenario } from './fixtures'
 
@@ -93,22 +93,24 @@ async function openData(page: Page, scheme: Scheme): Promise<string[]> {
 const PALETTES = '#nav-settings-palettes'
 const DATA = '[aria-labelledby="settings-data"]'
 
-/** Only one section: the rest of the long page is in the picture of Settings. */
-async function shootSection(
-  page: Page,
-  errors: string[],
-  name: string,
-  selector = PALETTES,
-): Promise<void> {
+/** Only one part of a page. */
+async function shootPart(page: Page, errors: string[], part: Locator, name: string): Promise<void> {
   await page.evaluate(async () => {
     await document.fonts.ready
   })
   // Away from the button that was clicked, which looks different under the pointer.
   await page.mouse.move(0, 0)
-  const section = page.locator(selector)
-  if (COMPARE) await expect(section).toHaveScreenshot(`${name}.png`)
+  if (COMPARE) await expect(part).toHaveScreenshot(`${name}.png`)
   expect(errors).toEqual([])
 }
+
+/** Only one section: the rest of the long page is in the picture of Settings. */
+const shootSection = (
+  page: Page,
+  errors: string[],
+  name: string,
+  selector = PALETTES,
+): Promise<void> => shootPart(page, errors, page.locator(selector), name)
 
 for (const scheme of ['dark', 'light'] as const) {
   test.describe(scheme, () => {
@@ -148,6 +150,40 @@ for (const scheme of ['dark', 'light'] as const) {
       await page.getByRole('heading', { name: games[8]!.name, level: 1 }).waitFor()
       await shoot(page, errors, `${scheme}/game-plain`)
     })
+
+    test('game page, SteamGridDB search results', async ({ page }) => {
+      const errors = await openApp(page, scheme)
+      await openGame(page, games[0]!.name)
+      const match = page.locator('section[aria-labelledby="sgdb-match-title"]')
+      await match.getByRole('button', { name: 'Search' }).click()
+      await match.getByRole('list').scrollIntoViewIfNeeded()
+      await expect(match.locator('img')).toHaveCount(3)
+      await shootPart(page, errors, match, `${scheme}/game-sgdb-search`)
+    })
+
+    test('game page, a picked hero image', async ({ page }) => {
+      const errors = await openApp(page, scheme)
+      await openGame(page, games[0]!.name)
+      const images = page.locator('section[aria-labelledby="assets-title"]')
+      await images.getByRole('button', { name: /best-rated/ }).waitFor()
+      await shootPart(page, errors, images.locator('.kinds'), `${scheme}/game-picked`)
+    })
+
+    for (const [kind, name] of [
+      ['icon', 'Choose from SteamGridDB… (icon)'],
+      ['hero', 'Choose from SteamGridDB… (hero image)'],
+    ] as const) {
+      test(`game page, choose the ${kind} from SteamGridDB`, async ({ page }) => {
+        const errors = await openApp(page, scheme)
+        await openGame(page, games[0]!.name)
+        await page.getByRole('button', { name }).click()
+        const dialog = page.getByRole('dialog')
+        // The rows that the list shows have their pictures.
+        await expect(dialog.getByRole('button').first().locator('img')).toBeVisible()
+        await expect(dialog.getByRole('button', { pressed: true })).toBeFocused()
+        await shoot(page, errors, `${scheme}/game-choose-${kind}`, false)
+      })
+    }
 
     test('settings, connected to a server', async ({ page }) => {
       const errors = await openApp(page, scheme)

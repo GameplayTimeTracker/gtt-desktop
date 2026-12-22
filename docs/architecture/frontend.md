@@ -310,6 +310,9 @@ user's user games (`cloud_user_games`), SGDB results (`assets_sgdb_search`; a no
 `declined` nothing changed ([ADR 0069]). `game.conflict` names the other game that has the
 `sgdb_id`. The dialog never opens on its own.
 
+Each suggestion, user game and search result with an SGDB ID shows its icon (`SgdbPicture`). The dialog's lists and its
+search have a request number each, so a new search cancels only its own pictures. Closing the dialog cancels both.
+
 ### Deleted games (desktop)
 
 Part of the Data section ([ADR 0050]). It lists `games_list_deleted`: each game's name, session count, total time and
@@ -330,12 +333,36 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
   have `windows_exe: true` (a Windows `.exe` on Linux), the message says to add the game through its launcher's link
   (Steam, Heroic, Lutris and others) or through the `.desktop` shortcut that Wine made
   ([desktop.md § Launcher](desktop.md#launcher)).
-- **Images** (`AssetSection`, [desktop.md § Assets](desktop.md#assets-icons-and-hero-images)). The hero banner, then the
-  icon and the hero image, each with **Choose…** and **Remove**. A **Refresh images** menu holds *Icon from the
-  program*, *Hero image from the icon* (needs an icon) and, only when an SGDB key is stored, *Icon and hero image from
-  SteamGridDB*. With a key, a **SteamGridDB match** part searches by name, shows the candidates with their year and
-  verified flag, and sets the game's SGDB ID only after the user confirms the wrong-pick warning. Pickers open from
-  Rust, so the page sends no path. The page reloads the game on `assets-changed`.
+- **Images** (`AssetSection`, [desktop.md § Assets](desktop.md#assets-icons-and-hero-images)). The hero banner, then one
+  row for the icon and one for the hero image, each with **Choose…** and **Remove**. A **Refresh images** menu holds
+  *Icon from the program*, *Hero image from the icon* (needs an icon) and, only with an SGDB source (a stored key or
+  the cloud proxy), *Icon and hero image from SteamGridDB*. Pickers open from Rust, so the page sends no path. The
+  page reloads the game on `assets-changed`.
+  - **Picked images** ([ADR 0100]). An image that the user picked has the tag *Picked by you*. With an SGDB source it
+    has **Use the best-rated image** (`assets_use_best`); a failure says that the image stays. The two menu actions
+    that replace a pick say so in their name.
+  - **What a refresh did** (`refreshWords.ts`) is a sentence for each kind: updated, already the best one, kept because
+    the user picked it, SteamGridDB has none, or could not be loaded. The last one shows as an alert.
+  - **Choose from SteamGridDB…** (only for a game with a match) opens `SgdbChoiceDialog`: the images of
+    `assets_sgdb_choices` as a grid of buttons with their size. The current one has a tick, an outline and
+    `aria-pressed`, and it has the focus. A click calls `assets_sgdb_choose` and closes the dialog, and the focus
+    returns to the button.
+  - **SteamGridDB match**, only with an SGDB source. It searches by name and shows each result with its icon, hero
+    image, year and verified flag. It sets the game's SGDB ID only after the user confirms the wrong-pick warning.
+- **SteamGridDB pictures** (`apps/desktop/src/sgdb/`, [ADR 0100] § 1). `useSgdbPreviews()` stands for one search or one
+  dialog, and `SgdbPicture` is one picture of it: a box of a fixed size, with a placeholder until the picture is there.
+
+  ```mermaid
+  flowchart LR
+      box[SgdbPicture] -->|observed| seen{Can be seen?}
+      seen -->|yes, not asked before| ask["assets_sgdb_preview<br/>(request, sgdb_id, kind)"]
+      gone["New search, dialog closed,<br/>unmount"] --> cancel[assets_sgdb_previews_cancel]
+  ```
+
+  - A request number is never used twice: it counts up from `Date.now()`.
+  - The core loads what was asked for last first, so pictures that come into view together are asked for in reverse:
+    the icons then load from the top row down, and the heroes after them.
+  - Only `sgdb.no_key` and `sgdb.unauthorized` show a message. Every other failure is the placeholder.
 - **Sessions** (`SessionSection`, [desktop.md § Manual sessions](desktop.md#manual-sessions)). The form comes first, then
   the history. Times are in the user's local time zone and locale (`Intl`), so the page needs no zone setting.
   - **The history** (`sessions_list`). Newest first, the running session on top with its live clock (the shared
@@ -945,3 +972,4 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0096]: ../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 [ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
+[ADR 0100]: ../decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md

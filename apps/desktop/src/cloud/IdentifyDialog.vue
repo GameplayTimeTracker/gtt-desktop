@@ -10,6 +10,8 @@ import {
 } from '../bindings'
 import { useModalKeys } from '@gtt/ui/components'
 import { toIpcError, unwrap } from '../ipc'
+import SgdbPicture from '../sgdb/SgdbPicture.vue'
+import { useSgdbPreviews } from '../sgdb/usePreviews'
 import { describeCloudError } from './errors'
 
 // The Identify game dialog (ADR 0045, ADR 0020, frontend.md § Cloud section). A modal dialog in the page: it
@@ -21,6 +23,12 @@ const emit = defineEmits<{
   /** The mapping changed (or the server did it), so the page must read it again. */
   changed: []
 }>()
+
+// The icons of the rows that have an SGDB ID (ADR 0100 § 5): one request for the dialog's own lists, and one for
+// each search, so that a new search drops only its own pictures. Both are cancelled when the dialog goes away.
+const lists = useSgdbPreviews()
+const searched = useSgdbPreviews()
+const problem = computed(() => lists.problem.value ?? searched.problem.value)
 
 const titleId = useId()
 const bodyId = useId()
@@ -89,6 +97,8 @@ async function searchSgdb(): Promise<void> {
   if (busy.value) return
   busy.value = true
   searchNote.value = null
+  results.value = null
+  searched.reset()
   try {
     results.value = await unwrap(commands.assetsSgdbSearch(query.value))
   } catch (thrown) {
@@ -158,12 +168,21 @@ onMounted(() => {
         </p>
         <p v-if="notice" class="muted" role="status">{{ notice }}</p>
         <p v-if="error" class="alert" role="alert">{{ error }}</p>
+        <p v-if="problem" class="notice" role="status">{{ problem }}</p>
 
         <template v-if="!auto && !loading">
           <section v-if="candidates.length > 0" aria-label="Suggested by the server">
             <h3>Suggested by the server</h3>
             <ul class="rows">
               <li v-for="g in candidates" :key="g.id" class="row">
+                <SgdbPicture
+                  v-if="g.sgdb_id !== null"
+                  :previews="lists"
+                  :sgdb-id="g.sgdb_id"
+                  kind="icon"
+                  :label="`Icon of ${g.display_name}`"
+                />
+                <span v-else class="no-picture" aria-hidden="true"></span>
                 <span class="row__main">{{ describeUserGame(g) }}</span>
                 <button
                   type="button"
@@ -187,6 +206,14 @@ onMounted(() => {
             <p v-if="filtered.length === 0" class="muted">No game matches.</p>
             <ul v-else class="rows">
               <li v-for="g in filtered" :key="g.id" class="row">
+                <SgdbPicture
+                  v-if="g.sgdb_id !== null"
+                  :previews="lists"
+                  :sgdb-id="g.sgdb_id"
+                  kind="icon"
+                  :label="`Icon of ${g.display_name}`"
+                />
+                <span v-else class="no-picture" aria-hidden="true"></span>
                 <span class="row__main">{{ describeUserGame(g) }}</span>
                 <button
                   type="button"
@@ -222,8 +249,15 @@ onMounted(() => {
             </p>
             <ul v-else-if="results !== null" class="rows">
               <li v-for="r in results" :key="r.id" class="row">
+                <SgdbPicture
+                  :previews="searched"
+                  :sgdb-id="r.id"
+                  kind="icon"
+                  :label="`Icon of ${describeSgdb(r)}`"
+                />
                 <span class="row__main">
-                  {{ describeSgdb(r) }}<span v-if="r.verified" class="tag">Verified</span>
+                  <span>{{ describeSgdb(r) }}</span>
+                  <span v-if="r.verified"><span class="tag">Verified</span></span>
                 </span>
                 <button
                   type="button"
@@ -283,5 +317,10 @@ onMounted(() => {
 .search .field {
   flex: 1;
   min-width: 12rem;
+}
+/* A row without an SGDB ID has no picture, and its name still lines up with the others. */
+.no-picture {
+  flex: none;
+  width: 3rem;
 }
 </style>

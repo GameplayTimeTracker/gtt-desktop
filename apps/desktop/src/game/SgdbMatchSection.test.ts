@@ -5,6 +5,7 @@ import { mountApp } from '../test/app'
 import { commands, fail, ok, resetCore } from '../test/core'
 import { alerts, button, field, hasButton, text } from '../test/dom'
 import { detail } from '../test/fixtures'
+import { observed, see } from '../test/intersection'
 
 vi.mock('../bindings', () => import('../test/core'))
 vi.mock('@tauri-apps/api/core', () => ({
@@ -183,7 +184,7 @@ describe('choosing a match', () => {
     await flushPromises()
     expect(commands.assetsSetSgdbId).toHaveBeenCalledWith('g1', 1145)
     expect(commands.assetsRefresh).toHaveBeenCalledWith('g1', 'sgdb_full')
-    expect(matchText()).toContain('Matched to Hades (2020). Updated the images from SteamGridDB.')
+    expect(matchText()).toContain('Matched to Hades (2020). Updated the icon and the hero image.')
     expect(matchText()).not.toContain(WARNING)
     expect(hasButton('Confirm match')).toBe(false)
     expect(alerts()).toEqual([])
@@ -269,5 +270,161 @@ describe('choosing a match', () => {
     await flushPromises()
     expect(commands.gamesGet).toHaveBeenCalledWith('g1')
     expect(matchText()).toContain('Matched to SteamGridDB game 1145.')
+  })
+})
+
+const READY = { outcome: 'ready', url: 'data:image/png;base64,AAAA', width: 96, height: 96 }
+/** Each ask as `[sgdbId, kind]`, in the order of the calls. */
+const asked = () => commands.assetsSgdbPreview.mock.calls.map((call) => call.slice(1))
+const requests = () => commands.assetsSgdbPreview.mock.calls.map((call) => call[0] as number)
+const row = (name: string): HTMLElement =>
+  [...match()!.querySelectorAll('li')].find(
+    (li) => li.querySelector('strong')?.textContent === name,
+  )!
+const inRow = (name: string) => (element: Element) => row(name).contains(element)
+
+describe('the pictures of the results', () => {
+  it('asks for nothing until a row can be seen, and then for that row only', async () => {
+    await open()
+    await search()
+    // The section navigation observes too, so only the pictures count.
+    expect(observed().filter((e) => e.matches('.sgdb-picture'))).toHaveLength(6)
+    expect(commands.assetsSgdbPreview).not.toHaveBeenCalled()
+    see(inRow('Hades II'))
+    expect(asked()).toEqual([
+      [99, 'hero'],
+      [99, 'icon'],
+    ])
+  })
+
+  it('asks in reverse order, so that the icons load first and from the top', async () => {
+    await open()
+    await search()
+    see()
+    // The core takes the last one asked for first.
+    expect(asked().toReversed()).toEqual([
+      [1145, 'icon'],
+      [99, 'icon'],
+      [7, 'icon'],
+      [1145, 'hero'],
+      [99, 'hero'],
+      [7, 'hero'],
+    ])
+    expect(new Set(requests()).size).toBe(1)
+    // Seen again, nothing is asked twice.
+    see()
+    expect(commands.assetsSgdbPreview).toHaveBeenCalledTimes(6)
+  })
+
+  it('shows the picture with a text for it, and a placeholder otherwise', async () => {
+    await open()
+    commands.assetsSgdbPreview.mockImplementation(async (_request, sgdbId, kind) =>
+      sgdbId === 1145 && kind === 'icon' ? ok(READY) : ok({ outcome: 'none' }),
+    )
+    await search()
+    const first = row('Hades')
+    expect(first.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(
+      'Icon of Hades (2020): picture not loaded yet',
+    )
+    see(inRow('Hades'))
+    await flushPromises()
+    const image = first.querySelector('img')!
+    expect(image.getAttribute('src')).toBe(READY.url)
+    expect(image.getAttribute('alt')).toBe('Icon of Hades (2020)')
+    expect(first.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(
+      'Hero image of Hades (2020): no picture',
+    )
+  })
+
+  it.each([
+    ['sgdb.no_key', 'Save your SteamGridDB API key in Settings first.'],
+    ['sgdb.unauthorized', 'SteamGridDB did not accept the API key. Check it in Settings.'],
+  ])('shows %s once', async (code, message) => {
+    await open()
+    commands.assetsSgdbPreview.mockResolvedValue(fail(code))
+    await search()
+    see()
+    await flushPromises()
+    expect([...match()!.querySelectorAll('.notice')].map((n) => text(n))).toEqual([message])
+  })
+
+  it.each(['sgdb.network', 'sgdb.rate_limited', 'assets.invalid_image'])(
+    'shows only the placeholder for %s',
+    async (code) => {
+      await open()
+      commands.assetsSgdbPreview.mockResolvedValue(fail(code, 'raw text'))
+      await search()
+      see()
+      await flushPromises()
+      expect(alerts()).toEqual([])
+      expect(matchText()).not.toContain('raw text')
+      expect(match()!.querySelector('.notice')).toBeNull()
+    },
+  )
+
+  it('cancels on a new search, takes a new number and ignores a late answer', async () => {
+    await open()
+    const late: ((value: unknown) => void)[] = []
+    commands.assetsSgdbPreview.mockImplementation(
+      () => new Promise((resolve) => late.push(resolve)),
+    )
+    await search()
+    see(inRow('Hades'))
+    const [first] = requests()
+    await search()
+    expect(commands.assetsSgdbPreviewsCancel).toHaveBeenCalledExactlyOnceWith(first)
+    for (const resolve of late.splice(0)) resolve(ok(READY))
+    await flushPromises()
+    expect(match()!.querySelector('img')).toBeNull()
+    commands.assetsSgdbPreview.mockClear()
+    see(inRow('Hades'))
+    expect(requests()).toHaveLength(2)
+    expect(requests()[0]).toBeGreaterThan(first!)
+  })
+
+  it('does not ask again for a picture that is there', async () => {
+    await open()
+    commands.assetsSgdbPreview.mockResolvedValue(ok(READY))
+    await search()
+    see()
+    await flushPromises()
+    commands.assetsSgdbPreview.mockClear()
+    await search()
+    see()
+    expect(commands.assetsSgdbPreview).not.toHaveBeenCalled()
+    expect(match()!.querySelectorAll('img')).toHaveLength(6)
+  })
+
+  it('cancels when a match is confirmed and when the page is left', async () => {
+    await open()
+    commands.assetsSetSgdbId.mockResolvedValue(ok(detail({ sgdb_id: 1145 })))
+    await search()
+    see()
+    const [first] = requests()
+    await button('Choose Hades (2020)').trigger('click')
+    await field('Also download its icon and hero image').setValue(false)
+    await button('Confirm match').trigger('click')
+    await flushPromises()
+    expect(commands.assetsSgdbPreviewsCancel).toHaveBeenCalledWith(first)
+
+    commands.assetsSgdbPreview.mockClear()
+    commands.assetsSgdbSearch.mockResolvedValue(ok([{ ...HADES, id: 5 }]))
+    await search()
+    see()
+    const [second] = requests()
+    await app.router.push('library')
+    await flushPromises()
+    expect(commands.assetsSgdbPreviewsCancel).toHaveBeenLastCalledWith(second)
+  })
+
+  it('says what the download after a match did', async () => {
+    await open()
+    commands.assetsSetSgdbId.mockResolvedValue(ok(detail({ sgdb_id: 1145 })))
+    commands.assetsRefresh.mockResolvedValue(ok({ icon: 'kept', hero: 'failed' }))
+    await choose('Hades (2020)')
+    await button('Confirm match').trigger('click')
+    await flushPromises()
+    expect(matchText()).toContain('Matched to Hades (2020). Kept the icon that you picked.')
+    expect(alerts()).toEqual(['The hero image could not be loaded.'])
   })
 })

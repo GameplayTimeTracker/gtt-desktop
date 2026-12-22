@@ -10,7 +10,10 @@ import { ref, useId } from 'vue'
 import { commands, type SgdbCandidate_Serialize as Candidate } from '../bindings'
 import { toIpcError, unwrap } from '../ipc'
 import type { GameDetail } from '../models'
+import SgdbPicture from '../sgdb/SgdbPicture.vue'
+import { useSgdbPreviews } from '../sgdb/usePreviews'
 import { describeAssetError } from './errors'
+import { refreshWords } from './refreshWords'
 
 const props = defineProps<{ game: Pick<GameDetail, 'id' | 'name' | 'sgdb_id'> }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -18,6 +21,9 @@ const emit = defineEmits<{ changed: [] }>()
 /** Shown before a new match is applied (ADR 0005: "a wrong pick attaches the user to the wrong shared stats"). */
 const WRONG_PICK_WARNING =
   'A wrong match attaches this game to the wrong game’s shared stats later. Check the name and the release year before you confirm.'
+
+/** The pictures of the search results: one request for each search (ADR 0100 § 1). */
+const previews = useSgdbPreviews()
 
 const ids = { query: useId(), results: useId(), download: useId() }
 
@@ -40,6 +46,8 @@ async function search(): Promise<void> {
   error.value = null
   notice.value = null
   pending.value = null
+  results.value = null
+  previews.reset()
   try {
     results.value = await unwrap(commands.assetsSgdbSearch(query.value))
   } catch (thrown) {
@@ -71,12 +79,15 @@ async function confirm(): Promise<void> {
   }
   pending.value = null
   results.value = null
+  previews.reset()
   notice.value = `Matched to ${describe(candidate)}.`
   try {
     if (alsoDownload.value) {
       busy.value = 'Downloading from SteamGridDB…'
-      await unwrap(commands.assetsRefresh(props.game.id, 'sgdb_full'))
-      notice.value = `Matched to ${describe(candidate)}. Updated the images from SteamGridDB.`
+      const outcome = await unwrap(commands.assetsRefresh(props.game.id, 'sgdb_full'))
+      const { done, failed } = refreshWords(outcome)
+      notice.value = `Matched to ${describe(candidate)}. ${done}`.trim()
+      error.value = failed || null
     }
   } catch (thrown) {
     const reason = describeAssetError(toIpcError(thrown), '')
@@ -141,11 +152,24 @@ async function removeMatch(): Promise<void> {
     <!-- While the confirmation is open, it shows the error itself. -->
     <p v-if="error && !pending" class="alert" role="alert">{{ error }}</p>
 
+    <p v-if="previews.problem.value" class="notice" role="status">{{ previews.problem.value }}</p>
     <p v-if="results !== null && results.length === 0" class="muted" role="status">
       SteamGridDB found no game with this name.
     </p>
     <ul v-else-if="results !== null" :id="ids.results" class="rows">
-      <li v-for="candidate in results" :key="candidate.id" class="row">
+      <li v-for="candidate in results" :key="candidate.id" class="row result">
+        <SgdbPicture
+          :previews="previews"
+          :sgdb-id="candidate.id"
+          kind="icon"
+          :label="`Icon of ${describe(candidate)}`"
+        />
+        <SgdbPicture
+          :previews="previews"
+          :sgdb-id="candidate.id"
+          kind="hero"
+          :label="`Hero image of ${describe(candidate)}`"
+        />
         <div class="row__main">
           <strong>{{ candidate.name }}</strong>
           <span class="meta">
@@ -212,6 +236,14 @@ async function removeMatch(): Promise<void> {
 .search .field {
   flex: 1;
   min-width: 14rem;
+}
+
+.result {
+  flex-wrap: wrap;
+}
+
+.result .row__main {
+  min-width: 10rem;
 }
 
 .meta {

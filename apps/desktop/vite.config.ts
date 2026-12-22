@@ -59,6 +59,7 @@ export default defineConfig({
 
   test: {
     environment: 'jsdom',
+    setupFiles: ['src/test/intersection.ts'],
     // The screenshot tests run in Playwright (playwright.config.ts), not here.
     exclude: [...configDefaults.exclude, 'e2e/**'],
   },
