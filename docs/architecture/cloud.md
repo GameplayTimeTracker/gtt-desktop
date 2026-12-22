@@ -186,8 +186,9 @@ In `GET /api/v1/stats/daily` ([ADR 0098]), every parameter is required, and any 
 - **Rounding:** the server adds up milliseconds and rounds each number down to whole seconds once. The `values` of a
   game can therefore add up to a little less than its seconds in `games`.
 - **Load:** the time of a request grows with the user's sessions in the range. Each user has 2 slots, and each replica
-  has 4. A request that finds no slot within 5 s gets `429 rate_limited` with `Retry-After: 1`. A statement that runs
-  for 15 s is stopped, and the answer is `408 request.timeout`.
+  has 4, but never more than half of its connection pool ([ADR 0102]). A request that finds no slot within
+  5 s gets `429 rate_limited` with `Retry-After: 1`. A statement that runs for 15 s is stopped, and the answer is
+  `408 request.timeout`.
 
 The wire types are in `protocol::stats`, released as `gtt-common` `v0.5.0` (C4).
 
@@ -247,7 +248,7 @@ Limits that one user can reach, all counted per replica in memory ([ADR 0053]). 
 |-----------------------------|-------------|----------|-------------------|
 | Upload chunks (`PATCH`)     | 32          | 4        | `503 uploads.busy`, `Retry-After: 1` |
 | Snapshot commits            | 8           | 2        | `503 snapshots.busy`, `Retry-After: 1` |
-| Stats over a range          | 4           | 2        | `429 rate_limited`, `Retry-After: 1` |
+| Stats over a range          | 4, at most half of the connection pool | 2 | `429 rate_limited`, `Retry-After: 1` |
 | Archive downloads           | no limit    | 2        | `429 rate_limited`, `Retry-After: 5` |
 | Blob downloads              | no limit    | 8        | `429 rate_limited`, `Retry-After: 5` |
 | Admin unlock attempts       | no limit    | 10 a minute per admin | `429 rate_limited` |
@@ -298,8 +299,8 @@ with `must_change_password` gets `403 auth.password_change_required` on all of t
 - The self-delete (`POST /api/v1/me/delete`) is a cookie route. A bearer call gets `403 csrf.rejected`, because the
   route is in the session group. An empty password is `422 current_password: validation.required`, and a user with
   `must_change_password` changes the password first.
-- The wire types are in `protocol` (`privacy`, `presence` and `public`), released as `gtt-common` `v0.3.0`; the server
-  pins `v0.3.1`, which holds the fixes of the security review ([ADR 0079]). The account deletion types are local to the
+- The wire types are in `protocol` (`privacy`, `presence` and `public`), released as `gtt-common` `v0.3.0`; `v0.3.1`
+  holds the fixes of the security review ([ADR 0079]). The account deletion types are local to the
   server. The `AdminUser` has the two new fields `deletion_requested_at` and `purge_after`.
 - Limits and error codes are in [§ Presence and public stats](#presence-and-public-stats) and [§ Errors](#errors).
 
@@ -344,7 +345,7 @@ A user with `must_change_password` gets `403 auth.password_change_required` on a
   download) costs one unit of the user's SGDB limit; a cache hit costs nothing. The audit export holds at most 100 000
   rows, and one export runs at once per admin per replica.
 - The wire types are in `protocol` (`pictures`, `sgdb`, `catalog` and `audit`), released as `gtt-common` `v0.4.0`
-  (C3). The server pins it ([ADR 0082]). `SgdbStatus`, `SgdbCacheRows` and the like are local to the server.
+  (C3, [ADR 0082]). The server pins a later tag. `SgdbStatus`, `SgdbCacheRows` and the like are local to the server.
 - The error codes are in [§ Errors](#errors). A crop with only some of `x`, `y` and `size`, or a `size` of 0, is `422`
   with `crop: validation.invalid_body`. A crop that reaches past the image is moved and shrunk into it, not refused.
   An unknown or malformed picture, asset, catalog game or size is `404 not_found`. An audit filter that does not parse
@@ -2176,3 +2177,4 @@ volumes:
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
 [ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
+[ADR 0102]: ../decisions/0102-d4-security-review-and-implementation-details.md

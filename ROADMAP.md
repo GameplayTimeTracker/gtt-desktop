@@ -19,7 +19,7 @@ and then pairing with a GTT Cloud server and session sync (M6). The record of ea
 Left open from those milestones:
 
 - **The 3.0.0 release is not published.** It is now the milestone D6, after the redesign (D3, built), the features from
-  its review (D4) and theme sync (D5) ([ADR 0092], [ADR 0096]).
+  its review (D4, built) and theme sync (D5) ([ADR 0092], [ADR 0096]).
 - The Windows code paths are tested only by CI or not at all: junctions and reparse points, handle-based deletes, the
   NSIS installer and its update, the Windows Credential Manager with a refresh token, and the native dialogs and the
   browser opening on Windows.
@@ -155,6 +155,23 @@ decisions are [ADR 0093] § 5 and [ADR 0096] § 2; each item gets its design not
 - Export writes a new file each time, where the user picks, and can include the game images in a `.zip`; import keeps
   Merge and Replace.
 
+**Done.** The owner's answers and the small items: the retention question with **Save and delete now**, **Save and keep
+for now** and **Cancel**, the green dot and the exclamation mark of the cloud account, and the filled device name
+([ADR 0097]).
+The stats: ranges of 1 day to 20 years in buckets of days, weeks or months, the ten most played games and a grey "Other
+games" ([ADR 0098]), the shared chart in `@gtt/ui` with bars or one line per game, the palettes Pastel and Vivid, the
+user's own palettes with an editor, and the chart as a PNG that is drawn from the same scene ([ADR 0099]). SteamGridDB:
+previews through the core in the search, the identify dialog and a choice of images, a disk cache by asset ID, and
+picked images that a refresh keeps until **Use the best-rated image** ([ADR 0100]). Export and import: format version 3,
+a native dialog for the place, a name with the date and the time, never over an existing file, and a `.zip` with the
+images ([ADR 0101]). A security review of the whole milestone closed its gaps ([ADR 0102]).
+Not tested: the native dialogs in a real window (the question with three buttons, and the save and open dialogs) on
+Linux and Windows, the pages in the real WebKitGTK and WebView2 (the canvas behind the PNG, the raw body of the chart
+command, the date fields), the previews and the choice against the real SteamGridDB and through a real server, an export
+to FAT or to a network drive, a real zip near 4 GiB, GTT stopping between the commit of an import and its images, and a
+screen reader on the chart and the palette editor. The Windows code paths run only in CI. Known limit: the line colours
+of Pastel on Light are not all apart for colour-blind users; the marker shapes and the table carry the difference.
+
 ## D5: Theme and palette sync
 
 **Needs:** D4 (the palettes), C5 (the wire types, in a `gtt-common` tag) and the routes of S6. The web UI's part is S6,
@@ -197,3 +214,9 @@ These items are not scheduled. Each one needs its own design round before it is 
 [ADR 0094]: docs/decisions/0094-screenshot-pictures-stay-out-of-the-repositories.md
 [ADR 0096]: docs/decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0093]: docs/decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md
+[ADR 0097]: docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+[ADR 0098]: docs/decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
+[ADR 0099]: docs/decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
+[ADR 0100]: docs/decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+[ADR 0101]: docs/decisions/0101-export-with-images-format-version-3.md
+[ADR 0102]: docs/decisions/0102-d4-security-review-and-implementation-details.md

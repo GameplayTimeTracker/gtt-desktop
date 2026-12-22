@@ -402,6 +402,9 @@ downloads at once on each replica, and a replica takes 32 upload chunks and 8 sn
 finds no slot gets `503 uploads.busy` or `503 snapshots.busy` (`Retry-After: 1`) or `429 rate_limited` (downloads), and
 the client tries again. The background jobs of save storage run on one replica at a time.
 
+The stats over a range have limits per replica too: 2 requests at once for each user, and 4 in all, but never more
+than half of the connection pool. A request that finds no slot within 5 s gets `429 rate_limited`.
+
 ## Storage, free space and quotas
 
 Save backups are stored in the data volume, in the folder named by `GTT_DATA_DIR` (`/data` in the image).
@@ -621,7 +624,7 @@ and never contains a secret.
 | `GTT_DATABASE_URL`             | required                   | yes     | `postgres://user:password@host:5432/database`. The server uses no TLS to Postgres: keep the database on a private network. |
 | `GTT_PUBLIC_URL`               | unset                      | no      | The public origin, `http` or `https`, with no path. For the CSRF check and the setup link. Required when people open the server by a host name. |
 | `GTT_TRUSTED_PROXIES`          | empty                      | no      | IP addresses or CIDRs, separated by commas. A CIDR with host bits set (`10.0.0.1/8`) is refused. |
-| `GTT_DB_MAX_CONNECTIONS`       | `10`                       | no      | Size of the connection pool. A whole number above 0.                 |
+| `GTT_DB_MAX_CONNECTIONS`       | `10`                       | no      | Size of the connection pool. A whole number above 0. The stats over a range use at most half of it (and at most 4), so give the server at least 4. |
 | `GTT_MAX_CONNECTIONS`          | `1024`                     | no      | HTTP connections open at once. A new one waits until one closes. A whole number above 0. |
 | `GTT_HASH_CONCURRENCY`         | number of CPU threads      | no      | Password hashes that may run at once. A whole number above 0.        |
 | `GTT_BOOTSTRAP_ADMIN_EMAIL`    | unset                      | no      | Email of the first admin. Needs the password too.                    |
@@ -708,6 +711,7 @@ also delete snapshots and empty the trash, or tighten the retention of a game on
 The replica takes only so many snapshot commits (8), upload chunks (32) and downloads per user at once, to bound its
 memory ([Rate limits and replicas](#rate-limits-and-replicas)). The client waits and tries again. If it is permanent,
 run more replicas on the same volume, or check for a client that opens too many downloads.
+A `429 rate_limited` on the Stats page means that all stats slots are taken. The user can try again.
 
 **A download breaks off, or is cut after 30 s.**
 The server ends a download when the client takes nothing for 30 s. A download of any size is fine while the client

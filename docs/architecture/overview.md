@@ -45,7 +45,7 @@ server (one in the UI; the schema allows more later), and the cloud stores copie
 | `cloud-web`      | Vue 3 + TS SPA           | Web UI for users and admins.                                                 |
 | `protocol`       | Rust library crate       | Request and response types shared by `desktop-core` and `cloud-server`.      |
 | `sgdb`           | Rust library crate       | SteamGridDB client, used directly by desktop and by the cloud proxy.         |
-| `@gtt/ui`        | Vue package              | Shared router, SVG icons, theme engine, and the CSS of buttons, fields and panels. |
+| `@gtt/ui`        | Vue package              | Router, icons, theme engine, components, shared CSS, the playtime chart and palettes. |
 
 ## Repository layout
 
@@ -75,7 +75,7 @@ dependencies in a local, uncommitted `.cargo/config.toml`.
 | Concern              | Choice                                         | Notes                                                                                         |
 |----------------------|------------------------------------------------|-----------------------------------------------------------------------------------------------|
 | Language (backend)   | Rust (stable), tokio                           |                                                                                               |
-| Desktop shell        | Tauri 2                                        | Plugins in use: single-instance, autostart, dialog. Planned: opener (external links), updater |
+| Desktop shell        | Tauri 2                                        | Plugins in use: single-instance, autostart, dialog, opener (external links), updater |
 | HTTP server          | axum + tower / tower-http                      | Cloud: its own accept loop on hyper-util, with timeouts and a connection cap ([ADR 0042])     |
 | Database access      | sqlx                                           | SQLite on desktop, Postgres 17 on cloud. Migrations embedded; runtime queries, no `query!` macros ([ADR 0036]) |
 | Process listing      | `sysinfo`                                      | See [desktop.md § Tracking](desktop.md#tracking)                                              |

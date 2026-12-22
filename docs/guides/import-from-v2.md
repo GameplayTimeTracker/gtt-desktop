@@ -48,7 +48,7 @@ GTT refuses a folder that is a link. It also refuses a network path on Windows.
 - **Games.** Each game keeps its name.
 - **Playtime.** Each game keeps its total playtime. The last session of v2 comes as a real session, with its date and length.
   The time before that session becomes "imported time". It has no date.
-  It counts in the totals, and it does not show in the daily chart.
+  It counts in the totals, and it does not show in the chart.
 - **Program and arguments** (Windows only). GTT drops a path that it cannot use and lists it in the summary.
   The game still imports.
 - **Tracking.** GTT makes a process matcher from the file name of the program. It counts new playtime with it.
