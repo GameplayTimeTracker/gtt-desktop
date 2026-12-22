@@ -32,6 +32,8 @@ function numberDetail(error: IpcError, key: string): number | null {
 
 /** `transfer_export_via_picker` failed. The file was not written, or the write did not finish. */
 export function describeExportError(error: IpcError): string {
+  // The core's message is fixed text that says what is too large.
+  if (error.code === 'transfer.export_too_large') return `No file was written. ${error.message}.`
   return `The export failed, and no file was written. ${error.message}`
 }
 
@@ -46,10 +48,15 @@ export function describeImportError(error: IpcError, mode: ImportMode): Failure 
     case 'transfer.unsupported_version': {
       const found = numberDetail(error, 'found')
       const supported = numberDetail(error, 'supported')
+      if (found === null || supported === null) {
+        return plain(
+          'This file was made by another version of GTT, which this version cannot read.',
+        )
+      }
       return plain(
-        found !== null && supported !== null
-          ? `This file was made by a newer version of GTT (export format version ${found}). This version reads up to version ${supported}. Update GTT, then import the file again.`
-          : 'This file was made by a newer version of GTT. Update GTT, then import the file again.',
+        found > supported
+          ? `This file was made by a newer version of GTT. It has export format version ${found}, and this version reads version ${supported}. Update GTT, then import the file again.`
+          : `This file was made by an older test version of GTT. It has export format version ${found}, and this version reads only version ${supported}.`,
       )
     }
     case 'transfer.session_running':

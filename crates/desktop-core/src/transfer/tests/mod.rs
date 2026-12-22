@@ -3,16 +3,22 @@
 //! - `round_trip`: export, then import into another core
 //! - `merge` and `replace`: the two modes
 //! - `hostile`: files that must be refused, or whose bad entries must be skipped
-//! - `backups`: version 2, backup configs, the import review and the reviewed set
+//! - `backups`: backup configs, the import review and the reviewed set
+//! - `palettes`: the chart palettes in a file
+//! - `zips`: hand-made zips that must be refused
+//! - `images`: exports with images, and what an import does with them
 
 mod backups;
 mod hostile;
+mod images;
 mod merge;
+mod palettes;
 mod replace;
 mod round_trip;
 // Linux only: the tests read `/proc/self/status`.
 #[cfg(target_os = "linux")]
 mod security_m3;
+mod zips;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,7 +30,10 @@ use super::*;
 use crate::Core;
 use crate::error::ErrorPayload;
 use crate::events::CoreEvent;
+use crate::ids::{LaunchConfigId, MatcherId, SessionId};
 use crate::launcher::confirmation_hash;
+use crate::model::{LaunchKind, MatcherKind, SessionSource, Timestamp, Visibility};
+use crate::settings::{REGISTRY, STARTUP_LAUNCH_ON_LOGIN};
 use crate::tracker::FakeClocks;
 
 /// The fake `now` of the sessions service.
@@ -98,11 +107,11 @@ pub(super) async fn core() -> Core {
     core
 }
 
-/// A valid, empty version 1 file.
+/// A valid, empty file.
 pub(super) fn base() -> Value {
     json!({
         "format": "gtt-export",
-        "version": 1,
+        "version": 3,
         "exported_at": NOW,
         "app_version": "test",
         "games": [],
@@ -111,6 +120,7 @@ pub(super) fn base() -> Value {
         "sessions": [],
         "backup_configs": [],
         "themes": [],
+        "palettes": [],
         "settings": {},
     })
 }
@@ -176,6 +186,17 @@ pub(super) fn theme(n: u128, name: &str) -> Value {
     })
 }
 
+/// A palette whose ten colors are all `color`.
+pub(super) fn palette(n: u128, name: &str, color: &str) -> Value {
+    json!({
+        "id": uid(n),
+        "name": name,
+        "colors": vec![color; 10],
+        "created_at": 1_000,
+        "updated_at": 2_000,
+    })
+}
+
 /// Pushes `entry` onto the array `array` of `file`.
 pub(super) fn push(file: &mut Value, array: &str, entry: Value) {
     file[array]
@@ -222,7 +243,24 @@ pub(super) fn context() -> crate::backups::save_path::SavePathContext {
 
 /// The check of the file alone, without a database.
 pub(super) fn checked(file: &Value) -> CoreResult<check::Checked> {
-    check::check(&bytes(file), &context())
+    checked_text(&bytes(file))
+}
+
+/// [`checked`] for the text of a file without images.
+pub(super) fn checked_text(text: &[u8]) -> CoreResult<check::Checked> {
+    check::check(text, &context(), std::iter::empty())
+}
+
+/// Exports without images, and returns the text of the file.
+pub(super) async fn export_text(core: &Core) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let result = core
+        .transfer()
+        .export_to(&dir.path().join("export.json"), false)
+        .await
+        .expect("export");
+    assert_eq!(result.file_name, "export.json");
+    std::fs::read_to_string(dir.path().join("export.json")).expect("read the export")
 }
 
 /// The error of a file that the check refuses; fails if it passes.
@@ -316,6 +354,7 @@ pub(super) struct Snapshot {
     matchers: Vec<(MatcherId, GameId, MatcherKind, String)>,
     sessions: Vec<SessionSnap>,
     themes: Vec<(ThemeProfileId, String, String, i64, Option<i64>)>,
+    palettes: Vec<(Uuid, String, String, i64, i64)>,
     settings: BTreeMap<String, Value>,
 }
 
@@ -385,6 +424,13 @@ pub(super) async fn snapshot(core: &Core) -> Snapshot {
         .fetch_all(pool)
         .await
         .expect("themes"),
+        palettes: sqlx::query_as(
+            "SELECT id, name, colors, created_at, updated_at FROM chart_palette
+             WHERE is_builtin = 0 ORDER BY id",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("palettes"),
         settings,
     }
 }
@@ -429,12 +475,6 @@ pub(super) async fn assert_totals_add_up(core: &Core) {
     for (game, total, expected) in rows {
         assert_eq!(total, expected, "game {game}");
     }
-}
-
-#[test]
-fn the_export_file_name_has_the_utc_date() {
-    assert_eq!(export_file_name(NOW), "gtt-export-2025-06-15.json");
-    assert_eq!(export_file_name(0), "gtt-export-1970-01-01.json");
 }
 
 #[test]

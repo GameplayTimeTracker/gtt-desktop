@@ -34,15 +34,15 @@ fn peak_rss_mib() -> u64 {
 #[test]
 fn a_file_of_tiny_entries_costs_at_most_four_times_its_size_in_memory() {
     let mut text = String::from(
-        r#"{"format":"gtt-export","version":1,"exported_at":1,"app_version":"x","games":[],"launch_configs":[],"processes":[],"sessions":["#,
+        r#"{"format":"gtt-export","version":3,"exported_at":1,"app_version":"x","games":[],"launch_configs":[],"processes":[],"sessions":["#,
     );
     let budget = usize::try_from(MAX_FILE_BYTES).expect("fits") - 200;
     while text.len() < budget {
         text.push_str("0,");
     }
-    text.push_str(r#"0],"backup_configs":[],"themes":[],"settings":{}}"#);
+    text.push_str(r#"0],"backup_configs":[],"themes":[],"palettes":[],"settings":{}}"#);
     let before = peak_rss_mib();
-    let error = check::check(text.as_bytes(), &context()).expect_err("over the session cap");
+    let error = checked_text(text.as_bytes()).expect_err("over the session cap");
     let grown = peak_rss_mib().saturating_sub(before);
     assert_eq!(error.code(), "transfer.invalid_file");
     assert!(
@@ -56,7 +56,7 @@ fn a_file_of_tiny_entries_costs_at_most_four_times_its_size_in_memory() {
 #[test]
 fn a_huge_setting_value_costs_at_most_four_times_its_size_in_memory() {
     let mut text = String::from(
-        r#"{"format":"gtt-export","version":1,"exported_at":1,"app_version":"x","games":[],"launch_configs":[],"processes":[],"sessions":[],"backup_configs":[],"themes":[],"settings":{"ui.layout":["#,
+        r#"{"format":"gtt-export","version":3,"exported_at":1,"app_version":"x","games":[],"launch_configs":[],"processes":[],"sessions":[],"backup_configs":[],"themes":[],"palettes":[],"settings":{"ui.layout":["#,
     );
     let budget = usize::try_from(MAX_FILE_BYTES).expect("fits") - 200;
     while text.len() < budget {
@@ -64,7 +64,7 @@ fn a_huge_setting_value_costs_at_most_four_times_its_size_in_memory() {
     }
     text.push_str("[]]}}");
     let before = peak_rss_mib();
-    let error = check::check(text.as_bytes(), &context()).expect_err("not a layout");
+    let error = checked_text(text.as_bytes()).expect_err("not a layout");
     let grown = peak_rss_mib().saturating_sub(before);
     assert_eq!(error.code(), "transfer.invalid_file");
     assert!(

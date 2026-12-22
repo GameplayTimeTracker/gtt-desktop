@@ -359,7 +359,8 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   again, as text, every time it reads it ([ADR 0019], [ADR 0020]).
 - **Picked images (migration 0014).** The asset ID and the pick describe the image in `icon_path` or `hero_path`. CHECKs
   refuse an asset ID or a pick without a path, so a writer that removes a path clears them in the same statement. Images
-  from before the migration have no asset ID and are not picked ([ADR 0100] § 4). The export does not carry the fields.
+  from before the migration have no asset ID and are not picked ([ADR 0100] § 4).
+  An export with images carries both fields for each image ([ADR 0101] § 4).
 - **Soft delete of games.** `game.is_deleted` hides the game and stops tracking it, but keeps its sessions, so totals
   and history survive an accidental delete. Settings → Data lists deleted games, restores them, and purges them after
   a native confirmation ([ADR 0050]).
@@ -471,3 +472,4 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 [ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 [ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
 [ADR 0100]: ../decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+[ADR 0101]: ../decisions/0101-export-with-images-format-version-3.md

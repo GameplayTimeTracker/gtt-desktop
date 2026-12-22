@@ -32,6 +32,7 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
+pub(crate) use self::file::create_private;
 use self::name::Kind;
 use crate::error::{CoreError, CoreResult};
 use crate::settings::{DATA_BACKUP_DB_ON_EXIT, Settings};

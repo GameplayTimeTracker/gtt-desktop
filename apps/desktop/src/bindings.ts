@@ -234,17 +234,19 @@ export const commands = {
 	 */
 	sessionsDelete: (id: SessionId, options?: InvokeOptions) => typedError<null, ErrorPayload_Serialize>(__TAURI_INVOKE("sessions_delete", { id }, options)),
 	/**
-	 * Opens the native save dialog over the window and writes all data as a JSON export to the
-	 * place the user picks (ADR 0024): a temporary file, then a rename, so a failure leaves no
-	 * partial file. The offered name is `gtt-export-<UTC date>.json`. Returns `false` when the user
-	 * cancels, or when a picker is already open; `true` when the file is written. The page never
-	 * learns the path. Running sessions are left out of the file.
+	 * Opens the native save dialog over the window and writes all data to the place the user picks:
+	 * one JSON file, or with `include_images` a zip of that JSON and the game images (ADR 0024,
+	 * ADR 0101). The offered name is `gtt-export-<local date>-<time>` with the ending of the kind.
+	 * An existing file is never overwritten, whatever the user answered in the dialog: the export
+	 * gets a free name next to it. Returns the name of the written file (without its folder) and
+	 * what the file leaves out, or `null` when the user cancels or a picker is already open.
 	 */
-	transferExportViaPicker: (options?: InvokeOptions) => typedError<boolean, ErrorPayload_Serialize>(__TAURI_INVOKE("transfer_export_via_picker", undefined, options)),
+	transferExportViaPicker: (includeImages: boolean, options?: InvokeOptions) => typedError<ExportResult | null, ErrorPayload_Serialize>(__TAURI_INVOKE("transfer_export_via_picker", { includeImages }, options)),
 	/**
-	 * Opens the native file picker over the window, checks the picked JSON export, shows a native
-	 * confirmation with the counts (for `replace`: that all data is replaced and a backup is made
-	 * first), then makes a database backup and imports in one transaction (ADR 0024). Returns the
+	 * Opens the native file picker over the window, checks the picked export (a JSON file or a zip),
+	 * shows a native confirmation with the counts (for `replace`: that all data is replaced and a
+	 * backup is made first), then makes a database backup and imports in one transaction, and after
+	 * it the images of a zip (ADR 0024, ADR 0101). Answers after the last image. Returns the
 	 * summary, `declined` when the user did not approve (or another import runs), or `null` when the
 	 * user cancels the picker or a picker is already open. The page sends only the mode: it never
 	 * supplies a path and cannot answer the dialog.
@@ -1515,6 +1517,7 @@ export type DeletedCounts = {
 	matchers: number,
 	sessions: number,
 	themes: number,
+	palettes: number,
 	/**
 	 *  Games that have save snapshots and are not in the file: kept as soft-deleted games with
 	 *  their backup config and snapshots ([ADR 0028]). Not counted in `games`.
@@ -1622,6 +1625,21 @@ export type ExistingSnapshotsChoice =
 "upload" | 
 /**  Nothing old uploads; only new snapshots do. */
 "skip";
+
+/**  What an export wrote. */
+export type ExportResult = {
+	/**
+	 *  The name of the written file, without its folder. It can differ from the chosen one: an
+	 *  existing file is never overwritten.
+	 */
+	file_name: string,
+	/**  Running sessions, which the file leaves out. */
+	running_sessions_left_out: number,
+	/**  The images in the file. */
+	images: number,
+	/**  Images that could not be read, so they are not in the file. */
+	images_left_out: number,
+};
 
 /**  What `cloud_forget` did. */
 export type ForgetOutcome = 
@@ -1885,6 +1903,17 @@ export type ImageOutcome =
 /**  The image could not be fetched or used. The old one stays. */
 "failed";
 
+/**  Why an image of the file was not imported. */
+export type ImageSkipReason = 
+/**  Its game was skipped. */
+"game_skipped" | 
+/**  It is not a PNG image that GTT can read: damaged, or too large. */
+"invalid_image" | 
+/**  The file changed or could not be read any more after it was checked. */
+"unreadable" | 
+/**  It could not be stored: a full disk, or the game is gone. */
+"not_stored";
+
 /**  What an import did with the entries of one kind. */
 export type ImportCounts = {
 	new: number,
@@ -1895,6 +1924,8 @@ export type ImportCounts = {
 
 /**  The kinds of entries an import counts. */
 export type ImportKind = "game" | "launch_config" | "matcher" | "session" | "theme" | 
+/**  A chart palette of the user. */
+"palette" | 
 /**
  *  A save backup config ([ADR 0031]); its `id` in a skipped entry is the game's ID.
  * 
@@ -1907,8 +1938,8 @@ export type ImportMode =
 /**  Rows are matched by ID, and the file wins for the fields it carries. */
 "merge" | 
 /**
- *  Every game, session, launch config, matcher, custom theme and exported setting is
- *  deleted first.
+ *  Every game, session, launch config, matcher, custom theme, own chart palette and exported
+ *  setting is deleted first.
  */
 "replace";
 
@@ -1946,6 +1977,7 @@ export type ImportSummary_Deserialize = {
 	/**  Sessions are new or skipped: an ID that is already here is skipped. */
 	sessions: ImportCounts,
 	themes: ImportCounts,
+	palettes: ImportCounts,
 	/**  Save backup configs, matched by game. */
 	backup_configs: ImportCounts,
 	/**  Backup configs dropped because their save path fails the checks, at most [`MAX_LISTED`]. */
@@ -1975,6 +2007,8 @@ export type ImportSummary_Deserialize = {
 	theme_repairs_total: number,
 	/**  Replace only: what was deleted. */
 	deleted?: DeletedCounts | null,
+	/**  The images of a zip. All 0 for a JSON file. */
+	images: ImportedImages,
 };
 
 /**  The result of an import, and the counts the confirmation shows. */
@@ -1986,6 +2020,7 @@ export type ImportSummary_Serialize = {
 	/**  Sessions are new or skipped: an ID that is already here is skipped. */
 	sessions: ImportCounts,
 	themes: ImportCounts,
+	palettes: ImportCounts,
 	/**  Save backup configs, matched by game. */
 	backup_configs: ImportCounts,
 	/**  Backup configs dropped because their save path fails the checks, at most [`MAX_LISTED`]. */
@@ -2015,6 +2050,8 @@ export type ImportSummary_Serialize = {
 	theme_repairs_total: number,
 	/**  Replace only: what was deleted. */
 	deleted: DeletedCounts | null,
+	/**  The images of a zip. All 0 for a JSON file. */
+	images: ImportedImages,
 };
 
 /**  A game the import created. */
@@ -2052,6 +2089,21 @@ export type ImportedGame_Serialize = {
 	path_issue: PathIssue | null,
 	/**  Whether it got an `exe_name` matcher, so the tracker can count its playtime. */
 	matcher: boolean,
+};
+
+/**
+ *  What an import did with the images of the file. `in_file` is `written`, `kept` and
+ *  `skipped_total` together.
+ */
+export type ImportedImages = {
+	/**  The images in the file. The only number that the import review knows. */
+	in_file: number,
+	written: number,
+	/**  Merge only: the game has an image of this kind, and it stays. */
+	kept: number,
+	/**  At most [`MAX_LISTED`]. */
+	skipped: SkippedImage[],
+	skipped_total: number,
 };
 
 /**  The result of [`Themes::import_file`]: the new theme, and what the validator had to repair. */
@@ -3227,6 +3279,8 @@ export type SkipReason =
 "ends_in_future" | 
 /**  The theme has the ID of a built-in theme. */
 "builtin_theme" | 
+/**  The palette has the ID of a built-in palette. */
+"builtin_palette" | 
 /**
  *  The program, address or save path was not in the import review: the data changed while
  *  the review was open ([ADR 0031]).
@@ -3240,6 +3294,13 @@ export type SkippedEntry = {
 	kind: ImportKind,
 	id: string,
 	reason: SkipReason,
+};
+
+/**  An image of the file that was not imported. */
+export type SkippedImage = {
+	game_id: GameId,
+	kind: ImageKind,
+	reason: ImageSkipReason,
 };
 
 /**  A v2 setting that was not imported. `key` is v2's name for it. */

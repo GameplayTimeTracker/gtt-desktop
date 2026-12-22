@@ -483,12 +483,19 @@ pub enum CoreError {
     #[error("The file is larger than {max_mib} MiB, so it cannot be an export of GTT")]
     TransferTooLarge { max_mib: u64 },
 
-    /// An export file has a newer format version than this build reads ([ADR 0024]).
+    /// An export was not written, because an import would refuse it for its size ([ADR 0101]).
+    /// `reason` is a fixed text.
     ///
-    /// [ADR 0024]: ../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
+    /// [ADR 0101]: ../../docs/decisions/0101-export-with-images-format-version-3.md
+    #[error("The export would be too large to import again: {reason}")]
+    TransferExportTooLarge { reason: &'static str },
+
+    /// An export file has another format version than the one that this build reads ([ADR 0101]).
+    ///
+    /// [ADR 0101]: ../../docs/decisions/0101-export-with-images-format-version-3.md
     #[error(
-        "The file uses export format version {found}, and this version of GTT reads up to \
-         version {supported}. Update GTT to import it"
+        "The file uses export format version {found}, and this version of GTT reads version \
+         {supported} only"
     )]
     TransferUnsupportedVersion { found: u64, supported: u64 },
 
@@ -598,6 +605,7 @@ impl CoreError {
             Self::BackupFailed { .. } => "transfer.backup_failed".to_owned(),
             Self::TransferInvalid { .. } => "transfer.invalid_file".to_owned(),
             Self::TransferTooLarge { .. } => "transfer.too_large".to_owned(),
+            Self::TransferExportTooLarge { .. } => "transfer.export_too_large".to_owned(),
             Self::TransferUnsupportedVersion { .. } => "transfer.unsupported_version".to_owned(),
             Self::TransferSessionRunning => "transfer.session_running".to_owned(),
             Self::Legacy { failure } => format!("legacy.{}", failure.as_str()),
@@ -950,6 +958,10 @@ mod tests {
             (
                 CoreError::TransferTooLarge { max_mib: 32 },
                 "transfer.too_large",
+            ),
+            (
+                CoreError::TransferExportTooLarge { reason: "x" },
+                "transfer.export_too_large",
             ),
             (
                 CoreError::TransferUnsupportedVersion {

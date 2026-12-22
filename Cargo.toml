@@ -91,6 +91,11 @@ jiff = { version = "1.0.2", default-features = false, features = [
 # rustls deprecates its `ring` provider for lacking it). No OpenSSL, no gzip, no cookies, no system
 # proxy lookup: the client only talks to SGDB and its CDN.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+# The zip of an export with images (ADR 0101): deflate and CRC-32 only, the zip format itself is the core's own code.
+# Already in the tree through `png`, with the same pure-Rust backend.
+flate2 = "1.1.11"
+# `renameat2` for an export that never overwrites a file (ADR 0101). Already in the tree through zbus.
+rustix = { version = "1.1.6", features = ["fs"] }
 # The launcher's confirmation hash (ADR 0018). Already in the tree through Tauri.
 sha2 = "0.11.3"
 # The include and exclude globs of save backups (ADR 0028).

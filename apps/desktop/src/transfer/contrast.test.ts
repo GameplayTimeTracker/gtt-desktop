@@ -90,6 +90,8 @@ const SHARED_CLASSES = new Set([
   'row__main',
   'rows',
   'switch',
+  'switch-row',
+  'switch-row__hint',
   'visually-hidden',
 ])
 

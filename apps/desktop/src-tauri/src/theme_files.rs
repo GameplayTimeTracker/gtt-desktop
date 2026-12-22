@@ -424,19 +424,18 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"planted");
     }
 
-    /// M3 security finding 1: `transfer_export_via_picker` writes the whole library (every
-    /// session, launch path and argument) with `write_atomic`, whose temporary file got the
-    /// process umask (`0644` under the usual `022`). The export was then readable by every local
-    /// user wherever it lands (`~` is `0755` on many distributions, or a shared folder), unlike
-    /// the database, its backups (`0600`, ADR 0026) and `secrets.json`. Replacing an existing
-    /// private export also widened it, because the rename puts a new inode in its place.
+    /// M3 security finding 1: the temporary file got the process umask (`0644` under the usual
+    /// `022`), so every local user could read what was exported, wherever it landed. Replacing an
+    /// existing private file also widened it, because the rename puts a new inode in its place.
+    /// (The export of all data had the same finding. The core writes it now, with a test of its
+    /// own.)
     #[cfg(unix)]
     #[test]
     fn an_export_is_never_readable_by_other_users() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
 
-        let new = dir.path().join("gtt-export-2026-12-17.json");
+        let new = dir.path().join("night.gtt-theme.json");
         write_atomic(&new, b"{}").unwrap();
         let mode = std::fs::metadata(&new).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "a new export has mode {mode:o}");

@@ -110,7 +110,7 @@ impl ImageKind {
     }
 
     /// Both kinds, the icon first.
-    const BOTH: [Self; 2] = [Self::Icon, Self::Hero];
+    pub(crate) const BOTH: [Self; 2] = [Self::Icon, Self::Hero];
 }
 
 impl From<sgdb::AssetKind> for ImageKind {
@@ -212,6 +212,20 @@ impl Origin {
     }
 }
 
+/// A stored image, for an export ([`Assets::stored_image`]).
+#[derive(Debug)]
+pub(crate) enum StoredImage {
+    /// The game has no image of this kind.
+    None,
+    /// The game has one, but its file is gone, damaged or too large.
+    Unreadable,
+    Png {
+        bytes: Vec<u8>,
+        picked: bool,
+        sgdb_asset_id: Option<i64>,
+    },
+}
+
 /// Which SteamGridDB sources the desktop has (`assets_sgdb_available`): the game page shows its
 /// SGDB refresh and match section when either is `true`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -283,6 +297,16 @@ impl GameRow {
             ImageKind::Hero => self.hero_picked,
         }
     }
+}
+
+/// Which games an operation takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// The games of the library.
+    Library,
+    /// Soft-deleted games too: an export and an import carry them with their images, so that a
+    /// restored game has them.
+    WithDeleted,
 }
 
 /// One lock per game that has an image change running.
@@ -387,12 +411,17 @@ impl Assets {
     }
 
     async fn game_row(&self, game_id: GameId) -> CoreResult<GameRow> {
+        self.row_of(game_id, Scope::Library).await
+    }
+
+    async fn row_of(&self, game_id: GameId, scope: Scope) -> CoreResult<GameRow> {
         sqlx::query_as(
             "SELECT name, sgdb_id, icon_path, hero_path, icon_source, icon_sgdb_asset_id,
                     icon_picked, hero_sgdb_asset_id, hero_picked
-             FROM game WHERE id = ?1 AND is_deleted = 0",
+             FROM game WHERE id = ?1 AND (is_deleted = 0 OR ?2)",
         )
         .bind(game_id)
+        .bind(scope == Scope::WithDeleted)
         .fetch_optional(&self.inner.pool)
         .await?
         .ok_or_else(|| CoreError::not_found(Entity::Game, game_id))
@@ -523,6 +552,23 @@ impl Assets {
         game_id: GameId,
         hint: Option<&IconHint>,
     ) -> CoreResult<RefreshOutcome> {
+        self.populate(game_id, hint, false).await
+    }
+
+    /// [`populate_new_game`](Self::populate_new_game) for a game of an import: only the kinds that
+    /// the game does not show yet, so an image from the file stays, picked or not ([ADR 0101]).
+    ///
+    /// [ADR 0101]: ../../../docs/decisions/0101-export-with-images-format-version-3.md
+    pub(crate) async fn fill_new_game(&self, game_id: GameId) -> CoreResult<RefreshOutcome> {
+        self.populate(game_id, None, true).await
+    }
+
+    async fn populate(
+        &self,
+        game_id: GameId,
+        hint: Option<&IconHint>,
+        keep_every_image: bool,
+    ) -> CoreResult<RefreshOutcome> {
         let _lock = self.inner.locks.lock(game_id).await;
         let row = self.game_row(game_id).await?;
         if let Some(hint) = hint {
@@ -542,7 +588,9 @@ impl Assets {
         let has_sgdb = self.sgdb_available().await.any();
         let mut outcome = RefreshOutcome::default();
         for kind in ImageKind::BOTH {
-            if self.keeps(game_id, &row, kind).await {
+            if self.keeps(game_id, &row, kind).await
+                || (keep_every_image && self.has_file(game_id, &row, kind).await)
+            {
                 outcome.set(kind, ImageOutcome::Kept);
             }
         }
@@ -648,6 +696,91 @@ impl Assets {
         })
         .await?;
         self.save(game_id, kind, png, Origin::local(true)).await
+    }
+
+    /// Imports an image of an export file as the game's `kind` image, of a soft-deleted game too:
+    /// decoded with the limits and encoded again, like every image. With `keep`, a game that shows
+    /// an image of this kind keeps it, and `load` does not run. Returns whether the image was
+    /// written. `load` reads the untrusted bytes, on the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// The error of `load`, `assets.invalid_image` for bytes that are no PNG the core can decode,
+    /// `game.not_found`, or `internal.*`.
+    pub(crate) async fn import_image(
+        &self,
+        game_id: GameId,
+        kind: ImageKind,
+        picked: bool,
+        sgdb_asset_id: Option<i64>,
+        keep: bool,
+        load: impl FnOnce() -> CoreResult<Vec<u8>> + Send + 'static,
+    ) -> CoreResult<bool> {
+        let _lock = self.inner.locks.lock(game_id).await;
+        let row = self.row_of(game_id, Scope::WithDeleted).await?;
+        if keep && self.has_file(game_id, &row, kind).await {
+            return Ok(false);
+        }
+        // The export writes PNG only, so no other decoder sees these bytes.
+        let png = blocking(move || decode::prepare(&load()?, &[Format::Png], kind)).await?;
+        let origin = Origin {
+            asset_id: sgdb_asset_id,
+            picked,
+        };
+        self.save_in(game_id, kind, png, origin, Scope::WithDeleted)
+            .await?;
+        Ok(true)
+    }
+
+    /// The game's `kind` image as the store has it, of a soft-deleted game too, for an export.
+    /// Takes no lock: a refresh can hold it for as long as the network takes.
+    ///
+    /// # Errors
+    ///
+    /// `internal.database`.
+    pub(crate) async fn stored_image(
+        &self,
+        game_id: GameId,
+        kind: ImageKind,
+        max_bytes: u64,
+    ) -> CoreResult<StoredImage> {
+        let mut last_path = None;
+        loop {
+            let row = match self.row_of(game_id, Scope::WithDeleted).await {
+                Ok(row) => row,
+                Err(CoreError::NotFound { .. }) => return Ok(StoredImage::None),
+                Err(error) => return Err(error),
+            };
+            let Some(path) = row.path(kind).map(str::to_owned) else {
+                return Ok(StoredImage::None);
+            };
+            // An image that was replaced after the row was read is gone: the row names the new
+            // one now. The same path again means that the file itself is the problem.
+            if last_path.as_ref() == Some(&path) {
+                return Ok(StoredImage::Unreadable);
+            }
+            let store = self.require_store()?;
+            let relative = path.clone();
+            let read =
+                blocking(move || Ok(store.read_checked(game_id, kind, &relative, max_bytes)?))
+                    .await;
+            match read {
+                Ok(bytes) => {
+                    return Ok(StoredImage::Png {
+                        bytes,
+                        picked: row.picked(kind),
+                        sgdb_asset_id: row.asset_id(kind),
+                    });
+                }
+                Err(error) => {
+                    tracing::info!(
+                        %game_id, kind = kind.as_str(), code = %error.code(),
+                        "cannot read a stored image"
+                    );
+                    last_path = Some(path);
+                }
+            }
+        }
     }
 
     /// Removes the game's `kind` image (`assets_clear`), and with it the pick, so the next
@@ -821,18 +954,30 @@ impl Assets {
         png: Vec<u8>,
         origin: Origin,
     ) -> CoreResult<()> {
+        self.save_in(game_id, kind, png, origin, Scope::Library)
+            .await
+    }
+
+    async fn save_in(
+        &self,
+        game_id: GameId,
+        kind: ImageKind,
+        png: Vec<u8>,
+        origin: Origin,
+        scope: Scope,
+    ) -> CoreResult<()> {
         let store = self.require_store()?;
         let relative = blocking(move || Ok(store.write(game_id, kind, &png)?)).await?;
         let sql = match kind {
             ImageKind::Icon => {
                 "UPDATE game SET icon_path = ?2, updated_at = ?3, icon_sgdb_asset_id = ?4,
                                  icon_picked = ?5
-                 WHERE id = ?1 AND is_deleted = 0"
+                 WHERE id = ?1 AND (is_deleted = 0 OR ?6)"
             }
             ImageKind::Hero => {
                 "UPDATE game SET hero_path = ?2, updated_at = ?3, hero_sgdb_asset_id = ?4,
                                  hero_picked = ?5
-                 WHERE id = ?1 AND is_deleted = 0"
+                 WHERE id = ?1 AND (is_deleted = 0 OR ?6)"
             }
         };
         let updated = sqlx::query(sql)
@@ -841,6 +986,7 @@ impl Assets {
             .bind(db::now())
             .bind(origin.asset_id)
             .bind(origin.picked)
+            .bind(scope == Scope::WithDeleted)
             .execute(&self.inner.pool)
             .await;
         // Whatever happened, the folder ends up with only the file the database names.

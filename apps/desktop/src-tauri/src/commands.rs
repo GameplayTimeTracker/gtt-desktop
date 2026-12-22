@@ -79,6 +79,7 @@ use desktop_core::sessions::Session;
 use desktop_core::settings::WeekStart;
 use desktop_core::stats::{PlaytimeQuery, PlaytimeStats, StatsTotals, StatsUnit};
 use desktop_core::themes::{ActiveTheme, ImportedTheme, ThemePatch, ThemeProfile, ThemeSummary};
+use desktop_core::transfer::ExportKind;
 use tauri::ipc::Request;
 use tauri::{AppHandle, State, WebviewWindow, Wry};
 use tauri_specta::{Commands, collect_commands};
@@ -868,38 +869,39 @@ pub(crate) async fn sessions_delete(core: State<'_, Core>, id: SessionId) -> Ipc
     ipc(core.sessions().delete(id).await)
 }
 
-/// Opens the native save dialog over the window and writes all data as a JSON export to the
-/// place the user picks (ADR 0024): a temporary file, then a rename, so a failure leaves no
-/// partial file. The offered name is `gtt-export-<UTC date>.json`. Returns `false` when the user
-/// cancels, or when a picker is already open; `true` when the file is written. The page never
-/// learns the path. Running sessions are left out of the file.
+/// Opens the native save dialog over the window and writes all data to the place the user picks:
+/// one JSON file, or with `include_images` a zip of that JSON and the game images (ADR 0024,
+/// ADR 0101). The offered name is `gtt-export-<local date>-<time>` with the ending of the kind.
+/// An existing file is never overwritten, whatever the user answered in the dialog: the export
+/// gets a free name next to it. Returns the name of the written file (without its folder) and
+/// what the file leaves out, or `null` when the user cancels or a picker is already open.
 #[tauri::command]
 pub(crate) async fn transfer_export_via_picker(
     window: WebviewWindow<Wry>,
     core: State<'_, Core>,
-) -> IpcResult<bool> {
-    let file_name = desktop_core::transfer::export_file_name(desktop_core::db::now());
-    let Some((_guard, path)) = crate::picker::pick_export_target(&window, &file_name).await else {
-        return Ok(false);
+    include_images: bool,
+) -> IpcResult<Option<desktop_core::transfer::ExportResult>> {
+    let kind = if include_images {
+        ExportKind::Zip
+    } else {
+        ExportKind::Json
     };
-    // Built after the pick, so it holds the data as it is when the file is written.
-    let export = ipc(core.transfer().export().await)?;
+    let Some((_guard, path)) = crate::picker::pick_export_target(&window, kind).await else {
+        return Ok(None);
+    };
     tracing::debug!(path = %path.display(), "writing an export");
-    let written = tokio::task::spawn_blocking(move || {
-        crate::theme_files::write_atomic(&path, export.text.as_bytes())
-    })
-    .await
-    .map_err(|e| {
-        ErrorPayload::from(CoreError::Internal {
-            detail: e.to_string(),
-        })
-    })?;
-    ipc(written.map(|()| true).map_err(CoreError::from))
+    // Built after the pick, so it holds the data as it is when the file is written.
+    ipc(core
+        .transfer()
+        .export_to(&path, include_images)
+        .await
+        .map(Some))
 }
 
-/// Opens the native file picker over the window, checks the picked JSON export, shows a native
-/// confirmation with the counts (for `replace`: that all data is replaced and a backup is made
-/// first), then makes a database backup and imports in one transaction (ADR 0024). Returns the
+/// Opens the native file picker over the window, checks the picked export (a JSON file or a zip),
+/// shows a native confirmation with the counts (for `replace`: that all data is replaced and a
+/// backup is made first), then makes a database backup and imports in one transaction, and after
+/// it the images of a zip (ADR 0024, ADR 0101). Answers after the last image. Returns the
 /// summary, `declined` when the user did not approve (or another import runs), or `null` when the
 /// user cancels the picker or a picker is already open. The page sends only the mode: it never
 /// supplies a path and cannot answer the dialog.

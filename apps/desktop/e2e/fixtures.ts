@@ -468,6 +468,13 @@ export function fixturesFor({
         ? { total_seconds: 0, session_seconds: 0, imported_seconds: 0, games: [] }
         : statsTotals,
       stats_chart_save_via_picker: 'saved',
+      transfer_export_via_picker: {
+        file_name: 'gtt-export-2026-12-19-143005 (2).zip',
+        running_sessions_left_out: 1,
+        images: 17,
+        images_left_out: 1,
+      },
+      transfer_import_via_picker: { outcome: 'imported', summary: importedWithImages },
       palettes_list: [...palettes, ownPalette],
       palettes_active: {
         selected_id: null,
@@ -540,6 +547,44 @@ export function fixturesFor({
       assets_use_best: perGame((g) => details[g.id], null),
     },
   }
+}
+
+/** A merge of an export with images: some added, some kept, some skipped. */
+const importedWithImages = {
+  mode: 'merge',
+  games: { new: 3, changed: 1, unchanged: 5, skipped: 1 },
+  launch_configs: { new: 3, changed: 0, unchanged: 6, skipped: 1 },
+  matchers: { new: 3, changed: 0, unchanged: 6, skipped: 0 },
+  sessions: { new: 48, changed: 0, unchanged: 0, skipped: 212 },
+  themes: { new: 1, changed: 0, unchanged: 0, skipped: 0 },
+  palettes: { new: 1, changed: 1, unchanged: 0, skipped: 0 },
+  backup_configs: { new: 0, changed: 0, unchanged: 2, skipped: 0 },
+  backup_configs_dropped: [],
+  backup_configs_dropped_total: 0,
+  kept_for_backups: [],
+  unconfirmed_launch_configs: 3,
+  settings_changed: [],
+  settings_skipped: [],
+  settings_skipped_total: 0,
+  skipped: [
+    { kind: 'game', id: 'a', reason: 'sgdb_id_taken' },
+    { kind: 'launch_config', id: 'b', reason: 'game_skipped' },
+  ],
+  skipped_total: 2,
+  theme_repairs: [],
+  theme_repairs_total: 0,
+  deleted: null,
+  images: {
+    in_file: 17,
+    written: 5,
+    kept: 9,
+    skipped: [
+      { game_id: 'a', kind: 'icon', reason: 'game_skipped' },
+      { game_id: 'a', kind: 'hero', reason: 'game_skipped' },
+      { game_id: 'c', kind: 'hero', reason: 'invalid_image' },
+    ],
+    skipped_total: 3,
+  },
 }
 
 /** The SteamGridDB images to choose from: the pictures of the invented games, by asset ID. */

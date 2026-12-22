@@ -1,4 +1,4 @@
-//! Version 2 of the format and the import review (ADR 0031): backup configs in a file, the save
+//! Save backup configs and the import review (ADR 0031): backup configs in a file, the save
 //! path check on them, the review's text, the reviewed set, and the replace import that keeps the
 //! games with snapshots (ADR 0028).
 
@@ -7,13 +7,6 @@ use sqlx::SqlitePool;
 use super::*;
 use crate::backups::save_path::SavePathContext;
 use crate::games::validate::Platform;
-
-/// A valid, empty version 2 file.
-fn base_v2() -> Value {
-    let mut file = base();
-    file["version"] = json!(2);
-    file
-}
 
 fn backup(game: u128, save_path: &str) -> Value {
     json!({
@@ -85,23 +78,7 @@ impl ImportConfirmer for Meddler {
 }
 
 #[tokio::test]
-async fn a_version_1_file_still_imports() {
-    let core = core().await;
-    let mut file = base();
-    push(&mut file, "games", game(1, "Hades"));
-    push(
-        &mut file,
-        "launch_configs",
-        config(2, 1, &absolute("hades.exe")),
-    );
-    let summary = imported(&core, &file, ImportMode::Merge).await;
-    assert_eq!(summary.games.new, 1);
-    assert_eq!(summary.launch_configs.new, 1);
-    assert_eq!(summary.backup_configs, ImportCounts::default());
-}
-
-#[tokio::test]
-async fn a_version_2_file_round_trips_its_backup_configs() {
+async fn backup_configs_round_trip() {
     let source = core().await;
     insert_game(&source, game_id(1), "Hades").await;
     insert_game(&source, game_id(2), "Celeste").await;
@@ -119,21 +96,21 @@ async fn a_version_2_file_round_trips_its_backup_configs() {
             .await
             .expect("store");
     }
-    let export = source.transfer().export().await.expect("export");
-    let file: Value = serde_json::from_str(&export.text).expect("json");
-    assert_eq!(file["version"], 2);
+    let export = export_text(&source).await;
+    let file: Value = serde_json::from_str(&export).expect("json");
+    assert_eq!(file["version"], 3);
     assert_eq!(file["backup_configs"].as_array().map(Vec::len), Some(1));
     assert_eq!(file["backup_configs"][0]["save_path"], "/games/hades/saves");
     assert_eq!(file["backup_configs"][0]["cloud_sync"], false);
     // Nothing of the snapshots or the root.
-    assert!(!export.text.contains("snapshot"));
-    assert!(!export.text.contains("root_dir"));
+    assert!(!export.contains("snapshot"));
+    assert!(!export.contains("root_dir"));
 
     let target = core().await;
     let answer = Answer::yes();
     let outcome = target
         .transfer()
-        .import_bytes(export.text.clone().into_bytes(), ImportMode::Merge, &answer)
+        .import_bytes(export.clone().into_bytes(), ImportMode::Merge, &answer)
         .await
         .expect("import");
     let ImportOutcome::Imported(summary) = outcome else {
@@ -154,7 +131,7 @@ async fn a_version_2_file_round_trips_its_backup_configs() {
     let answer = Answer::yes();
     let outcome = target
         .transfer()
-        .import_bytes(export.text.into_bytes(), ImportMode::Merge, &answer)
+        .import_bytes(export.into_bytes(), ImportMode::Merge, &answer)
         .await
         .expect("import");
     let ImportOutcome::Imported(summary) = outcome else {
@@ -177,7 +154,7 @@ async fn merge_lets_the_file_win_and_skips_the_config_of_a_skipped_game() {
         .execute(core.pool())
         .await
         .expect("sgdb");
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "games", game(1, "Hades"));
     let mut taken = game(2, "Celeste");
     taken["sgdb_id"] = json!(5);
@@ -217,7 +194,7 @@ async fn hostile_save_paths_drop_their_config_and_the_game_still_imports() {
         "/usr/share/game".to_owned(),
         "/games/x/../../etc".to_owned(),
     ];
-    let mut file = base_v2();
+    let mut file = base();
     for (n, path) in (1_u128..).zip(&paths) {
         push(&mut file, "games", game(n, &format!("Game {n}")));
         push(&mut file, "backup_configs", backup(n, path));
@@ -337,7 +314,7 @@ fn a_config_value_out_of_range_refuses_the_file() {
         ("save_path", json!(5)),
         ("created_at", json!(-1)),
     ] {
-        let mut file = base_v2();
+        let mut file = base();
         push(&mut file, "games", game(1, "Hades"));
         let mut entry = backup(1, "/games/saves");
         entry[field] = value.clone();
@@ -350,24 +327,24 @@ fn a_config_value_out_of_range_refuses_the_file() {
         );
     }
     // An unknown field, and two configs for one game.
-    let mut file = base_v2();
+    let mut file = base();
     let mut entry = backup(1, "/games/saves");
     entry["cloud_upload"] = json!(true);
     push(&mut file, "backup_configs", entry);
     assert_eq!(field_of(&refused(&file)).as_deref(), Some("cloud_upload"));
     // `cloud_sync` must be a boolean.
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "games", game(1, "Hades"));
     let mut entry = backup(1, "/games/saves");
     entry["cloud_sync"] = json!(1);
     push(&mut file, "backup_configs", entry);
     assert_eq!(field_of(&refused(&file)).as_deref(), Some("cloud_sync"));
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "backup_configs", backup(1, "/games/a"));
     push(&mut file, "backup_configs", backup(1, "/games/b"));
     assert_eq!(field_of(&refused(&file)).as_deref(), Some("game_id"));
     // More configs than games can have.
-    let mut file = base_v2();
+    let mut file = base();
     file["backup_configs"] = Value::Array(vec![json!(0); MAX_GAMES + 1]);
     let error = refused(&file);
     assert!(error.to_string().contains("5000"), "{error}");
@@ -376,14 +353,14 @@ fn a_config_value_out_of_range_refuses_the_file() {
 #[tokio::test]
 async fn a_config_for_a_game_nowhere_refuses_the_file() {
     let core = core().await;
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "backup_configs", backup(1, "/games/saves"));
     let error = import(&core, &file, ImportMode::Merge)
         .await
         .expect_err("no game");
     assert_eq!(field_of(&error).as_deref(), Some("game_id"));
     // Also when the config is dropped.
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "backup_configs", backup(1, "/"));
     let error = import(&core, &file, ImportMode::Merge)
         .await
@@ -395,7 +372,7 @@ async fn a_config_for_a_game_nowhere_refuses_the_file() {
 async fn the_review_lists_programs_addresses_and_save_folders_that_change() {
     let core = core().await;
     insert_game(&core, game_id(1), "Hades").await;
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "games", game(1, "Hades"));
     let mut with_args = config(10, 1, &absolute("hades.exe"));
     with_args["launch_arguments"] = json!("-windowed");
@@ -430,7 +407,7 @@ async fn the_review_lists_programs_addresses_and_save_folders_that_change() {
 #[tokio::test]
 async fn the_review_shows_at_most_15_programs_and_cuts_long_ones() {
     let core = core().await;
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "games", game(1, "Hades"));
     let long = absolute(&format!("{}.exe", "x".repeat(300)));
     push(&mut file, "launch_configs", config(100, 1, &long));
@@ -469,7 +446,7 @@ async fn the_review_shows_at_most_15_programs_and_cuts_long_ones() {
 #[tokio::test]
 async fn the_import_never_writes_what_the_review_did_not_show() {
     let core = core().await;
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "games", game(1, "Hades"));
     push(
         &mut file,
@@ -530,7 +507,7 @@ async fn a_change_between_the_plans_cannot_add_an_unreviewed_path() {
     let core = core().await;
     insert_game(&core, game_id(1), "Hades").await;
     store(&core, game_id(1), "/games/hades").await;
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "games", game(1, "Hades"));
     push(&mut file, "games", game(2, "Celeste"));
     push(&mut file, "backup_configs", backup(1, "/games/hades"));
@@ -610,7 +587,7 @@ async fn replace_keeps_the_games_that_have_snapshots() {
     .await
     .expect("images");
 
-    let mut file = base_v2();
+    let mut file = base();
     push(&mut file, "games", game(2, "Celeste (file)"));
     let mut claimer = game(3, "Hades again");
     claimer["legacy_key"] = json!(key.hyphenated().to_string());

@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use desktop_core::transfer::{ExportKind, export_file_name};
 use tauri::{WebviewWindow, Wry};
 use tauri_plugin_dialog::DialogExt;
 
@@ -185,26 +186,31 @@ pub(crate) async fn pick_picture_file(window: &WebviewWindow<Wry>) -> Option<Pat
     }
 }
 
-/// Lets the user choose where to save a JSON export (`transfer_export_via_picker`), in a save
-/// dialog that is modal to `window`. It offers `file_name` (`gtt-export-<UTC date>.json`, from the
-/// core) and shows JSON files. The page sets no option.
+/// Lets the user choose where to save an export (`transfer_export_via_picker`), in a save dialog
+/// that is modal to `window`. It offers the core's name for `kind`
+/// (`gtt-export-<date>-<time>.json` or `.zip`) and shows files of that kind. The page sets no
+/// option.
 ///
 /// Returns the one-picker guard with the path, so that the caller holds the slot until the file
 /// is written; `None` when the user cancels, when a picker is already open, or when the picker
 /// returned no local path.
 pub(crate) async fn pick_export_target(
     window: &WebviewWindow<Wry>,
-    file_name: &str,
+    kind: ExportKind,
 ) -> Option<(OpenGuard, PathBuf)> {
     let guard = begin()?;
+    let (filter, extension) = match kind {
+        ExportKind::Json => ("JSON file", "json"),
+        ExportKind::Zip => ("Zip file", "zip"),
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     window
         .dialog()
         .file()
         .set_title("Export all data")
         .set_parent(window)
-        .set_file_name(file_name)
-        .add_filter("JSON file", &["json"])
+        .set_file_name(export_file_name(kind))
+        .add_filter(filter, &[extension])
         .save_file(move |picked| {
             // The receiver is gone if the command was dropped: nothing to do.
             let _ = tx.send(picked);
@@ -219,8 +225,8 @@ pub(crate) async fn pick_export_target(
     }
 }
 
-/// Lets the user pick a JSON export to import (`transfer_import_via_picker`), in a picker that
-/// is modal to `window` and shows JSON files. The page sets no option.
+/// Lets the user pick an export to import (`transfer_import_via_picker`), in a picker that is modal
+/// to `window` and shows JSON and zip files. The core tells them apart by their content. The page sets no option.
 ///
 /// Returns the one-picker guard with the path: the caller holds it through the confirmation and
 /// the import, so that the page cannot open a second dialog meanwhile. `None` as in
@@ -235,7 +241,7 @@ pub(crate) async fn pick_export_to_import(
         .file()
         .set_title("Import data")
         .set_parent(window)
-        .add_filter("JSON file", &["json"])
+        .add_filter("GTT export", &["json", "zip"])
         .pick_file(move |picked| {
             let _ = tx.send(picked);
         });

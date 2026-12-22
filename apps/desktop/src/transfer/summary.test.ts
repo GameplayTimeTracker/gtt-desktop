@@ -2,6 +2,7 @@
 // hostile text and check that it stays text. The flows are tested with the pages that use the summaries.
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import type { ImportedImages } from '../bindings'
 import { importedGame, importSummary, legacySummary } from './fixtures'
 import ImportSummary from './ImportSummary.vue'
 import LegacySummary from './LegacySummary.vue'
@@ -77,6 +78,19 @@ describe.each(HOSTILE)('text from a file: %j', (hostile) => {
   })
 })
 
+/** The text of the summary of a file with 9 images. */
+const imagesText = (images: Partial<ImportedImages>): string =>
+  clean(
+    mount(ImportSummary, {
+      props: {
+        level: 3,
+        summary: importSummary({
+          images: { in_file: 9, written: 0, kept: 0, skipped: [], skipped_total: 0, ...images },
+        }),
+      },
+    }).text(),
+  )
+
 /** The text of a replace summary that kept `n` games, `cleared` of which lost a link. */
 function keptText(n: number, cleared: number): string {
   return clean(
@@ -91,6 +105,7 @@ function keptText(n: number, cleared: number): string {
             matchers: 0,
             sessions: 0,
             themes: 0,
+            palettes: 0,
             games_kept_for_backups: n,
           },
           kept_for_backups: Array.from({ length: cleared }, (_, i) => ({
@@ -115,7 +130,33 @@ describe('the summary of an export file', () => {
     const wrapper = mount(ImportSummary, { props: { level: 3, summary: importSummary() } })
     expect(wrapper.find('table caption').text()).toContain('What the import did')
     expect(wrapper.findAll('thead th[scope="col"]')).toHaveLength(5)
-    expect(wrapper.findAll('tbody th[scope="row"]')).toHaveLength(6)
+    expect(wrapper.findAll('tbody th[scope="row"]')).toHaveLength(7)
+  })
+
+  it('says what happened to the images of the file', () => {
+    expect(imagesText({ in_file: 0 })).not.toContain('Images')
+    expect(imagesText({ in_file: 0 })).toContain('The file has no images.')
+    const some = imagesText({
+      written: 1,
+      kept: 2,
+      skipped: [
+        { game_id: 'secret-id', kind: 'icon', reason: 'invalid_image' },
+        { game_id: 'secret-id', kind: 'hero', reason: 'invalid_image' },
+        { game_id: 'secret-id', kind: 'hero', reason: 'unreadable' },
+      ],
+      skipped_total: 6,
+    })
+    expect(some).toContain('The file has 9 images.')
+    expect(some).toContain('1 image added.')
+    expect(some).toContain(
+      '2 images not added, because the games have one already. Your own images stay.',
+    )
+    expect(some).toContain('2 images skipped: damaged, or not a picture that GTT can read.')
+    expect(some).toContain('1 image skipped: the file changed')
+    expect(some).toContain('3 more images skipped, not listed here.')
+    expect(some).not.toContain('secret-id')
+    expect(some).not.toContain('The file has no images.')
+    expect(imagesText({ in_file: 1, kept: 1 })).toContain('because the game has one already.')
   })
 
   it('lists the save backup settings that were left out, by reason', () => {

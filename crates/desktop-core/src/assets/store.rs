@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::assets::ImageKind;
 use crate::ids::GameId;
+use crate::legacy::files::{is_plain_file, is_plain_file_handle, open_no_follow};
 
 /// The prefix of temporary files. They start with a dot, so a crash leaves no file that looks like
 /// an image; [`ImageStore::prune`] removes them.
@@ -112,6 +113,44 @@ impl ImageStore {
             ));
         }
         Ok(bytes)
+    }
+
+    /// Reads the image of a relative path from the database, for an export. More careful than
+    /// [`read`](Self::read), because the bytes leave the store: the path must be one of `game_id`'s
+    /// images of `kind`, the file a regular file (a link is not followed) of at most `max` bytes,
+    /// and its content must be what its name says. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// An I/O error if the file cannot be read, or `InvalidData` if it breaks one of the rules.
+    pub(crate) fn read_checked(
+        &self,
+        game_id: GameId,
+        kind: ImageKind,
+        relative: &str,
+        max: u64,
+    ) -> io::Result<Vec<u8>> {
+        let refused = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
+        let path = self
+            .resolve(game_id, kind, relative)
+            .ok_or_else(|| refused("not a path of the image store"))?;
+        // Checked before `open`, so that a device is never opened.
+        if !is_plain_file(&fs::symlink_metadata(&path)?) {
+            return Err(refused("not a regular file"));
+        }
+        let file = open_no_follow(&path)?;
+        if !is_plain_file_handle(&file)? {
+            return Err(refused("not a regular file"));
+        }
+        let mut png = Vec::new();
+        file.take(max + 1).read_to_end(&mut png)?;
+        if png.len() as u64 > max {
+            return Err(refused("too large"));
+        }
+        if path.file_name() != Some(file_name(kind, &png).as_ref()) {
+            return Err(refused("not the file that the store wrote"));
+        }
+        Ok(png)
     }
 
     /// Removes the game's `kind` images except the file named `keep`, and every temporary file in

@@ -417,6 +417,7 @@ mod import_tests {
             "matchers": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
             "sessions": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
             "themes": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
+            "palettes": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
             "backup_configs": { "new": 0, "changed": 0, "unchanged": 0, "skipped": 0 },
             "backup_configs_dropped": [],
             "backup_configs_dropped_total": 0,
@@ -430,6 +431,9 @@ mod import_tests {
             "theme_repairs": [],
             "theme_repairs_total": 0,
             "deleted": null,
+            "images": {
+                "in_file": 2, "written": 0, "kept": 0, "skipped": [], "skipped_total": 0,
+            },
         }))
         .expect("summary");
         let request = confirm_request(&summary, &Review::default());

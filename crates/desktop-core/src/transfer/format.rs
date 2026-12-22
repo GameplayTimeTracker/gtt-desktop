@@ -1,5 +1,5 @@
-//! The export format, versions 1 ([ADR 0024]) and 2 ([ADR 0031]): the records of each array, as
-//! serde types. Version 2 is version 1 plus the entries of `backup_configs`.
+//! The export format, version 3 ([ADR 0024], [ADR 0031], [ADR 0101]): the records of each array, as
+//! serde types. No build that wrote an older version was released, so only version 3 is read.
 //!
 //! Each record refuses unknown fields, so a field this version does not know (a `confirmed_hash`,
 //! an `icon_path`, a secret) makes the whole file invalid instead of being dropped. The
@@ -8,6 +8,7 @@
 //!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+//! [ADR 0101]: ../../../../docs/decisions/0101-export-with-images-format-version-3.md
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -21,18 +22,20 @@ use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use super::check::{
-    MAX_GAMES, MAX_LAUNCH_CONFIGS, MAX_PROCESSES, MAX_SESSIONS, MAX_SETTING_KEYS, MAX_THEMES,
+    MAX_GAMES, MAX_LAUNCH_CONFIGS, MAX_PALETTES, MAX_PROCESSES, MAX_SESSIONS, MAX_SETTING_KEYS,
+    MAX_THEMES,
 };
 use crate::backups::{KeepRule, MAX_GLOBS};
 use crate::model::{LaunchKind, MatcherKind, SessionSource, Timestamp, Visibility};
+use crate::palettes::COLORS;
 
 /// The `format` of every export file.
 pub const FORMAT: &str = "gtt-export";
 
-/// The newest format version this build reads and the one it writes.
-pub const VERSION: u64 = 2;
+/// The format version this build writes, and the only one it reads.
+pub const VERSION: u64 = 3;
 
-/// The most entries of `backup_configs` in a version 2 file: one for each game at most.
+/// The most entries of `backup_configs`: one for each game at most.
 pub(crate) const MAX_BACKUP_CONFIGS: usize = MAX_GAMES;
 
 /// A UUID in the one spelling the format allows: lower-case, hyphenated
@@ -97,7 +100,7 @@ macro_rules! record {
 
 record!(
     /// An entry of `games`.
-    GameV1 {
+    GameRecord {
         id: Id,
         name: String,
         sgdb_id: Option<i64>,
@@ -106,12 +109,22 @@ record!(
         is_deleted: bool,
         created_at: Timestamp,
         updated_at: Option<Timestamp>,
+        icon: Option<ImageRecord>,
+        hero: Option<ImageRecord>,
+    }
+);
+
+record!(
+    /// The `icon` or the `hero` of a game whose image is in the zip. In a JSON file both are `null`.
+    ImageRecord {
+        picked: bool,
+        sgdb_asset_id: Option<i64>,
     }
 );
 
 record!(
     /// An entry of `launch_configs`.
-    LaunchConfigV1 {
+    LaunchConfigRecord {
         id: Id,
         game_id: Id,
         name: String,
@@ -127,7 +140,7 @@ record!(
 
 record!(
     /// An entry of `processes`: a process matcher.
-    ProcessV1 {
+    ProcessRecord {
         id: Id,
         game_id: Id,
         match_kind: MatcherKind,
@@ -137,7 +150,7 @@ record!(
 
 record!(
     /// An entry of `sessions`. Only ended sessions are exported.
-    SessionV1 {
+    SessionRecord {
         id: Id,
         game_id: Id,
         started_at: Timestamp,
@@ -152,7 +165,7 @@ record!(
 record!(
     /// An entry of `themes`: a custom theme. The document stays text until the theme validator
     /// reads it, with its own size limit.
-    ThemeV1 {
+    ThemeRecord {
         id: Id,
         name: String,
         document: Box<RawValue>,
@@ -162,10 +175,22 @@ record!(
 );
 
 record!(
-    /// An entry of `backup_configs` (version 2): a game's save backup config, the columns of
+    /// An entry of `palettes`: a chart palette of the user. The color list stops at entry
+    /// [`COLORS`] + 1.
+    PaletteRecord {
+        id: Id,
+        name: String,
+        colors: AtMost<COLORS>,
+        created_at: Timestamp,
+        updated_at: Timestamp,
+    }
+);
+
+record!(
+    /// An entry of `backup_configs`: a game's save backup config, the columns of
     /// `game_backup_config`. A glob list stops at entry [`MAX_GLOBS`] + 1, so a long list costs
     /// no more than that.
-    BackupConfigV2 {
+    BackupConfigRecord {
         game_id: Id,
         save_path: String,
         include_globs: Option<Globs>,
@@ -184,41 +209,43 @@ record!(
     }
 );
 
-/// A glob list of a backup config: at most [`MAX_GLOBS`] strings. Entry `MAX_GLOBS + 1` is an
-/// error at once.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Globs(pub(crate) Vec<String>);
+/// A glob list of a backup config.
+pub(crate) type Globs = AtMost<MAX_GLOBS>;
 
-impl Serialize for Globs {
+/// A list of at most `MAX` strings. Entry `MAX + 1` is an error at once.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct AtMost<const MAX: usize>(pub(crate) Vec<String>);
+
+impl<const MAX: usize> Serialize for AtMost<MAX> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.serialize(serializer)
     }
 }
 
-impl<'de> Deserialize<'de> for Globs {
+impl<'de, const MAX: usize> Deserialize<'de> for AtMost<MAX> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct GlobsVisitor;
+        struct ListVisitor<const MAX: usize>;
 
-        impl<'de> Visitor<'de> for GlobsVisitor {
-            type Value = Globs;
+        impl<'de, const MAX: usize> Visitor<'de> for ListVisitor<MAX> {
+            type Value = AtMost<MAX>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "an array of at most {MAX_GLOBS} strings")
+                write!(f, "an array of at most {MAX} strings")
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Globs, A::Error> {
-                let mut globs = Vec::new();
-                while let Some(glob) = seq.next_element::<String>()? {
-                    if globs.len() == MAX_GLOBS {
-                        return Err(de::Error::custom("too many globs"));
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut list = Vec::new();
+                while let Some(text) = seq.next_element::<String>()? {
+                    if list.len() == MAX {
+                        return Err(de::Error::custom("too many strings"));
                     }
-                    globs.push(glob);
+                    list.push(text);
                 }
-                Ok(Globs(globs))
+                Ok(AtMost(list))
             }
         }
 
-        deserializer.deserialize_seq(GlobsVisitor)
+        deserializer.deserialize_seq(ListVisitor::<MAX>)
     }
 }
 
@@ -234,16 +261,15 @@ pub(crate) const TOP_FIELDS: &[&str] = &[
     "sessions",
     "backup_configs",
     "themes",
+    "palettes",
     "settings",
 ];
 
 /// A file as the reader sees it first: the top level checked, each entry still text. Each array
-/// stops at its cap ([`Entries`]). `BACKUP_MAX` is the cap of `backup_configs`: 0 for version 1,
-/// where it must be empty, and [`MAX_BACKUP_CONFIGS`] for version 2. Versions 1 and 2 have the
-/// same top-level fields.
+/// stops at its cap ([`Entries`]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawFile<'a, const BACKUP_MAX: usize> {
+pub(crate) struct RawFile<'a> {
     pub(crate) format: String,
     pub(crate) version: u64,
     pub(crate) exported_at: Timestamp,
@@ -257,9 +283,11 @@ pub(crate) struct RawFile<'a, const BACKUP_MAX: usize> {
     #[serde(borrow)]
     pub(crate) sessions: Entries<'a, MAX_SESSIONS>,
     #[serde(borrow)]
-    pub(crate) backup_configs: Entries<'a, BACKUP_MAX>,
+    pub(crate) backup_configs: Entries<'a, MAX_BACKUP_CONFIGS>,
     #[serde(borrow)]
     pub(crate) themes: Entries<'a, MAX_THEMES>,
+    #[serde(borrow)]
+    pub(crate) palettes: Entries<'a, MAX_PALETTES>,
     #[serde(borrow)]
     pub(crate) settings: Settings<'a>,
 }
@@ -352,16 +380,15 @@ pub(crate) fn top_field_parses(field: &str, raw: &str) -> bool {
         "format" | "app_version" => serde_json::from_str::<String>(raw).is_ok(),
         "version" => serde_json::from_str::<u64>(raw).is_ok(),
         "exported_at" => serde_json::from_str::<Timestamp>(raw).is_ok(),
-        "games" | "launch_configs" | "processes" | "sessions" | "backup_configs" | "themes" => {
-            serde_json::from_str::<Vec<&RawValue>>(raw).is_ok()
-        }
+        "games" | "launch_configs" | "processes" | "sessions" | "backup_configs" | "themes"
+        | "palettes" => serde_json::from_str::<Vec<&RawValue>>(raw).is_ok(),
         "settings" => serde_json::from_str::<Settings<'_>>(raw).is_ok(),
         _ => false,
     }
 }
 
 /// The first look at a file: only `format` and `version`, every other field skipped without
-/// being kept. It decides which version's reader runs.
+/// being kept.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Header {
     #[serde(default)]
@@ -408,19 +435,20 @@ impl<'de: 'a, 'a> Deserialize<'de> for Settings<'a> {
     }
 }
 
-/// A version 2 file as the export writes it.
+/// A file as the export writes it.
 #[derive(Debug, Serialize)]
-pub(crate) struct FileV2 {
+pub(crate) struct ExportFile {
     pub(crate) format: &'static str,
     pub(crate) version: u64,
     pub(crate) exported_at: Timestamp,
     pub(crate) app_version: String,
-    pub(crate) games: Vec<GameV1>,
-    pub(crate) launch_configs: Vec<LaunchConfigV1>,
-    pub(crate) processes: Vec<ProcessV1>,
-    pub(crate) sessions: Vec<SessionV1>,
-    pub(crate) backup_configs: Vec<BackupConfigV2>,
-    pub(crate) themes: Vec<ThemeV1>,
+    pub(crate) games: Vec<GameRecord>,
+    pub(crate) launch_configs: Vec<LaunchConfigRecord>,
+    pub(crate) processes: Vec<ProcessRecord>,
+    pub(crate) sessions: Vec<SessionRecord>,
+    pub(crate) backup_configs: Vec<BackupConfigRecord>,
+    pub(crate) themes: Vec<ThemeRecord>,
+    pub(crate) palettes: Vec<PaletteRecord>,
     pub(crate) settings: BTreeMap<String, Value>,
 }
 
@@ -455,12 +483,15 @@ mod tests {
 
     #[test]
     fn a_record_knows_its_fields_and_checks_each_alone() {
-        assert_eq!(ProcessV1::FIELDS, ["id", "game_id", "match_kind", "value"]);
-        assert!(ProcessV1::field_parses("match_kind", "\"exe_name\""));
-        assert!(!ProcessV1::field_parses("match_kind", "\"regex\""));
-        assert!(!ProcessV1::field_parses("confirmed_hash", "null"));
-        assert!(GameV1::field_parses("sgdb_id", "null"));
-        assert!(!GameV1::field_parses("imported_seconds", "null"));
+        assert_eq!(
+            ProcessRecord::FIELDS,
+            ["id", "game_id", "match_kind", "value"]
+        );
+        assert!(ProcessRecord::field_parses("match_kind", "\"exe_name\""));
+        assert!(!ProcessRecord::field_parses("match_kind", "\"regex\""));
+        assert!(!ProcessRecord::field_parses("confirmed_hash", "null"));
+        assert!(GameRecord::field_parses("sgdb_id", "null"));
+        assert!(!GameRecord::field_parses("imported_seconds", "null"));
     }
 
     #[test]
@@ -468,7 +499,7 @@ mod tests {
         let text = r#"{"id":"01890a5d-ac96-774b-bcce-b302099a8057",
                        "game_id":"01890a5d-ac96-774b-bcce-b302099a8057",
                        "match_kind":"exe_name","value":"a.exe","extra":1}"#;
-        assert!(serde_json::from_str::<ProcessV1>(text).is_err());
+        assert!(serde_json::from_str::<ProcessRecord>(text).is_err());
     }
 
     #[test]
@@ -483,8 +514,11 @@ mod tests {
         let over = serde_json::to_string(&vec!["*.sav"; MAX_GLOBS + 1]).unwrap_or_default();
         assert!(serde_json::from_str::<Globs>(&over).is_err());
         assert!(serde_json::from_str::<Globs>("[1]").is_err());
-        assert!(BackupConfigV2::field_parses("include_globs", "null"));
-        assert!(!BackupConfigV2::field_parses("auto_keep_rule", "\"xor\""));
+        assert!(BackupConfigRecord::field_parses("include_globs", "null"));
+        assert!(!BackupConfigRecord::field_parses(
+            "auto_keep_rule",
+            "\"xor\""
+        ));
     }
 
     #[test]

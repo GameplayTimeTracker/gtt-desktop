@@ -579,16 +579,19 @@ The editor saves 300 ms after the last change with `palettes_update`, as the the
 
 Two places use the import commands: Settings → Data and the banner on the library. The code is in
 `apps/desktop/src/transfer/` (the summaries, the words, the errors), `settings/DataSection.vue` and
-`library/LegacyBanner.vue`. The core does the work and asks for every confirmation in a native dialog
-([ADR 0014], [ADR 0024], [ADR 0027]). The page sends only the mode of a JSON import. It never sends a path, and
-it never confirms for the user.
+`library/LegacyBanner.vue`. The core does the work and asks for every confirmation in a native dialog ([ADR 0014],
+[ADR 0024], [ADR 0027], [ADR 0101]). The page sends only whether an export has images and the mode of an import. It
+never sends a path, and it never confirms for the user.
 
 ### Data section
 
 - **Backup toggle.** `data.backup_db_on_exit`, with a line that says what it does: a copy at most once a day, the last
   7 kept, in the backups folder of GTT's data folder. The page never shows a path.
-- **Export…** (`transfer_export_via_picker`). `true` shows a short status, `false` (the user closed the save dialog)
-  shows nothing. An error shows as an alert.
+- **Include images in the export** is a switch above the buttons, with a hint about the size. It is off each time the
+  page opens, and nothing stores it.
+- **Export…** (`transfer_export_via_picker(include_images)`). A status says "Saved as" with the name of the file, which
+  can differ from the chosen one, the number of images, and what was left out (images that could not be read, running
+  sessions). `null` (the user closed the save dialog) shows nothing. An error shows as an alert.
 - **Import…** (`transfer_import_via_picker(mode)`). A radio group chooses *Merge into my data* (the default) or
   *Replace all my data*. The replace text says what it deletes and that it does not run while a game runs. The core
   shows the confirmation, so the page adds none. `declined` and `null` (the user closed the picker) show nothing.
@@ -609,12 +612,13 @@ it never confirms for the user.
 The same two components show a result in both places. They hold no logic beyond words: the core sends codes, and
 `transfer/words.ts` turns each code into a plain sentence.
 
-- **`ImportSummary`** (JSON import). A table of new, changed, unchanged and skipped entries for games, launch
-  configs, process matchers, sessions, save backup configs and themes. For a replace, what was deleted, and the games
-  kept for their backups. The skipped entries grouped by kind and reason (save backup configs whose save path was
-  refused too), with a count of those that are not listed (the core lists at most 100). The settings that changed or
-  were skipped, and the repaired theme values. Notes: launch configs added or changed ask before their first Play,
-  and imported games get their images in the background.
+- **`ImportSummary`** (JSON import). A table of new, changed, unchanged and skipped entries for games, launch configs,
+  process matchers, sessions, save backup configs, themes and chart palettes. For a replace, what was deleted, and the
+  games kept for their backups. The skipped entries grouped by kind and reason (save backup configs whose save path
+  was refused too), with a count of those that are not listed (the core lists at most 100). For a file with images,
+  how many it has, and how many were added, kept and skipped, with the reasons. The settings that changed or were
+  skipped, and the repaired theme values. Notes: launch configs added or changed ask before their first Play, and new
+  games get the images that the file does not have in the background.
 - **`LegacySummary`** (v2 import). The games imported and their total playtime, and a list of the games that opens
   with a `<details>` element. The playtime before each game's last session became imported time, and a game with no
   usable last session says so with the reason. The skipped entries, each with its reason. The settings and themes:
@@ -935,6 +939,7 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
 [ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 [ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
+[ADR 0101]: ../decisions/0101-export-with-images-format-version-3.md
 [ADR 0078]: ../decisions/0078-the-s2-web-ui.md
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
 [ADR 0096]: ../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md

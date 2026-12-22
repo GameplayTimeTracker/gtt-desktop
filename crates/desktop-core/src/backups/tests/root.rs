@@ -110,7 +110,13 @@ async fn the_root_is_internal_state_not_a_setting() {
     assert_eq!(error.code(), "settings.unknown_key");
     assert_eq!(core.backups().root().await.expect("root").path, dir.path());
 
-    let export = core.transfer().export().await.expect("export");
-    assert!(!export.text.contains(ROOT_DIR_KEY), "{}", export.text);
-    assert!(!export.text.contains("root_dir"));
+    let export = super::tempdir().expect("tempdir");
+    let file = export.path().join("export.json");
+    core.transfer()
+        .export_to(&file, false)
+        .await
+        .expect("export");
+    let text = std::fs::read_to_string(&file).expect("read");
+    assert!(!text.contains(ROOT_DIR_KEY), "{text}");
+    assert!(!text.contains("root_dir"));
 }

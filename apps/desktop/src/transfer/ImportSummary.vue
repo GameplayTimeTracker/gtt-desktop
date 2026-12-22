@@ -1,12 +1,19 @@
 <script setup lang="ts">
-// What a JSON import did (desktop.md § Export, import and database backup, ADR 0024, ADR 0031): counts, what was
-// skipped and why, the save backup settings that were left out, the games kept for their backups, and the notes that
+// What a JSON import did (desktop.md § Export, import and database backup, ADR 0024, ADR 0031, ADR 0101): counts, what was
+// skipped and why, the images, the save backup settings that were left out, the games kept for their backups, and the notes that
 // matter after an import. Every sentence is the UI's own words for a code of the core. The
 // summary holds no name from the file, only the IDs' kinds and counts, and it is shown as text only.
 import { computed } from 'vue'
 import type { ImportKind, ImportSummary_Serialize as ImportSummary } from '../bindings'
 import SummaryBox from './SummaryBox.vue'
-import { CONFIG_DROP_REASONS, count, countOf, SKIP_REASONS, THEME_REPAIRS } from './words'
+import {
+  CONFIG_DROP_REASONS,
+  count,
+  countOf,
+  IMAGE_SKIP_REASONS,
+  SKIP_REASONS,
+  THEME_REPAIRS,
+} from './words'
 
 const props = defineProps<{ summary: ImportSummary; level: 2 | 3 | 4 }>()
 
@@ -16,6 +23,7 @@ const ROWS: readonly { kind: ImportKind; label: string }[] = [
   { kind: 'matcher', label: 'Process matchers' },
   { kind: 'session', label: 'Sessions' },
   { kind: 'theme', label: 'Themes' },
+  { kind: 'palette', label: 'Chart palettes' },
   { kind: 'backup_config', label: 'Save backup settings' },
 ]
 
@@ -25,6 +33,7 @@ const KEYS = {
   matcher: 'matchers',
   session: 'sessions',
   theme: 'themes',
+  palette: 'palettes',
   backup_config: 'backup_configs',
 } as const satisfies Record<ImportKind, keyof ImportSummary>
 
@@ -48,6 +57,7 @@ const deleted = computed(() => {
     countOf(gone.launch_configs, 'launch_config'),
     countOf(gone.matchers, 'matcher'),
     countOf(gone.themes, 'theme'),
+    countOf(gone.palettes, 'palette'),
   ]
   return `Deleted before the import: ${parts.join(', ')}.`
 })
@@ -87,6 +97,26 @@ const skipped = computed(() => {
     else groups.set(key, { kind: entry.kind, reason, n: 1 })
   }
   return [...groups.values()].map((g) => `${countOf(g.n, g.kind)} skipped: ${g.reason}.`)
+})
+/** What happened to the images of the file, one line each. Empty for a file without images. */
+const images = computed(() => {
+  const { written, kept: stay, skipped: entries, skipped_total: total } = props.summary.images
+  const lines: string[] = []
+  if (written > 0) lines.push(`${count(written, 'image')} added.`)
+  if (stay > 0) {
+    lines.push(
+      `${count(stay, 'image')} not added, because the ${stay === 1 ? 'game has one' : 'games have one'} already. Your own images stay.`,
+    )
+  }
+  const groups = new Map<string, number>()
+  for (const { reason } of entries) {
+    const words = IMAGE_SKIP_REASONS[reason] ?? 'a reason that this version of GTT has no words for'
+    groups.set(words, (groups.get(words) ?? 0) + 1)
+  }
+  for (const [words, n] of groups) lines.push(`${count(n, 'image')} skipped: ${words}.`)
+  const more = total - entries.length
+  if (more > 0) lines.push(`${count(more, 'more image', 'more images')} skipped, not listed here.`)
+  return lines
 })
 const unlisted = computed(() =>
   Math.max(0, props.summary.skipped_total - props.summary.skipped.length),
@@ -157,6 +187,14 @@ const launchNote = computed(() => {
       </ul>
     </div>
 
+    <div v-if="summary.images.in_file > 0">
+      <p class="part-title">Images</p>
+      <p>The file has {{ count(summary.images.in_file, 'image') }}.</p>
+      <ul class="notes">
+        <li v-for="line in images" :key="line">{{ line }}</li>
+      </ul>
+    </div>
+
     <div v-if="summary.backup_configs_dropped_total > 0">
       <p class="part-title">Save backup settings left out</p>
       <p>The games were imported without them. Choose their save folders on each game's page.</p>
@@ -204,7 +242,12 @@ const launchNote = computed(() => {
         folder where GTT keeps them.
       </li>
       <li v-if="summary.games.new > 0">
-        Imported games come without images. GTT gets them in the background, as for a new game.
+        <template v-if="summary.images.in_file > 0">
+          GTT gets the images that new games still miss in the background.
+        </template>
+        <template v-else>
+          The file has no images. GTT gets them in the background, as for a new game.
+        </template>
       </li>
     </ul>
   </SummaryBox>

@@ -1,6 +1,6 @@
-import { flushPromises } from '@vue/test-utils'
+import { DOMWrapper, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ShortcutOutcome } from '../bindings'
+import type { ExportResult, ShortcutOutcome } from '../bindings'
 import { importedGame, importSummary, legacySummary } from '../transfer/fixtures'
 import { resetStores } from '../stores'
 import { mountApp } from '../test/app'
@@ -14,6 +14,14 @@ const EXPORT = 'Export… all data'
 const IMPORT = 'Import… from a GTT export file'
 const LEGACY = 'Import from Gameplay Time Tracker 2…'
 
+const exported = (overrides: Partial<ExportResult> = {}): ExportResult => ({
+  file_name: 'gtt-export-2026-12-22-143005.json',
+  running_sessions_left_out: 0,
+  images: 0,
+  images_left_out: 0,
+  ...overrides,
+})
+
 let app: Awaited<ReturnType<typeof mountApp>>
 
 async function open(): Promise<void> {
@@ -24,7 +32,7 @@ async function open(): Promise<void> {
 beforeEach(() => {
   resetCore()
   commands.settingsSet.mockResolvedValue(ok(null))
-  commands.transferExportViaPicker.mockResolvedValue(ok(false))
+  commands.transferExportViaPicker.mockResolvedValue(ok(null))
   commands.transferImportViaPicker.mockResolvedValue(ok(null))
   commands.legacyImportViaPicker.mockResolvedValue(ok(null))
 })
@@ -48,6 +56,16 @@ function section(): HTMLElement {
   const found = document.querySelector<HTMLElement>('[aria-labelledby="settings-data"]')
   if (!found) throw new Error('no Data section')
   return found
+}
+/** The "Include images" switch, by the text that names it. */
+function imagesSwitch(): DOMWrapper<HTMLInputElement> {
+  const found = [...section().querySelectorAll<HTMLInputElement>('[role="switch"]')].filter(
+    (input) =>
+      document.getElementById(input.getAttribute('aria-labelledby') ?? '')?.textContent ===
+      'Include images in the export',
+  )
+  if (found.length !== 1) throw new Error('no images switch')
+  return new DOMWrapper(found[0]!)
 }
 const dataText = (): string => text(section())
 
@@ -129,17 +147,58 @@ describe('the database backup toggle', () => {
 
 describe('export', () => {
   it('opens the picker through the core and says when the file is written', async () => {
-    commands.transferExportViaPicker.mockResolvedValue(ok(true))
+    commands.transferExportViaPicker.mockResolvedValue(ok(exported()))
     await open()
     await button(EXPORT).trigger('click')
     await flushPromises()
-    // The page sends nothing: no path, no name.
+    // The page sends no path and no name, only that images are not wanted.
     expect(commands.transferExportViaPicker).toHaveBeenCalledTimes(1)
-    expect(commands.transferExportViaPicker).toHaveBeenCalledWith()
-    expect(statuses()).toEqual(['Exported your data to the file that you chose.'])
+    expect(commands.transferExportViaPicker).toHaveBeenCalledWith(false)
+    expect(statuses()).toEqual(['Saved as gtt-export-2026-12-22-143005.json.'])
     expect(alerts()).toEqual([])
-    expect(dataText()).toContain('no images and no secrets')
+    expect(dataText()).toContain('The file has no secrets')
+    expect(dataText()).toContain('An export never overwrites a file')
     expect(dataText()).toContain('a session that is still running is left out')
+  })
+
+  it('exports with images only when the switch is on, and it is off each time the page opens', async () => {
+    commands.transferExportViaPicker.mockResolvedValue(
+      ok(
+        exported({
+          file_name: 'data (2).zip',
+          images: 12,
+          images_left_out: 1,
+          running_sessions_left_out: 2,
+        }),
+      ),
+    )
+    await open()
+    expect(imagesSwitch().element.checked).toBe(false)
+    expect(dataText()).toContain('about 2 to 6 MB for a game with a hero image')
+    await imagesSwitch().setValue(true)
+    await button(EXPORT).trigger('click')
+    await flushPromises()
+    expect(commands.transferExportViaPicker).toHaveBeenCalledWith(true)
+    const [status] = statuses()
+    expect(status).toContain('Saved as data (2).zip with 12 images.')
+    expect(status).toContain('1 image could not be read, so it is not in the file.')
+    expect(status).toContain('2 running sessions are not in the file.')
+    // Nothing stores it.
+    expect(commands.settingsSet).not.toHaveBeenCalled()
+    app.wrapper.unmount()
+    await open()
+    expect(imagesSwitch().element.checked).toBe(false)
+  })
+
+  it('shows the file name as text', async () => {
+    commands.transferExportViaPicker.mockResolvedValue(
+      ok(exported({ file_name: '<img src=x onerror=alert(1)>.json' })),
+    )
+    await open()
+    await button(EXPORT).trigger('click')
+    await flushPromises()
+    expect(section().querySelector('img')).toBeNull()
+    expect(statuses()).toEqual(['Saved as <img src=x onerror=alert(1)>.json.'])
   })
 
   it('shows nothing when the user cancels the save dialog', async () => {
@@ -175,7 +234,7 @@ describe('export', () => {
   })
 
   it('clears the last result when it starts again', async () => {
-    commands.transferExportViaPicker.mockResolvedValueOnce(ok(true))
+    commands.transferExportViaPicker.mockResolvedValueOnce(ok(exported()))
     await open()
     await button(EXPORT).trigger('click')
     await flushPromises()
@@ -202,7 +261,7 @@ describe('import of a GTT export', () => {
     const content = dataText()
     expect(content).toContain('Replace all my data')
     expect(content).toContain(
-      'Deletes every game with its sessions, launch configs and process matchers, every custom theme and the exported settings, then imports the file.',
+      'Deletes every game with its sessions, launch configs and process matchers, every custom theme and chart palette and the exported settings, then imports the file.',
     )
     expect(content).toContain('Before it changes anything, GTT asks you in a dialog')
     expect(content).toContain('makes a backup of its database first')
@@ -250,6 +309,7 @@ describe('import of a GTT export', () => {
       ['Process matchers', '1', '0', '0', '0'],
       ['Sessions', '2', '0', '0', '0'],
       ['Themes', '0', '0', '0', '0'],
+      ['Chart palettes', '0', '0', '0', '0'],
       ['Save backup settings', '0', '0', '0', '0'],
     ])
     // Launch configs ask on the first Play; snapshots are never in a file.
@@ -259,7 +319,7 @@ describe('import of a GTT export', () => {
     expect(content).toContain(
       'An export file holds the save backup settings, but never the snapshots themselves or the folder where GTT keeps them.',
     )
-    expect(content).toContain('Imported games come without images.')
+    expect(content).toContain('The file has no images.')
     expect(content).not.toContain('Deleted before the import')
     expect(alerts()).toEqual([])
   })
@@ -276,6 +336,7 @@ describe('import of a GTT export', () => {
             matchers: 7,
             sessions: 1,
             themes: 0,
+            palettes: 3,
             games_kept_for_backups: 0,
           },
         }),
@@ -287,7 +348,7 @@ describe('import of a GTT export', () => {
     await flushPromises()
     expect(statuses()).toEqual(['Your data was replaced with the contents of the file.'])
     expect(dataText()).toContain(
-      'Deleted before the import: 5 games, 1 session, 6 launch configs, 7 process matchers, 0 themes.',
+      'Deleted before the import: 5 games, 1 session, 6 launch configs, 7 process matchers, 0 themes, 3 chart palettes.',
     )
   })
 
@@ -480,8 +541,8 @@ describe('import of a GTT export', () => {
     [
       'transfer.unsupported_version',
       'The file uses export format version 2',
-      { found: 2, supported: 1 },
-      'This file was made by a newer version of GTT (export format version 2). This version reads up to version 1. Update GTT, then import the file again.',
+      { found: 2, supported: 3 },
+      'This file was made by an older test version of GTT. It has export format version 2, and this version reads only version 3.',
     ],
     [
       'transfer.session_running',
@@ -554,7 +615,7 @@ describe('import of a GTT export', () => {
     void button(EXPORT).trigger('click')
     await flushPromises()
     expect(commands.transferExportViaPicker).toHaveBeenCalledTimes(1)
-    pending.resolve(ok(false))
+    pending.resolve(ok(null))
     await flushPromises()
   })
 
@@ -970,7 +1031,7 @@ describe('import from Gameplay Time Tracker 2', () => {
     commands.legacyImportViaPicker.mockResolvedValue(
       fail('legacy.unsupported_version', 'not v2.0.0', { release_url: 'https://example.test/x' }),
     )
-    commands.linksOpen.mockResolvedValue(ok(true))
+    commands.linksOpen.mockResolvedValue(ok(exported()))
     await open()
     await button(LEGACY).trigger('click')
     await flushPromises()
@@ -983,7 +1044,7 @@ describe('import from Gameplay Time Tracker 2', () => {
   })
 
   it('opens the import guide with its link ID only', async () => {
-    commands.linksOpen.mockResolvedValue(ok(true))
+    commands.linksOpen.mockResolvedValue(ok(exported()))
     await open()
     await button('Read the import guide').trigger('click')
     await flushPromises()
@@ -1090,7 +1151,7 @@ describe('import from Gameplay Time Tracker 2', () => {
 
   it('replaces the last result when another action runs', async () => {
     commands.legacyImportViaPicker.mockResolvedValueOnce(done())
-    commands.transferExportViaPicker.mockResolvedValue(ok(true))
+    commands.transferExportViaPicker.mockResolvedValue(ok(exported()))
     await open()
     await button(LEGACY).trigger('click')
     await flushPromises()
@@ -1098,6 +1159,6 @@ describe('import from Gameplay Time Tracker 2', () => {
     await button(EXPORT).trigger('click')
     await flushPromises()
     expect(dataText()).not.toContain('finished')
-    expect(statuses()).toEqual(['Exported your data to the file that you chose.'])
+    expect(statuses()).toEqual(['Saved as gtt-export-2026-12-22-143005.json.'])
   })
 })

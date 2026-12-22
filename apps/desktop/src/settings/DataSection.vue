@@ -1,20 +1,44 @@
 <script setup lang="ts">
-import { nextTick, ref, useId } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 import LinkButton from '../components/LinkButton.vue'
 import ImportSummary from '../transfer/ImportSummary.vue'
 import LegacySummary from '../transfer/LegacySummary.vue'
 import { useTransfer } from '../transfer/useTransfer'
+import { count } from '../transfer/words'
 import DeletedGames from './DeletedGames.vue'
 import SettingToggle from './SettingToggle.vue'
 
 // Data (frontend.md § Settings page, desktop.md § Export, import and database backup): the database backup toggle,
-// the JSON export and import, and the import of Gameplay Time Tracker 2 data. Every file and folder comes from a
+// the export and import, and the import of Gameplay Time Tracker 2 data. Every file and folder comes from a
 // picker that Rust opens, and every import asks in a native dialog before it writes (ADR 0014, ADR 0024,
-// ADR 0027). The page sends no path and never confirms for the user. Text from a file is shown as text only.
+// ADR 0027, ADR 0101). The page sends no path and never confirms for the user. Text from a file is shown as text only.
 
-const { busy, mode, result, exportAll, importFile, importLegacy } = useTransfer()
+const { busy, mode, includeImages, result, exportAll, importFile, importLegacy } = useTransfer()
+
+/** What an export left out, after the name of its file. Empty when everything is in it. */
+const leftOut = computed(() => {
+  if (result.value?.kind !== 'exported') return []
+  const { images_left_out: images, running_sessions_left_out: running } = result.value.file
+  const lines: string[] = []
+  if (images > 0) {
+    lines.push(
+      `${count(images, 'image')} could not be read, so ${images === 1 ? 'it is' : 'they are'} not in the file.`,
+    )
+  }
+  if (running > 0) {
+    lines.push(
+      `${count(running, 'running session')} ${running === 1 ? 'is' : 'are'} not in the file.`,
+    )
+  }
+  return lines
+})
 const idBase = useId()
-const ids = { mode: `${idBase}-mode`, merge: `${idBase}-merge`, replace: `${idBase}-replace` }
+const ids = {
+  images: `${idBase}-images`,
+  mode: `${idBase}-mode`,
+  merge: `${idBase}-merge`,
+  replace: `${idBase}-replace`,
+}
 
 const exportButton = ref<HTMLButtonElement | null>(null)
 const importButton = ref<HTMLButtonElement | null>(null)
@@ -44,10 +68,12 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
     <div class="part" role="group" :aria-labelledby="`${idBase}-files`">
       <h3 :id="`${idBase}-files`">Export and import</h3>
       <p class="muted">
-        Export saves your games, sessions, launch configs, process matchers, custom themes and
-        settings in one file, with the paths of your programs. The file has no images and no
-        secrets, and a session that is still running is left out. Import reads such a file. Before
-        it changes anything, GTT asks you in a dialog, and it makes a backup of its database first.
+        Export saves your games, sessions, launch configs, process matchers, custom themes, chart
+        palettes and settings in one file, with the paths of your programs. The file has no secrets,
+        and a session that is still running is left out. An export never overwrites a file: when the
+        name is taken, the new file gets a number. Import reads such a file. Before it changes
+        anything, GTT asks you in a dialog, and it makes a backup of its database first. An import
+        with many images can take a few minutes.
       </p>
 
       <div role="radiogroup" :aria-labelledby="ids.mode">
@@ -66,8 +92,8 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
             <div class="row__main">
               <label class="modes__name" :for="ids.merge">Merge into my data</label>
               <p :id="`${ids.merge}-help`" class="muted">
-                Adds what is new, and updates the games and themes that are in both. Nothing is
-                deleted.
+                Adds what is new, and updates the games, themes and palettes that are in both. An
+                icon or hero image that a game has stays. Nothing is deleted.
               </p>
             </div>
           </li>
@@ -85,13 +111,30 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
               <label class="modes__name" :for="ids.replace">Replace all my data</label>
               <p :id="`${ids.replace}-help`" class="muted">
                 Deletes every game with its sessions, launch configs and process matchers, every
-                custom theme and the exported settings, then imports the file. It does not run while
-                a game is running.
+                custom theme and chart palette and the exported settings, then imports the file. It
+                does not run while a game is running.
               </p>
             </div>
           </li>
         </ul>
       </div>
+
+      <label class="switch-row">
+        <input
+          v-model="includeImages"
+          type="checkbox"
+          role="switch"
+          class="switch"
+          :disabled="busy"
+          :aria-labelledby="ids.images"
+          :aria-describedby="`${ids.images}-help`"
+        />
+        <span :id="ids.images">Include images in the export</span>
+        <span :id="`${ids.images}-help`" class="switch-row__hint">
+          Icons and hero images make the file much larger: about 2 to 6 MB for a game with a hero
+          image. The export is then a zip file.
+        </span>
+      </label>
 
       <div class="form-actions">
         <button
@@ -116,9 +159,15 @@ async function run(action: () => Promise<void>, button: HTMLButtonElement | null
         </button>
       </div>
 
-      <p v-if="result?.kind === 'exported'" class="notice" role="status">
-        Exported your data to the file that you chose.
-      </p>
+      <div v-if="result?.kind === 'exported'" class="notice" role="status">
+        <p>
+          Saved as <strong>{{ result.file.file_name }}</strong
+          ><template v-if="result.file.images > 0">
+            with {{ count(result.file.images, 'image') }}</template
+          >.
+        </p>
+        <p v-for="line in leftOut" :key="line">{{ line }}</p>
+      </div>
       <div
         v-else-if="result?.kind === 'failed' && result.part === 'transfer'"
         class="alert"

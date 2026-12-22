@@ -12,9 +12,13 @@
 //! soft-deleted game with its config and snapshots, and loses its `legacy_key` or `sgdb_id` when a
 //! game of the file has it. When the file has its ID, the file's row replaces it as for any game.
 //!
+//! **Images** ([ADR 0101] § 4). The plan only says which games of the file have images. Whether a
+//! merge writes or keeps one is decided when it is written, after the commit, under the game's lock.
+//!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 //! [ADR 0028]: ../../../../docs/decisions/0028-save-snapshots-and-restore.md
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+//! [ADR 0101]: ../../../../docs/decisions/0101-export-with-images-format-version-3.md
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -23,13 +27,13 @@ use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use super::check::{
-    At, Checked, CheckedBackupConfig, CheckedConfig, CheckedGame, CheckedMatcher, CheckedSession,
-    CheckedTheme, invalid_at,
+    At, Checked, CheckedBackupConfig, CheckedConfig, CheckedGame, CheckedMatcher, CheckedPalette,
+    CheckedSession, CheckedTheme, invalid_at,
 };
 use super::review::{Review, ReviewEntry};
 use super::{
-    DeletedCounts, DroppedConfig, ImportCounts, ImportKind, ImportMode, ImportSummary,
-    KeptForBackups, MAX_LISTED, SkipReason, SkippedEntry, ThemeRepair,
+    DeletedCounts, DroppedConfig, ImageSkipReason, ImportCounts, ImportKind, ImportMode,
+    ImportSummary, KeptForBackups, MAX_LISTED, SkipReason, SkippedEntry, ThemeRepair,
 };
 use crate::backups::BackupConfig;
 use crate::error::{CoreError, CoreResult};
@@ -37,8 +41,11 @@ use crate::games::{
     LaunchConfig, MAX_CMDLINE_MATCHERS, MAX_LAUNCH_CONFIGS_PER_GAME, MAX_MATCHERS_PER_GAME,
     validate,
 };
-use crate::ids::{GameId, LaunchConfigId, LocalUserId, MatcherId, SessionId, ThemeProfileId};
+use crate::ids::{
+    ChartPaletteId, GameId, LaunchConfigId, LocalUserId, MatcherId, SessionId, ThemeProfileId,
+};
 use crate::model::{LaunchKind, MatcherKind, Timestamp};
+use crate::palettes::{self, MAX_CUSTOM_PALETTES};
 use crate::sessions::{MANUAL_EARLIEST_START, MANUAL_MAX_DURATION_S};
 use crate::settings::{self, REGISTRY, STARTUP_LAUNCH_ON_LOGIN, SettingDef, SettingScope};
 use crate::themes::{self, DARK_ID, LIGHT_ID, MAX_CUSTOM_THEMES, MAX_THEME_NAME_CHARS};
@@ -56,6 +63,8 @@ pub(crate) struct Plan<'a> {
     pub(crate) kept_games: Vec<KeptForBackups>,
     pub(crate) game_inserts: Vec<&'a CheckedGame>,
     pub(crate) game_updates: Vec<&'a CheckedGame>,
+    /// The games of the file with images in it, without the games that are skipped.
+    pub(crate) games_with_images: Vec<&'a CheckedGame>,
     pub(crate) config_inserts: Vec<&'a CheckedConfig>,
     pub(crate) config_updates: Vec<&'a CheckedConfig>,
     /// The default config the file names for a game, when it differs from the database's.
@@ -69,6 +78,9 @@ pub(crate) struct Plan<'a> {
     /// With the name each gets: a number is added when another theme has the name.
     pub(crate) theme_inserts: Vec<(&'a CheckedTheme, String)>,
     pub(crate) theme_updates: Vec<(&'a CheckedTheme, String)>,
+    /// With names as for the themes.
+    pub(crate) palette_inserts: Vec<(&'a CheckedPalette, String)>,
+    pub(crate) palette_updates: Vec<(&'a CheckedPalette, String)>,
     /// Settings to write, in file order.
     pub(crate) settings: Vec<(&'static SettingDef, &'a Value)>,
     /// Every game whose row, configs, matchers or sessions the import changes.
@@ -140,6 +152,7 @@ impl Tally {
             ImportKind::Matcher => &mut self.summary.matchers,
             ImportKind::Session => &mut self.summary.sessions,
             ImportKind::Theme => &mut self.summary.themes,
+            ImportKind::Palette => &mut self.summary.palettes,
             ImportKind::BackupConfig => &mut self.summary.backup_configs,
         }
     }
@@ -209,12 +222,12 @@ pub(crate) fn session_bounds(
 }
 
 /// `name`, or `name (2)`, `name (3)`, … : the first whose [`themes::name_key`] is not in
-/// `taken`, cut to fit [`MAX_THEME_NAME_CHARS`].
-fn free_theme_name(taken: &HashMap<String, ThemeProfileId>, name: &str) -> String {
+/// `taken`, cut to fit [`MAX_THEME_NAME_CHARS`]. Chart palettes follow the same rules.
+fn free_name<Id>(taken: &HashMap<String, Id>, name: &str) -> String {
     if !taken.contains_key(&themes::name_key(name)) {
         return name.to_owned();
     }
-    // `taken` has at most MAX_CUSTOM_THEMES + MAX_THEMES + 2 names, so one of these is free.
+    // `taken` is finite, so one of these is free.
     (2..)
         .map(|n| {
             let suffix = format!(" ({n})");
@@ -263,6 +276,7 @@ pub(crate) async fn plan<'a>(
         kept_games: Vec::new(),
         game_inserts: Vec::new(),
         game_updates: Vec::new(),
+        games_with_images: Vec::new(),
         config_inserts: Vec::new(),
         config_updates: Vec::new(),
         defaults: Vec::new(),
@@ -271,6 +285,8 @@ pub(crate) async fn plan<'a>(
         backup_configs: Vec::new(),
         theme_inserts: Vec::new(),
         theme_updates: Vec::new(),
+        palette_inserts: Vec::new(),
+        palette_updates: Vec::new(),
         settings: Vec::new(),
         touched: BTreeSet::new(),
         review: Review::default(),
@@ -295,18 +311,22 @@ pub(crate) async fn plan<'a>(
         )
         .fetch_all(&mut *conn)
         .await?;
-        let (games, launch_configs, matchers, sessions, themes): (i64, i64, i64, i64, i64) =
-            sqlx::query_as(
+        let [games, launch_configs, matchers, sessions, themes, palettes] = {
+            let counts: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM game),
                         (SELECT count(*) FROM game_launch_config),
                         (SELECT count(*) FROM game_processes),
                         (SELECT count(*) FROM game_session),
                         (SELECT count(*) FROM theme_profile
+                         WHERE local_user_id = ?1 AND is_builtin = 0),
+                        (SELECT count(*) FROM chart_palette
                          WHERE local_user_id = ?1 AND is_builtin = 0)",
             )
             .bind(user)
             .fetch_one(&mut *conn)
             .await?;
+            <[i64; 6]>::from(counts)
+        };
         let as_u32 = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
         tally.summary.deleted = Some(DeletedCounts {
             games: as_u32(games),
@@ -314,6 +334,7 @@ pub(crate) async fn plan<'a>(
             matchers: as_u32(matchers),
             sessions: as_u32(sessions),
             themes: as_u32(themes),
+            palettes: as_u32(palettes),
             games_kept_for_backups: 0,
         });
     }
@@ -384,6 +405,20 @@ pub(crate) async fn plan<'a>(
         .map(|g| g.id)
         .filter(|id| !skipped_games.contains(id))
         .collect();
+    for game in &checked.games {
+        let images = game.images().count();
+        tally.summary.images.in_file += count(images);
+        if skipped_games.contains(&game.id) {
+            for (kind, _) in game.images() {
+                tally
+                    .summary
+                    .images
+                    .skip(game.id, kind, ImageSkipReason::GameSkipped);
+            }
+        } else if images > 0 {
+            plan.games_with_images.push(game);
+        }
+    }
     if replace {
         // A game with snapshots that the file does not have stays, soft-deleted; it gives up a
         // `legacy_key` or an SGDB ID that a game of the file claims.
@@ -752,7 +787,7 @@ pub(crate) async fn plan<'a>(
                 taken.remove(&key);
             }
         }
-        let name = free_theme_name(&taken, &theme.name);
+        let name = free_name(&taken, &theme.name);
         taken.insert(themes::name_key(&name), theme.id);
         for issue in &theme.issues {
             tally.summary.theme_repairs_total += 1;
@@ -785,6 +820,66 @@ pub(crate) async fn plan<'a>(
         return Err(invalid_at(
             At::top("themes"),
             "gives GTT more themes than the limit of 500",
+        ));
+    }
+
+    // Chart palettes, by the rules of the themes.
+    let db_palettes: Vec<(ChartPaletteId, String, bool, String)> = sqlx::query_as(
+        "SELECT id, name, is_builtin, colors FROM chart_palette WHERE local_user_id = ?1",
+    )
+    .bind(user)
+    .fetch_all(&mut *conn)
+    .await?;
+    let own: HashMap<ChartPaletteId, (&str, &str)> = db_palettes
+        .iter()
+        .filter(|(_, _, is_builtin, _)| !*is_builtin && !replace)
+        .map(|(id, name, _, colors)| (*id, (name.as_str(), colors.as_str())))
+        .collect();
+    let mut taken: HashMap<String, ChartPaletteId> = db_palettes
+        .iter()
+        .filter(|(id, _, is_builtin, _)| *is_builtin || own.contains_key(id))
+        .map(|(id, name, _, _)| (themes::name_key(name), *id))
+        .collect();
+    let mut own_count = own.len();
+    for palette in &checked.palettes {
+        if palettes::is_builtin_id(palette.id) {
+            tally.skip(
+                ImportKind::Palette,
+                palette.id.as_uuid(),
+                SkipReason::BuiltinPalette,
+            );
+            continue;
+        }
+        let existing = own.get(&palette.id);
+        if let Some((old_name, _)) = existing {
+            let key = themes::name_key(old_name);
+            if taken.get(&key) == Some(&palette.id) {
+                taken.remove(&key);
+            }
+        }
+        let name = free_name(&taken, &palette.name);
+        taken.insert(themes::name_key(&name), palette.id);
+        match existing {
+            Some((old_name, colors))
+                if *old_name == name && palettes::colors_text(&palette.colors)? == *colors =>
+            {
+                tally.summary.palettes.unchanged += 1;
+            }
+            Some(_) => {
+                tally.summary.palettes.changed += 1;
+                plan.palette_updates.push((palette, name));
+            }
+            None => {
+                own_count += 1;
+                tally.summary.palettes.new += 1;
+                plan.palette_inserts.push((palette, name));
+            }
+        }
+    }
+    if own_count > usize::try_from(MAX_CUSTOM_PALETTES).unwrap_or(usize::MAX) {
+        return Err(invalid_at(
+            At::top("palettes"),
+            "gives GTT more chart palettes than the limit of 200",
         ));
     }
 
@@ -899,14 +994,14 @@ mod tests {
     fn a_taken_theme_name_gets_a_number() {
         let id = ThemeProfileId::generate();
         let mut taken = HashMap::new();
-        assert_eq!(free_theme_name(&taken, "Night"), "Night");
+        assert_eq!(free_name(&taken, "Night"), "Night");
         taken.insert("night".to_owned(), id);
-        assert_eq!(free_theme_name(&taken, "NIGHT"), "NIGHT (2)");
+        assert_eq!(free_name(&taken, "NIGHT"), "NIGHT (2)");
         taken.insert("night (2)".to_owned(), id);
-        assert_eq!(free_theme_name(&taken, "Night"), "Night (3)");
+        assert_eq!(free_name(&taken, "Night"), "Night (3)");
         let long = "x".repeat(MAX_THEME_NAME_CHARS);
         taken.insert(long.clone(), id);
-        let free = free_theme_name(&taken, &long);
+        let free = free_name(&taken, &long);
         assert_eq!(free.chars().count(), MAX_THEME_NAME_CHARS);
         assert!(free.ends_with(" (2)"));
     }

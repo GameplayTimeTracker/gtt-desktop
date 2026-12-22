@@ -24,7 +24,7 @@ rebuilt from the stored state on the session, games, `cloud-sync-changed` and `p
 | `secrets`   | Named secrets (the SGDB API key, the cloud refresh token) in the OS credential store |
 | `palettes`  | Chart palettes: the built-in ones, the user's own and the one in use ([ADR 0099]) |
 | `stats`     | Playtime per local day, week or month and per game, all-time totals, and the check of a chart picture ([ADR 0022], [ADR 0098]) |
-| `transfer`  | JSON export and import, in merge and replace modes ([ADR 0024])               |
+| `transfer`  | Export and import of all data, in merge and replace modes ([ADR 0024], [ADR 0101]) |
 | `legacy`    | The importer for v2.0.0 data ([ADR 0027])                                     |
 | `db_backup` | Copies of the database on exit and before an import ([ADR 0026])              |
 | `backups`   | Save snapshots, restore, retention, blob garbage collection and the backups root ([ADR 0028], [ADR 0029], [ADR 0030]) |
@@ -159,8 +159,9 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   - `palettes_duplicate(id, name?)` and `palettes_update(id, { name?, colors? })` return the new or changed palette.
   - `palettes_delete(id)` deletes a palette of the user.
 - **Transfer** ([§ Export, import and database backup](#export-import-and-database-backup)).
-  - `transfer_export_via_picker()` returns `true` when the file is written, and `false` when the user cancels or
-    another native dialog is open.
+  - `transfer_export_via_picker(include_images)` returns `{ file_name, running_sessions_left_out, images,
+    images_left_out }` when the file is written, and `null` when the user cancels or another native dialog is open. The
+    name comes without its folder.
   - `transfer_import_via_picker(mode)` takes `mode` `merge` or `replace`. It returns
     `{ outcome: "imported", summary }`, `{ outcome: "declined" }` (the user did not approve), or `null` (the user
     cancelled, or another native dialog is open).
@@ -938,7 +939,7 @@ picked the image. The same statement that writes or removes an image path writes
 - When the best asset is the one that the game shows, and its file is there, the refresh downloads and writes nothing.
 - `assets_use_best` and `assets_sgdb_choose` leave the image and the pick as they were when they fail.
 - `games_get` says for each kind `{ picked, sgdb_asset_id }` (`icon_origin`, `hero_origin`).
-- Export and import do not carry these fields.
+- An export with images carries both fields, and an import restores them with the image ([ADR 0101] § 4).
 
 **Previews** ([ADR 0100]). The page shows images of SteamGridDB games that are not in the library, but the CSP allows no
 remote image. So the core makes a small PNG of each (an icon of at most 96 pixels on the longer side, a hero of 480) and
@@ -1266,11 +1267,11 @@ sequenceDiagram
     - `themes_export_via_picker(id)` first reads the theme (`theme.not_found` comes before any dialog), then opens a
       save dialog from Rust. The file name it offers is the theme's name made safe for file systems, plus
       `.gtt-theme.json`: characters that Windows refuses, control and invisible characters become `_`, leading and
-      trailing dots and spaces go, a Windows device name (`CON`, `NUL`, `COM1` …) gets a `_` in front, and the name
-      is cut to 200 bytes. After the pick, the shell takes the text from `export_document` and writes it to a new
-      file in the same folder, flushes it, and renames it over the chosen path, so a failure leaves no partial
-      file and keeps an existing file whole. It returns `true` when the file is written, and `false` when the user
-      cancels.
+      trailing dots and spaces go, a Windows device name (`CON`, `NUL`, `COM1` …) gets a `_` in front, and the name is
+      cut to 200 bytes. After the pick, the shell takes the text from `export_document` and writes it to a new file in
+      the same folder, flushes it, and renames it over the chosen path, so a failure leaves no partial file and keeps
+      an existing file whole. On Unix the file has mode `0600`. It returns `true` when the file is written, and
+      `false` when the user cancels.
     - Both commands share the one-picker-at-a-time guard of the game picker. A call while a picker is open returns
       `null` (`false` for the export) without a second dialog. The chosen path goes to the `debug` log at most.
 
@@ -1727,9 +1728,9 @@ as a soft-deleted game, with its config and snapshots ([ADR 0028]). Settings →
 
 ## Export, import and database backup
 
-The format, the limits and the merge and replace rules are in [ADR 0024], with version 2 and the import review in
-[ADR 0031]; the database backup is in [ADR 0026]. Both
-imports, the JSON import and the v2 import ([§ Legacy import](#legacy-import)), follow one order. Rust opens every
+The format, the limits and the merge and replace rules are in [ADR 0024], with the import review in [ADR 0031] and
+version 3, the images and the zip in [ADR 0101]; the database backup is in [ADR 0026]. Both imports, the import of an
+export file and the v2 import ([§ Legacy import](#legacy-import)), follow one order. Rust opens every
 picker and every dialog, and the page sends no path:
 
 ```mermaid
@@ -1738,7 +1739,7 @@ sequenceDiagram
     participant Shell
     participant Core
     participant User
-    Page->>Shell: import command (the JSON import sends its mode)
+    Page->>Shell: import command (for an export file with its mode)
     Shell->>User: native picker
     User-->>Shell: the file or folder
     Shell->>Core: the picked path
@@ -1749,56 +1750,75 @@ sequenceDiagram
     Shell-->>Core: approved or declined
     Core->>Core: pre-import database backup, stop if it fails
     Core->>Core: plan again and write, in one transaction
-    Core-->>Page: games-changed, settings-changed and theme-changed, as needed
+    Core-->>Page: games-changed, settings-changed, theme-changed and palettes-changed, as needed
+    Core->>Core: the images of an export with images, one at a time
     Shell-->>Page: the summary, or declined
 ```
 
 The v2 import asks one more question, on Windows only and only when v2's Startup shortcut exists, after it has
 written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", with **Delete** and **Keep**.
 
-- **Export** (`transfer_export_via_picker`) writes one JSON file with no images and no backup blobs. Rust opens the
-  save dialog:
+- **Export** (`transfer_export_via_picker(include_images)`) writes one JSON file, `gtt-export-<date>-<time>.json`, or
+  with images a zip of that JSON and the images, `gtt-export-<date>-<time>.zip`. The date and the time in the offered
+  name are local. Rust opens the save dialog. The JSON:
 
   ```jsonc
-  { "format": "gtt-export", "version": 2, "exported_at": 1765900800000, "app_version": "…",
+  { "format": "gtt-export", "version": 3, "exported_at": 1765900800000, "app_version": "…",
     "games": [...], "launch_configs": [...], "processes": [...], "sessions": [...],
-    "backup_configs": [...], "themes": [...], "settings": {...} }
+    "backup_configs": [...], "themes": [...], "palettes": [...], "settings": {...} }
   ```
 
   - IDs are UUID strings and timestamps are UTC epoch milliseconds, as in the database.
-  - Never exported: secrets, launch confirmations (`confirmed_hash`), image paths and `icon_source`, built-in themes,
-    running sessions, `startup.launch_on_login`, internal state (the backups root too), snapshots and blobs. Only
-    registry settings are exported.
+  - Never exported: secrets, launch confirmations (`confirmed_hash`), image paths and `icon_source`, built-in themes
+    and palettes, which ones are in use, running sessions, `startup.launch_on_login`, internal state (the backups root
+    too), snapshots and blobs. Only registry settings are exported.
   - `backup_configs` holds one entry for each game with a save backup config: the columns of `game_backup_config`
-    ([ADR 0031]), with the game's cloud backups toggle `cloud_sync` since D1. That field came without a version
-    bump: no build that writes version 2 was released ([ADR 0067]). The writer always writes version 2.
+    ([ADR 0031]), with the game's cloud backups toggle `cloud_sync` ([ADR 0067]).
+  - `icon` and `hero` of a game are `null`, or `{ picked, sgdb_asset_id }` when the image is in the zip. In a JSON file
+    both are always `null`.
+  - The zip holds `gtt-export.json`, and `images/<game id>/icon.png` and `hero.png` for the images that the games show.
+    The images are copied one at a time, with no database transaction open. One that cannot be read is left out and
+    counted.
   - Absolute paths are exported as they are.
-  - The file is written to a temporary file in the chosen folder and then renamed. On Unix the temporary file is
-    created with mode `0600`, whatever the umask, so the export (the whole library) is readable by the user only, like
-    the database backups. Theme exports (`themes_export_via_picker`) use the same writer and get the same mode.
-- **Versions.** A reader accepts every older version and refuses a newer one (`transfer.unsupported_version`). Within a
-  version, unknown fields are refused, so every new field bumps the version. Unknown setting keys are skipped and
-  listed. Version 1 (M3) had an empty `backup_configs`; version 2 (M4) fills it, and an M3 build refuses it.
+  - **An existing file is never overwritten**, also when the user chose one and the system's dialog asked to replace
+    it. The core writes a temporary file in the chosen folder and gives it the first free name (`… (2).json`) with an
+    operation that fails when the name is taken. It also gives the name the right ending ([ADR 0101] § 1).
+  - On Unix the file has mode `0600`, whatever the umask, so the export (the whole library) is readable by the user
+    only, like the database backups. A crash during an export can leave a `.gtt-export-….tmp` file, which can be
+    deleted.
+  - An export that an import would refuse for its size is not written (`transfer.export_too_large`).
+- **Versions.** A reader accepts version 3 only (`transfer.unsupported_version` for any other), because no build that
+  wrote an older one was released. Within a version, unknown fields are refused, so every new field bumps the version.
+  Unknown setting keys are skipped and listed.
+- **The zip reader** takes only what the export writes: these exact names, each once, stored or deflated, one entry
+  after the other with no other byte in the file. It counts the bytes that come out, and checks everything before the
+  review. It never unpacks to the disk, and no name in the zip is used as a path. The rules, and why the core has its
+  own reader, are in [ADR 0101] § 3.
 - **Import** (`transfer_import_via_picker(mode)`) reads a file from a native picker: a plain regular file of at most
-  32 MiB, with limits per kind. The picked path gets the typed-path text checks (on Windows no UNC or device path),
-  and a link, a junction or another reparse point is refused, never followed. The limits per kind also bound the
-  memory the reader uses ([ADR 0024] § Limits and validation). Every value gets the checks of the IPC command that
-  would create it: names, the typed-path checks for launch targets and matchers, the URI checks, the theme
-  validator, the settings registry, the session bounds of the cloud (with no session that ends after now), and for
-  save backup configs the checks of `backups_config_update` and the save path check
-  ([§ Local save backups](#local-save-backups)). A config whose save path fails is dropped and listed; the game
-  imports without it. Then the **native** import
-  review from Rust shows what the import would do, the core makes a pre-import database backup, and it imports in one
-  transaction.
+  32 MiB of JSON (a zip of at most 4 GiB), with limits per kind. The content says whether it is a zip, not the name.
+  The picked path gets the typed-path text checks (on Windows no UNC or device path), and a link, a junction or
+  another reparse point is refused, never followed. The limits per kind also bound the memory the reader uses
+  ([ADR 0024] § Limits and validation). Every value gets the checks of the IPC command that would create it: names, the
+  typed-path checks for launch targets and matchers, the URI checks, the theme validator, the settings registry, the
+  session bounds of the cloud (with no session that ends after now), and for save backup configs the checks of
+  `backups_config_update` and the save path check ([§ Local save backups](#local-save-backups)). A config whose save
+  path fails is dropped and listed; the game imports without it. Then the **native** import review from Rust shows
+  what the import would do, the core makes a pre-import database backup, and it imports in one transaction.
   - *merge*: rows are matched by id, and the file wins. A launch config that the file changes loses its launch
     confirmation; one that it leaves unchanged keeps it. Sessions that are already present are skipped, and so are
     sessions that overlap an existing session of the same game ([ADR 0025]); the summary lists both.
-  - *replace*: refused while a game runs. It deletes every game with its sessions, configs and matchers, every
-    custom theme and the exported settings, then imports. It keeps the local user, the built-in themes, the
-    secrets, `startup.launch_on_login` and internal state. The image folders of the deleted games are removed after
-    the commit.
-  - Imported launch configs are never confirmed, so their first Play asks ([ADR 0018]). Imported games have no
-    images; the asset pipeline gets them as for a new game.
+  - *replace*: refused while a game runs. It deletes every game with its sessions, configs and matchers, every custom
+    theme, every chart palette of the user and the exported settings, then imports. It keeps the local user, the
+    built-in themes, the secrets, `startup.launch_on_login` and internal state. The image folders of the deleted games
+    are removed after the commit.
+  - Imported launch configs are never confirmed, so their first Play asks ([ADR 0018]).
+  - **Images** ([ADR 0101] § 4). After the commit, the core writes the images of the zip one at a time, each decoded and
+    encoded again, under the game's lock. A merge keeps every image that a game shows and fills the gaps. A replace
+    writes every image of the file. A picture that cannot be used is skipped and listed. New games then get the
+    automatic choice for the kinds that they still miss, in the background. When GTT stops before the last image, the
+    data is complete, and importing the same file again with *merge* writes the missing images.
+  - Chart palettes merge by the rules of the themes: by ID, a taken name gets a number, built-in IDs are skipped, and
+    there are at most 200.
   - Save backup configs merge by `game_id`, and the file wins. A replace import keeps every game that has snapshots,
     as a soft-deleted game with its config and snapshots, and the review says how many ([ADR 0028]).
   - The core plans the import twice: once for the review, and again inside the write transaction, on the state it
@@ -1813,14 +1833,15 @@ written: "Delete the shortcut that starts Gameplay Time Tracker 2 at login?", wi
     the settings that changed and the setting keys that were skipped (at most 20 listed), the theme repairs (at most
     20 listed), and for replace what was deleted. It also counts the save backup configs (`backup_config` is a kind),
     lists the dropped ones with their reason (at most 100), and for replace counts the games kept for their backups
-    and lists those that lost their `legacy_key` or `sgdb_id`. An entry that the second plan skips because the
-    review did not show it has the reason `not_reviewed`.
+    and lists those that lost their `legacy_key` or `sgdb_id`. `images` has the number of images in the file, and how
+    many were written, kept and skipped, with the reasons (at most 100). An entry that the second plan skips because
+    the review did not show it has the reason `not_reviewed`.
   - Errors: `transfer.invalid_file` (details `{ array, index, field }`, never the value), `transfer.too_large`,
     `transfer.unsupported_version` (details `{ found, supported }`), `transfer.session_running` and
-    `transfer.backup_failed`. Nothing is written in any of these cases.
+    `transfer.backup_failed`. Nothing is written in any of these cases. For a broken zip rule, `field` is `zip`.
 - **Import review** ([ADR 0031]). An export file can come from someone else. Before an import writes anything, one
   native dialog from Rust shows:
-  - the counts, and the settings that change by their registry keys, as in M3
+  - the counts, how many images the file has, and the settings that change by their registry keys
   - **Programs that the import adds or changes (N)**: each executable launch config that the import adds or changes,
     with its arguments
   - **Addresses (URIs) that the import adds or changes (N)**: each URI, with its scheme
@@ -1919,3 +1940,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
 [ADR 0099]: ../decisions/0099-the-shared-chart-the-chart-palettes-and-the-chart-as-a-png.md
 [ADR 0100]: ../decisions/0100-sgdb-previews-the-image-cache-and-picked-images.md
+[ADR 0101]: ../decisions/0101-export-with-images-format-version-3.md

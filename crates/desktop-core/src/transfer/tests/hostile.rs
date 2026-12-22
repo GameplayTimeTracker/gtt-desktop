@@ -26,7 +26,7 @@ fn an_empty_file_passes() {
 fn text_that_is_no_complete_json_object_is_refused() {
     let text = serde_json::to_string(&with_game()).expect("json");
     for cut in [0, 1, text.len() / 2, text.len() - 1] {
-        let error = check::check(&text.as_bytes()[..cut], &context()).expect_err("truncated");
+        let error = checked_text(&text.as_bytes()[..cut]).expect_err("truncated");
         assert_eq!(error.code(), "transfer.invalid_file");
     }
     for bad in [
@@ -35,9 +35,9 @@ fn text_that_is_no_complete_json_object_is_refused() {
         b"\"gtt-export\"",
         b"\xff\xfe{}",
         b"\xef\xbb\xbf{\"format\":\"gtt-export\"}",
-        b"{\"format\":\"gtt-export\",\"version\":1",
+        b"{\"format\":\"gtt-export\",\"version\":3",
     ] {
-        let error = check::check(bad, &context()).expect_err("not a file");
+        let error = checked_text(bad).expect_err("not a file");
         assert_eq!(error.code(), "transfer.invalid_file", "{bad:?}");
     }
 }
@@ -59,38 +59,19 @@ fn the_format_and_the_version_are_checked_first() {
         assert_eq!(details(&error)["array"], "version");
     }
 
-    for (version, found) in [(json!(3), 3_u64), (json!(u64::MAX), u64::MAX)] {
+    // Only version 3 was ever released, and a newer file may hold anything: the version is refused
+    // before the rest is read.
+    for found in [1, 2, 4, u64::MAX] {
         let mut file = base();
-        file["version"] = version;
-        // A newer file may hold anything: the version is refused before the rest is read.
-        file["games"] = json!("a field that version 3 changed");
+        file["version"] = json!(found);
+        file["games"] = json!("a field that another version changed");
         file["brand_new_field"] = json!(true);
         let error = refused(&file);
         assert_eq!(error.code(), "transfer.unsupported_version");
-        assert_eq!(details(&error), json!({ "found": found, "supported": 2 }));
+        assert_eq!(details(&error), json!({ "found": found, "supported": 3 }));
         let message = error.to_string();
-        assert!(message.contains(&found.to_string()) && message.contains("Update GTT"));
+        assert!(message.contains(&found.to_string()) && message.contains("version 3"));
     }
-}
-
-/// The reader of an M3 build supports version 1 only: the same gate refuses a version 2 file
-/// (what this build writes) with `transfer.unsupported_version`, before anything else is read.
-#[test]
-fn an_m3_reader_refuses_a_version_2_file() {
-    let mut file = base();
-    file["version"] = json!(2);
-    file["backup_configs"] = json!([{ "game_id": uid(1), "save_path": "/games/saves" }]);
-    let text = serde_json::to_string(&file).expect("json");
-    let error = check::version_gate(&text, 1).expect_err("unsupported in M3");
-    assert_eq!(error.code(), "transfer.unsupported_version");
-    assert_eq!(details(&error), json!({ "found": 2, "supported": 1 }));
-    assert_eq!(check::version_gate(&text, 2).expect("this build"), 2);
-    file["version"] = json!(1);
-    let text = serde_json::to_string(&file).expect("json");
-    assert_eq!(
-        check::version_gate(&text, 1).expect("M3 reads version 1"),
-        1
-    );
 }
 
 #[test]
@@ -127,6 +108,7 @@ fn unknown_fields_are_refused_at_every_level() {
             "last_activity_at",
         ),
         ("themes", theme(5, "Night"), "is_builtin"),
+        ("palettes", palette(6, "Warm", "#102030"), "is_builtin"),
     ] {
         let mut file = with_game();
         let mut entry = entry;
@@ -598,7 +580,7 @@ fn settings_get_the_registrys_checks() {
         "\"settings\":{}",
         "\"settings\":{\"ui.layout\":\"compact\",\"ui.layout\":\"vertical\"}",
     );
-    let error = check::check(text.as_bytes(), &context()).expect_err("twice");
+    let error = checked_text(text.as_bytes()).expect_err("twice");
     assert_eq!(details(&error)["array"], "settings");
     // Unknown and excluded keys are skipped, whatever their value.
     let mut file = base();
@@ -642,6 +624,7 @@ fn counts_are_capped_before_the_entries_are_read() {
     for (array, max) in [
         ("games", MAX_GAMES),
         ("themes", MAX_THEMES),
+        ("palettes", MAX_PALETTES),
         ("sessions", MAX_SESSIONS),
     ] {
         let mut file = base();
@@ -658,6 +641,7 @@ fn every_cap_holds_while_the_file_is_read() {
     for (array, max) in [
         ("launch_configs", MAX_GAMES * 16),
         ("processes", MAX_GAMES * 32),
+        ("backup_configs", MAX_GAMES),
     ] {
         let mut file = base();
         file[array] = Value::Array(vec![json!(0); max + 1]);
@@ -671,12 +655,6 @@ fn every_cap_holds_while_the_file_is_read() {
     let error = refused(&file);
     assert_eq!(details(&error)["array"], "settings");
     assert!(error.to_string().contains("1000"));
-    // An array over its cap that is also damaged further on is still over its cap.
-    let text = serde_json::to_string(&base())
-        .expect("json")
-        .replace("\"backup_configs\":[]", "\"backup_configs\":[{}]");
-    let error = check::check(text.as_bytes(), &context()).expect_err("not empty");
-    assert!(error.to_string().contains("newer GTT"));
 }
 
 #[test]
@@ -700,7 +678,7 @@ fn a_setting_value_is_built_only_from_a_short_scalar() {
             "\"settings\":{}",
             &format!("\"settings\":{{\"{key}\":{deep}}}"),
         );
-        let result = check::check(text.as_bytes(), &context());
+        let result = checked_text(text.as_bytes());
         assert_eq!(result.is_err(), refused, "{key}");
         if let Ok(checked) = result {
             assert_eq!(checked.skipped_settings, vec!["zzz"]);
@@ -710,7 +688,7 @@ fn a_setting_value_is_built_only_from_a_short_scalar() {
     let text = serde_json::to_string(&base())
         .expect("json")
         .replace("\"sessions\":[]", &format!("\"sessions\":[{deep}]"));
-    let error = check::check(text.as_bytes(), &context()).expect_err("deep");
+    let error = checked_text(text.as_bytes()).expect_err("deep");
     assert_eq!(error.code(), "transfer.invalid_file");
 }
 

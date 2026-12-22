@@ -18,6 +18,7 @@ export function importSummary(overrides: Partial<ImportSummary> = {}): ImportSum
     matchers: { new: 1, changed: 0, unchanged: 0, skipped: 0 },
     sessions: { new: 2, changed: 0, unchanged: 0, skipped: 0 },
     themes: { ...none },
+    palettes: { ...none },
     backup_configs: { ...none },
     backup_configs_dropped: [],
     backup_configs_dropped_total: 0,
@@ -31,6 +32,7 @@ export function importSummary(overrides: Partial<ImportSummary> = {}): ImportSum
     theme_repairs: [],
     theme_repairs_total: 0,
     deleted: null,
+    images: { in_file: 0, written: 0, kept: 0, skipped: [], skipped_total: 0 },
     ...overrides,
   }
 }

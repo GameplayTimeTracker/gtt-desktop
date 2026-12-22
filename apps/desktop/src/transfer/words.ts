@@ -3,6 +3,7 @@
 // templates show it as interpolated text only.
 import type {
   ConfigDropReason,
+  ImageSkipReason,
   ImportKind,
   LegacySkipReason,
   NoSessionReason,
@@ -26,6 +27,7 @@ const KINDS: Record<ImportKind, readonly [one: string, many: string]> = {
   matcher: ['process matcher', 'process matchers'],
   session: ['session', 'sessions'],
   theme: ['theme', 'themes'],
+  palette: ['chart palette', 'chart palettes'],
   backup_config: ['save backup setting', 'save backup settings'],
 }
 
@@ -49,8 +51,17 @@ export const SKIP_REASONS: Record<SkipReason, string> = {
   longer_than_7_days: 'longer than 7 days',
   ends_in_future: 'the end is in the future',
   builtin_theme: 'the ID belongs to a built-in theme',
+  builtin_palette: 'the ID belongs to a built-in chart palette',
   not_reviewed:
     'it was not in the review that you approved, because your data changed while the review was open',
+}
+
+/** Why images of an export file were not imported. Each fits after "3 images skipped:". */
+export const IMAGE_SKIP_REASONS: Record<ImageSkipReason, string> = {
+  game_skipped: 'the game was skipped',
+  invalid_image: 'damaged, or not a picture that GTT can read',
+  unreadable: 'the file changed or could not be read any more during the import',
+  not_stored: 'GTT could not save it. The disk may be full',
 }
 
 /** Why a save backup setting of an import was left out. Each fits after "left out because". */

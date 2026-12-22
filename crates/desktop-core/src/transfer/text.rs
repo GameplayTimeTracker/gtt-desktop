@@ -1,7 +1,7 @@
 //! The text of the native import review ([ADR 0024] § Confirmation and backup, [ADR 0031] § The
 //! import review).
 //!
-//! The counts come first, in fixed words: no game, config or theme name. The settings that change
+//! The counts come first, in fixed words: no game, config, theme or palette name. The settings that change
 //! are named by their registry key (`data.backup_db_on_exit`): each key is looked up in the fixed
 //! registry and the registry's own text is shown, so a file can turn off a backup or slow
 //! tracking only in plain view. Their values and the skipped keys are not shown.
@@ -56,20 +56,21 @@ pub fn confirm_request(summary: &ImportSummary, review: &Review) -> ImportConfir
         }
         ImportMode::Replace => {
             lines.push(
-                "ALL games, sessions, launch configs, process matchers and custom themes are \
-                 deleted, and the settings in the file are reset. Then the file is imported in \
+                "ALL games, sessions, launch configs, process matchers, custom themes and chart \
+                 palettes are deleted, and the settings in the file are reset. Then the file is imported in \
                  their place."
                     .to_owned(),
             );
             if let Some(deleted) = &summary.deleted {
                 lines.push(format!(
                     "Deleted: {} games, {} sessions, {} launch configs, {} process matchers, {} \
-                     custom themes",
+                     custom themes, {} chart palettes",
                     deleted.games,
                     deleted.sessions,
                     deleted.launch_configs,
                     deleted.matchers,
-                    deleted.themes
+                    deleted.themes,
+                    deleted.palettes
                 ));
                 if deleted.games_kept_for_backups > 0 {
                     lines.push(format!(
@@ -88,6 +89,7 @@ pub fn confirm_request(summary: &ImportSummary, review: &Review) -> ImportConfir
     lines.push(counts_line("Process matchers", &summary.matchers, true));
     lines.push(counts_line("Sessions", &summary.sessions, false));
     lines.push(counts_line("Themes", &summary.themes, true));
+    lines.push(counts_line("Chart palettes", &summary.palettes, true));
     lines.push(counts_line(
         "Save backup settings",
         &summary.backup_configs,
@@ -97,6 +99,16 @@ pub fn confirm_request(summary: &ImportSummary, review: &Review) -> ImportConfir
         lines.push(format!(
             "Save backup settings left out, because their save folder is not allowed: {}",
             summary.backup_configs_dropped_total
+        ));
+    }
+    if summary.images.in_file > 0 {
+        lines.push(format!(
+            "Images in the file: {}{}",
+            summary.images.in_file,
+            match summary.mode {
+                ImportMode::Merge => ". An icon or a hero image that a game already has stays",
+                ImportMode::Replace => "",
+            }
         ));
     }
     // Registry keys only: a key the registry does not know is neither counted nor shown.

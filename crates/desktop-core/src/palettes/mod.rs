@@ -151,11 +151,31 @@ pub(crate) fn checked_colors(colors: &[String]) -> CoreResult<Vec<String>> {
         .collect()
 }
 
+/// Whether `id` is a built-in palette's, also when no row has it.
+pub(crate) fn is_builtin_id(id: ChartPaletteId) -> bool {
+    BUILTINS.position(id).is_some()
+}
+
 /// The text to store for checked colors: compact JSON.
-fn colors_text(colors: &[String]) -> CoreResult<String> {
+pub(crate) fn colors_text(colors: &[String]) -> CoreResult<String> {
     serde_json::to_string(colors).map_err(|e| CoreError::Internal {
         detail: e.to_string(),
     })
+}
+
+/// The palettes of the user without the built-in ones, the oldest first, for the export.
+pub(crate) async fn own_in(
+    conn: &mut SqliteConnection,
+    user: LocalUserId,
+) -> CoreResult<Vec<ChartPalette>> {
+    let rows: Vec<Row> = sqlx::query_as(concat!(
+        select_row!(),
+        " WHERE local_user_id = ?1 AND is_builtin = 0 ORDER BY created_at, id"
+    ))
+    .bind(user)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().map(Row::into_palette).collect())
 }
 
 /// Every palette name of the user, by [`name_key`], with its id.
@@ -389,7 +409,7 @@ impl Palettes {
     }
 
     /// Emits `palettes-changed` with the palette in use as it is now. Call it after the commit.
-    async fn emit_changed(&self) {
+    pub(crate) async fn emit_changed(&self) {
         match self.active().await {
             Ok(active) => self.events.emit(PalettesChanged {
                 active_id: active.palette.id,

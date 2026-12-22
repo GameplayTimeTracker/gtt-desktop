@@ -1,9 +1,11 @@
 // Settings → Data: export, import and the import of Gameplay Time Tracker 2 data (desktop.md § Export, import and
 // database backup). Each action is one command. The core opens the picker and asks for confirmation in a native
-// dialog; the page sends only the mode of a JSON import, never a path, and never confirms for the user.
+// dialog; the page sends only whether an export has images and the mode of an import, never a path, and never confirms
+// for the user.
 import { ref, shallowRef } from 'vue'
 import {
   commands,
+  type ExportResult,
   type ImportMode,
   type ImportSummary_Serialize as ImportSummary,
   type LegacySummary_Serialize as LegacySummary,
@@ -15,7 +17,7 @@ import { refreshAfterImport, runLegacyImport } from './run'
 
 /** What the section shows below the buttons. One result at a time: a new action clears the last one. */
 export type DataResult =
-  | { kind: 'exported' }
+  | { kind: 'exported'; file: ExportResult }
   | { kind: 'imported'; summary: ImportSummary }
   | { kind: 'legacy'; summary: LegacySummary; shortcut: ShortcutOutcome }
   | { kind: 'failed'; part: 'transfer' | 'legacy'; failure: Failure }
@@ -24,6 +26,8 @@ export function useTransfer() {
   /** True while a picker, a dialog or a write is open for any of the three actions. They do not run together. */
   const busy = ref(false)
   const mode = ref<ImportMode>('merge')
+  /** Off each time the page opens: an export with images can be large (ADR 0101). */
+  const includeImages = ref(false)
   const result = shallowRef<DataResult | null>(null)
 
   /** Runs `action` once at a time. `busy` is set before the first `await`, so a second click does nothing. */
@@ -38,11 +42,13 @@ export function useTransfer() {
     }
   }
 
-  const exportAll = (): Promise<void> =>
-    exclusive(async () => {
+  const exportAll = (): Promise<void> => {
+    const withImages = includeImages.value
+    return exclusive(async () => {
       try {
-        // `false`: the user closed the save dialog, which is no error.
-        return (await unwrap(commands.transferExportViaPicker())) ? { kind: 'exported' } : null
+        const file = await unwrap(commands.transferExportViaPicker(withImages))
+        // `null`: the user closed the save dialog, which is no error.
+        return file === null ? null : { kind: 'exported', file }
       } catch (thrown) {
         const message = describeExportError(toIpcError(thrown))
         return {
@@ -52,6 +58,7 @@ export function useTransfer() {
         }
       }
     })
+  }
 
   const importFile = (): Promise<void> => {
     const chosen = mode.value
@@ -79,5 +86,5 @@ export function useTransfer() {
       return run.kind === 'failed' ? { kind: 'failed', part: 'legacy', failure: run.failure } : null
     })
 
-  return { busy, mode, result, exportAll, importFile, importLegacy }
+  return { busy, mode, includeImages, result, exportAll, importFile, importLegacy }
 }

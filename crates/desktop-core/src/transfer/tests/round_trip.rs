@@ -120,6 +120,11 @@ async fn seed(core: &Core) -> (GameId, GameId) {
         .create("Night", &dark.document)
         .await
         .expect("theme");
+    let pastel = core.palettes().list().await.expect("palettes")[0].id;
+    core.palettes()
+        .duplicate(pastel, Some("Warm"))
+        .await
+        .expect("palette");
     let settings = core.settings();
     settings
         .set("ui.layout", json!("compact"))
@@ -136,7 +141,7 @@ async fn seed(core: &Core) -> (GameId, GameId) {
 async fn export_then_replace_gives_the_same_data() {
     let source = core().await;
     seed(&source).await;
-    let export = source.transfer().export().await.expect("export");
+    let export = export_text(&source).await;
 
     let target = core().await;
     insert_game(&target, game_id(500), "Something else").await;
@@ -145,7 +150,7 @@ async fn export_then_replace_gives_the_same_data() {
         .set("stats.week_start", json!("sunday"))
         .await
         .expect("set");
-    let file: Value = serde_json::from_str(&export.text).expect("json");
+    let file: Value = serde_json::from_str(&export).expect("json");
     let summary = imported(&target, &file, ImportMode::Replace).await;
     assert_eq!(summary.games.new, 2);
     assert_eq!(summary.sessions.new, 4);
@@ -186,8 +191,8 @@ async fn export_then_merge_into_the_same_core_changes_nothing() {
     let core = core().await;
     seed(&core).await;
     let before = snapshot(&core).await;
-    let export = core.transfer().export().await.expect("export");
-    let file: Value = serde_json::from_str(&export.text).expect("json");
+    let export = export_text(&core).await;
+    let file: Value = serde_json::from_str(&export).expect("json");
     let mut events = core.events().subscribe();
     let summary = imported(&core, &file, ImportMode::Merge).await;
     assert_eq!(summary.games.unchanged, 2);
@@ -243,10 +248,22 @@ async fn the_export_leaves_out_what_is_never_exported() {
         .await
         .expect("key");
 
-    let export = core.transfer().export().await.expect("export");
-    assert_eq!(export.running_sessions_left_out, 1);
-    assert!(export.file_name.starts_with("gtt-export-"));
-    let text = &export.text;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let result = core
+        .transfer()
+        .export_to(&dir.path().join("data"), false)
+        .await
+        .expect("export");
+    assert_eq!(
+        result,
+        ExportResult {
+            file_name: "data.json".to_owned(),
+            running_sessions_left_out: 1,
+            images: 0,
+            images_left_out: 0,
+        }
+    );
+    let text = &std::fs::read_to_string(dir.path().join("data.json")).expect("read");
     for absent in [
         key,
         "confirmed_hash",
@@ -281,7 +298,7 @@ async fn the_export_leaves_out_what_is_never_exported() {
     keys_sorted.sort_unstable();
     assert_eq!(keys_sorted, expected);
     assert_eq!(file["format"], "gtt-export");
-    assert_eq!(file["version"], 2);
+    assert_eq!(file["version"], 3);
     assert_eq!(file["backup_configs"], json!([]));
     let hades = file["games"]
         .as_array()
@@ -289,6 +306,7 @@ async fn the_export_leaves_out_what_is_never_exported() {
         .expect("Hades is in the file");
     assert_eq!(hades["legacy_key"], uid(77));
     assert_eq!(hades["sgdb_id"], 42);
+    assert_eq!(hades["icon"], Value::Null);
     assert_eq!(file["games"].as_array().map(Vec::len), Some(2));
     assert_eq!(file["themes"].as_array().map(Vec::len), Some(1));
     assert!(file["themes"][0]["document"].is_object());
@@ -308,8 +326,8 @@ async fn the_export_carries_the_update_setting_and_the_app_version() {
         .set("updates.check_on_start", json!(false))
         .await
         .expect("set");
-    let export = core.transfer().export().await.expect("export");
-    let file: Value = serde_json::from_str(&export.text).expect("json");
+    let export = export_text(&core).await;
+    let file: Value = serde_json::from_str(&export).expect("json");
     assert_eq!(file["settings"]["updates.check_on_start"], json!(false));
     assert_eq!(file["app_version"], json!(env!("CARGO_PKG_VERSION")));
 }

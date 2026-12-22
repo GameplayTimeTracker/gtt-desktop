@@ -325,6 +325,7 @@ impl Core {
             events.clone(),
             sessions.clone(),
             themes.clone(),
+            palettes.clone(),
             assets.clone(),
             db_backups.clone(),
             data_folder.clone(),

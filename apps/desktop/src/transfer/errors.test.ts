@@ -6,14 +6,18 @@ const error = (code: string, message = 'core text', details?: unknown) =>
   new IpcError({ code, message, details: details as never })
 
 describe('describeImportError', () => {
-  it('names both versions of an export that is too new', () => {
+  it.each([
+    [7, 'newer version', true],
+    [2, 'older test version', false],
+  ])('names both versions of an export of version %i', (found, words, update) => {
     const { message } = describeImportError(
-      error('transfer.unsupported_version', 'x', { found: 7, supported: 1 }),
+      error('transfer.unsupported_version', 'x', { found, supported: 3 }),
       'merge',
     )
-    expect(message).toContain('export format version 7')
-    expect(message).toContain('reads up to version 1')
-    expect(message).toContain('Update GTT')
+    expect(message).toContain(`export format version ${found}`)
+    expect(message).toContain('version 3.')
+    expect(message).toContain(words)
+    expect(message.includes('Update GTT')).toBe(update)
   })
 
   it.each([
@@ -33,7 +37,7 @@ describe('describeImportError', () => {
       'merge',
     )
     expect(message).toBe(
-      'This file was made by a newer version of GTT. Update GTT, then import the file again.',
+      'This file was made by another version of GTT, which this version cannot read.',
     )
   })
 
@@ -77,6 +81,19 @@ describe('describeExportError', () => {
   it('says that no file was written', () => {
     expect(describeExportError(error('internal.io', 'A file could not be written'))).toBe(
       'The export failed, and no file was written. A file could not be written',
+    )
+  })
+
+  it('says what is too large', () => {
+    expect(
+      describeExportError(
+        error(
+          'transfer.export_too_large',
+          'The export would be too large to import again: there are too many games',
+        ),
+      ),
+    ).toBe(
+      'No file was written. The export would be too large to import again: there are too many games.',
     )
   })
 })

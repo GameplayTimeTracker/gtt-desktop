@@ -3,7 +3,8 @@
 //!
 //! - Imported launch configs never get a `confirmed_hash`; an updated one loses it.
 //!   `target_key` is computed here, as `launch_configs_create` does.
-//! - Imported games get no image paths and no `icon_source`; an updated game keeps its own.
+//! - Imported games get no image paths and no `icon_source`; an updated game keeps its own. The
+//!   images of the file come after the commit (`super::images`).
 //! - Imported sessions get `last_activity_at = ended_at`, and belong to the local user.
 //! - The sync outbox: an import queues no upsert and no resolve. A replace writes the tombstones
 //!   of the sessions it deletes and the file does not bring back ([ADR 0047]).
@@ -22,8 +23,9 @@ use super::ImportMode;
 use super::plan::Plan;
 use crate::error::CoreResult;
 use crate::games::validate;
-use crate::ids::{LocalUserId, SessionId, ThemeProfileId};
+use crate::ids::{ChartPaletteId, LocalUserId, SessionId, ThemeProfileId};
 use crate::model::{LaunchKind, Timestamp};
+use crate::palettes;
 use crate::settings::{REGISTRY, STARTUP_LAUNCH_ON_LOGIN, SettingScope};
 use crate::themes;
 
@@ -35,7 +37,7 @@ fn target_key(kind: LaunchKind, target: &str) -> Option<String> {
 }
 
 /// Deletes what a replace import replaces: every game with its sessions, launch configs,
-/// matchers and backup config, every custom theme of the user, and the rows of the exported
+/// matchers and backup config, every custom theme and chart palette of the user, and the rows of the exported
 /// settings. Keeps the local user, the built-in themes, `startup.launch_on_login`, the internal
 /// state and the secrets (which are not in the database). Returns the IDs of the deleted
 /// sessions.
@@ -93,6 +95,11 @@ async fn delete_for_replace(
         .bind(user)
         .execute(&mut *conn)
         .await?;
+    // As for the themes: the default palette, if the one in use was one of these.
+    sqlx::query("DELETE FROM chart_palette WHERE local_user_id = ?1 AND is_builtin = 0")
+        .bind(user)
+        .execute(&mut *conn)
+        .await?;
     for def in REGISTRY
         .iter()
         .filter(|def| def.key != STARTUP_LAUNCH_ON_LOGIN.key())
@@ -124,12 +131,15 @@ pub(crate) async fn apply(
     plan: &Plan<'_>,
     now: Timestamp,
 ) -> CoreResult<()> {
-    let pinned_before: Option<ThemeProfileId> =
-        sqlx::query_scalar("SELECT active_theme_profile_id FROM local_users WHERE id = ?1")
-            .bind(user)
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
+    let (pinned_before, palette_before): (Option<ThemeProfileId>, Option<ChartPaletteId>) =
+        sqlx::query_as(
+            "SELECT active_theme_profile_id, active_chart_palette_id FROM local_users
+             WHERE id = ?1",
+        )
+        .bind(user)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or_default();
     let replaced_sessions = if plan.mode == ImportMode::Replace {
         delete_for_replace(conn, user, plan, now).await?
     } else {
@@ -392,6 +402,51 @@ pub(crate) async fn apply(
     {
         sqlx::query("UPDATE local_users SET active_theme_profile_id = ?1 WHERE id = ?2")
             .bind(pinned)
+            .bind(user)
+            .execute(&mut *conn)
+            .await?;
+    }
+
+    // Chart palettes, in the same order and for the same reasons.
+    for (palette, name) in &plan.palette_updates {
+        sqlx::query(
+            "UPDATE chart_palette
+             SET name = ?2, colors = ?3, updated_at = max(?4, updated_at + 1)
+             WHERE id = ?1 AND local_user_id = ?5 AND is_builtin = 0",
+        )
+        .bind(palette.id)
+        .bind(name)
+        .bind(palettes::colors_text(&palette.colors)?)
+        .bind(now)
+        .bind(user)
+        .execute(&mut *conn)
+        .await?;
+    }
+    for (palette, name) in &plan.palette_inserts {
+        sqlx::query(
+            "INSERT INTO chart_palette (id, local_user_id, name, is_builtin, colors, created_at,
+                                        updated_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
+        )
+        .bind(palette.id)
+        .bind(user)
+        .bind(name)
+        .bind(palettes::colors_text(&palette.colors)?)
+        .bind(palette.created_at)
+        .bind(palette.updated_at)
+        .execute(&mut *conn)
+        .await?;
+    }
+    // Replace: a palette in use that the file brings back stays in use.
+    if plan.mode == ImportMode::Replace
+        && let Some(active) = palette_before
+        && plan
+            .palette_inserts
+            .iter()
+            .any(|(palette, _)| palette.id == active)
+    {
+        sqlx::query("UPDATE local_users SET active_chart_palette_id = ?1 WHERE id = ?2")
+            .bind(active)
             .bind(user)
             .execute(&mut *conn)
             .await?;

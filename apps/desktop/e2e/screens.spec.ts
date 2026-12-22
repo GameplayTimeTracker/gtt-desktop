@@ -81,12 +81,31 @@ async function openPalettes(page: Page, scheme: Scheme): Promise<string[]> {
   return errors
 }
 
-/** Only the palette section: the rest of the long page is in the picture of Settings. */
-async function shootSection(page: Page, errors: string[], name: string): Promise<void> {
+async function openData(page: Page, scheme: Scheme): Promise<string[]> {
+  // High enough for the whole section, so that the bar of links does not cover a part of it.
+  await page.setViewportSize({ width: 1024, height: 2200 })
+  const errors = await openApp(page, scheme)
+  await link(page, 'Settings')
+  await page.getByRole('heading', { name: 'Export and import' }).waitFor()
+  return errors
+}
+
+const PALETTES = '#nav-settings-palettes'
+const DATA = '[aria-labelledby="settings-data"]'
+
+/** Only one section: the rest of the long page is in the picture of Settings. */
+async function shootSection(
+  page: Page,
+  errors: string[],
+  name: string,
+  selector = PALETTES,
+): Promise<void> {
   await page.evaluate(async () => {
     await document.fonts.ready
   })
-  const section = page.locator('#nav-settings-palettes')
+  // Away from the button that was clicked, which looks different under the pointer.
+  await page.mouse.move(0, 0)
+  const section = page.locator(selector)
   if (COMPARE) await expect(section).toHaveScreenshot(`${name}.png`)
   expect(errors).toEqual([])
 }
@@ -230,6 +249,21 @@ for (const scheme of ['dark', 'light'] as const) {
       await page.getByRole('button', { name: 'Delete “Harbor”' }).click()
       await page.getByRole('dialog').waitFor()
       await shoot(page, errors, `${scheme}/settings-palette-delete`, false)
+    })
+
+    test('settings, the result of an export with images', async ({ page }) => {
+      const errors = await openData(page, scheme)
+      await page.getByRole('switch', { name: 'Include images' }).check()
+      await page.getByRole('button', { name: 'Export… all data' }).click()
+      await expect(page.getByText('gtt-export-2026-12-19-143005 (2).zip')).toBeVisible()
+      await shootSection(page, errors, `${scheme}/settings-export-images`, DATA)
+    })
+
+    test('settings, the summary of an import with images', async ({ page }) => {
+      const errors = await openData(page, scheme)
+      await page.getByRole('button', { name: 'Import… from a GTT export file' }).click()
+      await page.getByRole('heading', { name: 'Import finished' }).waitFor()
+      await shootSection(page, errors, `${scheme}/settings-import-images`, DATA)
     })
 
     test('stats, no playtime', async ({ page }) => {

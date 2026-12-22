@@ -2,11 +2,11 @@
 //! validation).
 //!
 //! 1. The reader takes at most [`MAX_FILE_BYTES`] + 1 bytes from a regular file, so a huge file
-//!    or an endless stream costs no more than that, and is refused before anything is parsed.
-//! 2. A first pass reads only `format` and `version`. A newer version is refused with
-//!    `transfer.unsupported_version`. Version 1 is read as version 2 with an empty
-//!    `backup_configs` ([ADR 0031]).
-//! 3. The version's reader checks the top level and the counts, then each entry: unknown fields
+//!    or an endless stream costs no more than that, and is refused before anything is parsed. A
+//!    file that starts as a zip does goes through [`Archive::open`], which reads its JSON.
+//! 2. A first pass reads only `format` and `version`. Any version but [`VERSION`] is refused with
+//!    `transfer.unsupported_version` ([ADR 0101]).
+//! 3. The reader checks the top level and the counts, then each entry: unknown fields
 //!    are refused, and every value gets the check of the IPC command that would create it. Each
 //!    entry stays a slice of the file until it is parsed, and an array stops at its cap + 1, so
 //!    the counts bound memory as well ([`format::Entries`], [`format::Settings`]).
@@ -19,11 +19,16 @@
 //! file. Its save path gets the typed-path checks and the save path check, on the text only: a
 //! path that fails drops the config, which is listed, and the file is still imported.
 //!
+//! The images of the zip and the `icon` and `hero` fields of the games must name each other
+//! exactly ([`check_images`]). What is in an image is looked at when it is imported.
+//!
 //! [ADR 0024]: ../../../../docs/decisions/0024-export-format-and-import-safety-in-m3.md
 //! [ADR 0031]: ../../../../docs/decisions/0031-export-format-version-2-and-the-import-review.md
+//! [ADR 0101]: ../../../../docs/decisions/0101-export-with-images-format-version-3.md
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -31,26 +36,32 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
+use super::archive::{Archive, LIMITS};
 use super::format::{
-    self, BackupConfigV2, FORMAT, GameV1, Header, LaunchConfigV1, MAX_BACKUP_CONFIGS, ProcessV1,
-    RawFile, Record, SessionV1, TOP_FIELDS, ThemeV1, VERSION,
+    self, BackupConfigRecord, FORMAT, GameRecord, Header, ImageRecord, LaunchConfigRecord,
+    MAX_BACKUP_CONFIGS, PaletteRecord, ProcessRecord, RawFile, Record, SessionRecord, TOP_FIELDS,
+    ThemeRecord, VERSION,
 };
 use super::review::{ConfigDropReason, check_imported_save_path};
+use crate::assets::ImageKind;
 use crate::backups::save_path::SavePathContext;
 use crate::backups::{BackupConfig, BackupConfigPatch};
 use crate::error::{CoreError, CoreResult};
 use crate::games::validate::{self, Platform};
-use crate::ids::{GameId, LaunchConfigId, MatcherId, SessionId, ThemeProfileId};
+use crate::ids::{ChartPaletteId, GameId, LaunchConfigId, MatcherId, SessionId, ThemeProfileId};
 use crate::model::{LaunchKind, MatcherKind, SessionSource, Timestamp, Visibility};
+use crate::palettes::{self, MAX_CUSTOM_PALETTES};
 use crate::settings::{self, STARTUP_LAUNCH_ON_LOGIN, SettingDef};
-use crate::themes::{self, ThemeIssue};
+use crate::themes::{self, MAX_CUSTOM_THEMES, ThemeIssue};
 
-/// The largest file the import reads: 32 MiB.
+/// The largest JSON the import reads, alone or in a zip: 32 MiB.
 pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// The most games in one file.
 pub const MAX_GAMES: usize = 5_000;
-/// The most themes in one file.
-pub const MAX_THEMES: usize = 200;
+/// The most themes in one file: the most that a user can have.
+pub const MAX_THEMES: usize = MAX_CUSTOM_THEMES as usize;
+/// The most chart palettes in one file: the most that a user can have.
+pub const MAX_PALETTES: usize = MAX_CUSTOM_PALETTES as usize;
 /// The most sessions in one file.
 pub const MAX_SESSIONS: usize = 1_000_000;
 /// The most launch configs in one file: every game at its own cap.
@@ -164,22 +175,32 @@ pub fn read_limited(reader: impl Read, max: u64) -> CoreResult<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Reads an export file the user picked. Blocking.
+/// An export file, read and checked as a container: its JSON, and the zip that its images are read
+/// from later.
+#[derive(Debug)]
+pub(super) struct Source {
+    pub(super) json: Vec<u8>,
+    /// `None` for a JSON file.
+    pub(super) archive: Option<Archive>,
+}
+
+/// Opens and reads an export file the user picked. Blocking.
 ///
 /// The path gets the typed-path text checks first ([ADR 0014]): absolute, and on Windows no UNC
 /// or device path, so GTT never connects to a host to look at it. Then anything that is not a
 /// plain regular file is refused before it is opened: a link or (on Windows) a reparse point,
 /// which could point at a network share, and a FIFO or a device, which would block or never end.
 /// The file is opened without following a link and without blocking (the helpers of the v2
-/// importer), checked again on the handle, and at most [`MAX_FILE_BYTES`] + 1 bytes are read.
+/// importer), checked again on the handle, and everything is read through that handle.
 ///
 /// # Errors
 ///
 /// `transfer.invalid_file` (field `file`) for a path that fails the text checks or for something
-/// that is not a plain regular file, `transfer.too_large`, or `internal.io`.
+/// that is not a plain regular file, `transfer.too_large`, `internal.io`, or an error of
+/// [`Archive::open`].
 ///
 /// [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
-pub(crate) fn read_file(path: &Path) -> CoreResult<Vec<u8>> {
+pub(super) fn read_file(path: &Path) -> CoreResult<Source> {
     use crate::legacy::files::{
         is_link_error, is_plain_file, is_plain_file_handle, open_no_follow,
     };
@@ -200,13 +221,32 @@ pub(crate) fn read_file(path: &Path) -> CoreResult<Vec<u8>> {
     if !is_plain_file_handle(&file)? {
         return Err(not_a_file());
     }
-    let metadata = file.metadata()?;
-    if metadata.len() > MAX_FILE_BYTES {
+    read_source(file)
+}
+
+/// Reads an open file. Its first bytes say whether it is a zip, never its name: no JSON starts
+/// with `PK`.
+pub(super) fn read_source(mut file: File) -> CoreResult<Source> {
+    file.rewind()?;
+    let mut start = Vec::with_capacity(2);
+    (&mut file).take(2).read_to_end(&mut start)?;
+    file.rewind()?;
+    if start == b"PK" {
+        let (archive, json) = Archive::open(file, LIMITS)?;
+        return Ok(Source {
+            json,
+            archive: Some(archive),
+        });
+    }
+    if file.metadata()?.len() > MAX_FILE_BYTES {
         return Err(CoreError::TransferTooLarge {
             max_mib: MAX_FILE_BYTES / (1024 * 1024),
         });
     }
-    read_limited(file, MAX_FILE_BYTES)
+    Ok(Source {
+        json: read_limited(file, MAX_FILE_BYTES)?,
+        archive: None,
+    })
 }
 
 /// The typed-path text checks on a picked path, as `platform` has them: `transfer.invalid_file`
@@ -235,6 +275,24 @@ pub(crate) struct CheckedGame {
     pub(crate) is_deleted: bool,
     pub(crate) created_at: Timestamp,
     pub(crate) updated_at: Option<Timestamp>,
+    pub(crate) icon: Option<CheckedImage>,
+    pub(crate) hero: Option<CheckedImage>,
+}
+
+impl CheckedGame {
+    /// The images of the game that the zip holds, the icon first.
+    pub(crate) fn images(&self) -> impl Iterator<Item = (ImageKind, CheckedImage)> + use<> {
+        [(ImageKind::Icon, self.icon), (ImageKind::Hero, self.hero)]
+            .into_iter()
+            .filter_map(|(kind, image)| Some((kind, image?)))
+    }
+}
+
+/// What the file says about an image in its zip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CheckedImage {
+    pub(crate) picked: bool,
+    pub(crate) sgdb_asset_id: Option<i64>,
 }
 
 /// A launch config of the file, checked: the values as `launch_configs_create` would store them.
@@ -291,6 +349,16 @@ pub(crate) struct CheckedTheme {
     pub(crate) updated_at: Option<Timestamp>,
 }
 
+/// A chart palette of the file, checked: the name and the colors as `palettes_update` stores them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckedPalette {
+    pub(crate) id: ChartPaletteId,
+    pub(crate) name: String,
+    pub(crate) colors: Vec<String>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) updated_at: Timestamp,
+}
+
 /// A backup config of the file, checked: the values as `backups_config_update` would store
 /// them, with a save path that passed the save path check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,6 +386,7 @@ pub(crate) struct Checked {
     pub(crate) backup_configs: Vec<CheckedBackupConfig>,
     pub(crate) dropped_backup_configs: Vec<DroppedBackupConfig>,
     pub(crate) themes: Vec<CheckedTheme>,
+    pub(crate) palettes: Vec<CheckedPalette>,
     /// Registry settings to set, in file order.
     pub(crate) settings: Vec<(&'static SettingDef, Value)>,
     /// Keys that are skipped: unknown to this version, internal, or `startup.launch_on_login`.
@@ -326,29 +395,49 @@ pub(crate) struct Checked {
 }
 
 /// Checks the bytes of an export file: see the module docs. `context` is the context of the
-/// save path check.
+/// save path check, and `images` the images that the zip holds.
 ///
 /// # Errors
 ///
 /// `transfer.invalid_file` or `transfer.unsupported_version`.
-pub(crate) fn check(bytes: &[u8], context: &SavePathContext) -> CoreResult<Checked> {
+pub(crate) fn check(
+    bytes: &[u8],
+    context: &SavePathContext,
+    images: impl Iterator<Item = (GameId, ImageKind)>,
+) -> CoreResult<Checked> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| invalid_file("The file is not a GTT export: it is not UTF-8 text"))?;
-    match version_gate(text, VERSION)? {
-        // Version 1 is version 2 with an empty `backup_configs`: its reader caps it at 0.
-        1 => check_file::<0>(text, 1, context),
-        _ => check_file::<MAX_BACKUP_CONFIGS>(text, 2, context),
+    version_gate(text)?;
+    let checked = check_file(text, context)?;
+    check_images(&checked.games, images.collect())?;
+    Ok(checked)
+}
+
+/// The images of the zip and the image fields of the games must name each other exactly. A JSON
+/// file has no images, so every field must be `null`.
+fn check_images(games: &[CheckedGame], mut images: HashSet<(GameId, ImageKind)>) -> CoreResult<()> {
+    for game in games {
+        for (kind, _) in game.images() {
+            if !images.remove(&(game.id, kind)) {
+                return Err(invalid_at(
+                    At::entry("games", game.index).field(kind.as_str()),
+                    "names an image that is not in the file",
+                ));
+            }
+        }
+    }
+    if images.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid_file(
+            "The file cannot be imported: it has an image that no game in it names",
+        ))
     }
 }
 
-/// The first look at a file: its `format` and its `version`. Returns the version, or refuses a
-/// version newer than `supported` with `transfer.unsupported_version` before anything else of
-/// the file is read. A build reads every version up to its own.
-///
-/// # Errors
-///
-/// `transfer.invalid_file` or `transfer.unsupported_version`.
-pub(crate) fn version_gate(text: &str, supported: u64) -> CoreResult<u64> {
+/// The first look at a file: its `format` and its `version`. Any version but [`VERSION`] is refused
+/// with `transfer.unsupported_version` before anything else of the file is read.
+fn version_gate(text: &str) -> CoreResult<()> {
     let header: Header = serde_json::from_str(text).map_err(|_| {
         invalid_file("The file is not a GTT export: it is not a complete JSON object")
     })?;
@@ -364,13 +453,13 @@ pub(crate) fn version_gate(text: &str, supported: u64) -> CoreResult<u64> {
         .and_then(Value::as_u64)
         .filter(|v| *v > 0)
         .ok_or_else(|| invalid_at(At::top("version"), "is missing or not a version number"))?;
-    if version > supported {
+    if version != VERSION {
         return Err(CoreError::TransferUnsupportedVersion {
             found: version,
-            supported,
+            supported: VERSION,
         });
     }
-    Ok(version)
+    Ok(())
 }
 
 /// Parses each entry of an array as its record, with the location of the first failure.
@@ -409,8 +498,8 @@ fn locate<T: Record>(at: At<'_>, raw: &RawValue) -> CoreError {
     invalid_at(at, "is not valid (a field may appear twice)")
 }
 
-/// The error for a top level of a file of `version` that did not parse.
-fn locate_top(text: &str, version: u64) -> CoreError {
+/// The error for a top level that did not parse.
+fn locate_top(text: &str) -> CoreError {
     let Ok(map) = serde_json::from_str::<BTreeMap<String, &RawValue>>(text) else {
         return invalid_file("The file is not a GTT export: it is not a complete JSON object");
     };
@@ -427,7 +516,7 @@ fn locate_top(text: &str, version: u64) -> CoreError {
     for field in TOP_FIELDS {
         match map.get(*field) {
             None => return invalid_at(At::top(field), "is missing"),
-            Some(value) if over_cap(field, value, version) => return too_many(field, version),
+            Some(value) if over_cap(field, value) => return too_many(field),
             Some(value) if !format::top_field_parses(field, value.get()) => {
                 return invalid_at(At::top(field), "has the wrong type or form");
             }
@@ -449,38 +538,32 @@ fn optional_timestamp(at: At<'_>, value: Option<Timestamp>) -> CoreResult<()> {
     value.map_or(Ok(()), |value| timestamp(at, value))
 }
 
-/// The most entries of a top-level array or of `settings`, in a file of `version`.
-const fn cap(field: &str, version: u64) -> Option<usize> {
+/// The most entries of a top-level array or of `settings`.
+const fn cap(field: &str) -> Option<usize> {
     Some(match field.as_bytes() {
         b"games" => MAX_GAMES,
         b"launch_configs" => MAX_LAUNCH_CONFIGS,
         b"processes" => MAX_PROCESSES,
         b"sessions" => MAX_SESSIONS,
-        b"backup_configs" if version == 1 => 0,
         b"backup_configs" => MAX_BACKUP_CONFIGS,
         b"themes" => MAX_THEMES,
+        b"palettes" => MAX_PALETTES,
         b"settings" => MAX_SETTING_KEYS,
         _ => return None,
     })
 }
 
 /// Whether the top-level field has more entries than its cap. Counted without keeping any.
-fn over_cap(field: &str, raw: &RawValue, version: u64) -> bool {
-    cap(field, version).is_some_and(|max| format::has_more_than(raw.get().as_bytes(), max))
+fn over_cap(field: &str, raw: &RawValue) -> bool {
+    cap(field).is_some_and(|max| format::has_more_than(raw.get().as_bytes(), max))
 }
 
 /// The error for a top-level field over its cap.
-fn too_many(field: &'static str, version: u64) -> CoreError {
-    match cap(field, version) {
-        Some(0) => invalid_at(
-            At::top(field),
-            "must be empty in version 1: the file needs a newer GTT",
-        ),
-        max => invalid_at(
-            At::top(field),
-            &format!("has more than {} entries", max.unwrap_or_default()),
-        ),
-    }
+fn too_many(field: &'static str) -> CoreError {
+    invalid_at(
+        At::top(field),
+        &format!("has more than {} entries", cap(field).unwrap_or_default()),
+    )
 }
 
 /// Refuses an ID that an earlier entry of the same array has.
@@ -498,22 +581,17 @@ fn checked<T>(at: At<'_>, result: CoreResult<T>) -> CoreResult<T> {
     result.map_err(|_| invalid_at(at, "is not allowed"))
 }
 
-/// Reads a file of `version` (1 or 2), whose `backup_configs` has at most `BACKUP_MAX` entries.
-fn check_file<const BACKUP_MAX: usize>(
-    text: &str,
-    version: u64,
-    context: &SavePathContext,
-) -> CoreResult<Checked> {
-    let raw: RawFile<'_, BACKUP_MAX> =
-        serde_json::from_str(text).map_err(|_| locate_top(text, version))?;
-    if raw.format != FORMAT || raw.version != version {
+/// Reads the whole file.
+fn check_file(text: &str, context: &SavePathContext) -> CoreResult<Checked> {
+    // The caps are checked while the top level is read: a file over a cap fails here, and
+    // `locate_top` names the field.
+    let raw: RawFile<'_> = serde_json::from_str(text).map_err(|_| locate_top(text))?;
+    if raw.format != FORMAT || raw.version != VERSION {
         return Err(invalid_file("The file is not a GTT export of this version"));
     }
     // Informational only: never branched on.
     tracing::debug!(app_version = %safe_key(&raw.app_version), "reading an export file");
     timestamp(At::top("exported_at"), raw.exported_at)?;
-    // The caps and the empty `backup_configs` of version 1 are checked while the top level is
-    // read: a file over a cap fails there, and `locate_top` names the field.
     let (backup_configs, dropped_backup_configs) =
         check_backup_configs(entries("backup_configs", &raw.backup_configs.0)?, context)?;
     Ok(Checked {
@@ -524,6 +602,7 @@ fn check_file<const BACKUP_MAX: usize>(
         backup_configs,
         dropped_backup_configs,
         themes: check_themes(entries("themes", &raw.themes.0)?)?,
+        palettes: check_palettes(entries("palettes", &raw.palettes.0)?)?,
         ..check_settings(raw.settings)?
     })
 }
@@ -532,7 +611,7 @@ fn check_file<const BACKUP_MAX: usize>(
 /// checks it (each field alone, so that an error names it), and the save path. A config whose save
 /// path fails is dropped and returned on its own.
 fn check_backup_configs(
-    configs: Vec<BackupConfigV2>,
+    configs: Vec<BackupConfigRecord>,
     context: &SavePathContext,
 ) -> CoreResult<(Vec<CheckedBackupConfig>, Vec<DroppedBackupConfig>)> {
     let mut games = HashSet::new();
@@ -639,7 +718,7 @@ fn check_backup_configs(
     Ok((kept, dropped))
 }
 
-fn check_games(games: Vec<GameV1>) -> CoreResult<Vec<CheckedGame>> {
+fn check_games(games: Vec<GameRecord>) -> CoreResult<Vec<CheckedGame>> {
     let mut ids = HashSet::new();
     let mut sgdb_ids = HashSet::new();
     let mut legacy_keys = HashSet::new();
@@ -683,6 +762,8 @@ fn check_games(games: Vec<GameV1>) -> CoreResult<Vec<CheckedGame>> {
             }
             timestamp(at.field("created_at"), game.created_at)?;
             optional_timestamp(at.field("updated_at"), game.updated_at)?;
+            let icon = check_image(at.field("icon"), game.icon)?;
+            let hero = check_image(at.field("hero"), game.hero)?;
             Ok(CheckedGame {
                 index,
                 id: GameId::from_uuid(game.id.0),
@@ -693,12 +774,25 @@ fn check_games(games: Vec<GameV1>) -> CoreResult<Vec<CheckedGame>> {
                 is_deleted: game.is_deleted,
                 created_at: game.created_at,
                 updated_at: game.updated_at,
+                icon,
+                hero,
             })
         })
         .collect()
 }
 
-fn check_configs(configs: Vec<LaunchConfigV1>) -> CoreResult<Vec<CheckedConfig>> {
+fn check_image(at: At<'_>, image: Option<ImageRecord>) -> CoreResult<Option<CheckedImage>> {
+    let Some(image) = image else { return Ok(None) };
+    if image.sgdb_asset_id.is_some_and(|id| id <= 0) {
+        return Err(invalid_at(at, "has no SteamGridDB asset ID"));
+    }
+    Ok(Some(CheckedImage {
+        picked: image.picked,
+        sgdb_asset_id: image.sgdb_asset_id,
+    }))
+}
+
+fn check_configs(configs: Vec<LaunchConfigRecord>) -> CoreResult<Vec<CheckedConfig>> {
     let mut ids = HashSet::new();
     let mut defaults = HashSet::new();
     configs
@@ -749,7 +843,7 @@ fn check_configs(configs: Vec<LaunchConfigV1>) -> CoreResult<Vec<CheckedConfig>>
         .collect()
 }
 
-fn check_matchers(processes: Vec<ProcessV1>) -> CoreResult<Vec<CheckedMatcher>> {
+fn check_matchers(processes: Vec<ProcessRecord>) -> CoreResult<Vec<CheckedMatcher>> {
     let mut ids = HashSet::new();
     processes
         .into_iter()
@@ -772,7 +866,7 @@ fn check_matchers(processes: Vec<ProcessV1>) -> CoreResult<Vec<CheckedMatcher>> 
         .collect()
 }
 
-fn check_sessions(sessions: Vec<SessionV1>) -> CoreResult<Vec<CheckedSession>> {
+fn check_sessions(sessions: Vec<SessionRecord>) -> CoreResult<Vec<CheckedSession>> {
     let mut ids = HashSet::with_capacity(sessions.len());
     sessions
         .into_iter()
@@ -797,7 +891,7 @@ fn check_sessions(sessions: Vec<SessionV1>) -> CoreResult<Vec<CheckedSession>> {
         .collect()
 }
 
-fn check_themes(themes: Vec<ThemeV1>) -> CoreResult<Vec<CheckedTheme>> {
+fn check_themes(themes: Vec<ThemeRecord>) -> CoreResult<Vec<CheckedTheme>> {
     let mut ids = HashSet::new();
     themes
         .into_iter()
@@ -818,6 +912,32 @@ fn check_themes(themes: Vec<ThemeV1>) -> CoreResult<Vec<CheckedTheme>> {
                 issues: validated.issues,
                 created_at: theme.created_at,
                 updated_at: theme.updated_at,
+            })
+        })
+        .collect()
+}
+
+fn check_palettes(palettes: Vec<PaletteRecord>) -> CoreResult<Vec<CheckedPalette>> {
+    let mut ids = HashSet::new();
+    palettes
+        .into_iter()
+        .enumerate()
+        .map(|(index, palette)| {
+            let at = At::entry("palettes", index);
+            unique(&mut ids, palette.id, at)?;
+            let name = checked(at.field("name"), themes::checked_name(&palette.name))?;
+            let colors = checked(
+                at.field("colors"),
+                palettes::checked_colors(&palette.colors.0),
+            )?;
+            timestamp(at.field("created_at"), palette.created_at)?;
+            timestamp(at.field("updated_at"), palette.updated_at)?;
+            Ok(CheckedPalette {
+                id: ChartPaletteId::from_uuid(palette.id.0),
+                name,
+                colors,
+                created_at: palette.created_at,
+                updated_at: palette.updated_at,
             })
         })
         .collect()
