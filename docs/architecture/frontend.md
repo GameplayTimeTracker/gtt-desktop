@@ -146,7 +146,8 @@ Rules:
 - The engine sets `color-scheme: light` or `color-scheme: dark` on `:root`, from the theme's background
   ([desktop.md § Themes](desktop.md#themes)), so scrollbars, selects and other native controls match the theme.
 
-The cloud web UI uses the same engine with a fixed default theme. Per-user web themes are out of scope for v1.
+The cloud web UI uses the same engine with the built-in Dark and Light, and follows the browser between them. The
+user's own themes in the web UI, with the editor, come with S6 ([ADR 0096](../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md)).
 
 ### Theme editor (desktop)
 

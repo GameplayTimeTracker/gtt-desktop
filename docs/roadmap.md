@@ -213,7 +213,8 @@ and the totals of a user with years of history (M8 serves them from the rollup,
 
 Docs written before the split name M7 and M8. This table says which repository milestone holds that work now. M8's
 server part is split in S2 and S3, and its wire types in C2 and C3 ([ADR 0070](decisions/0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md)).
-C1, S1 and D1 are built, and so are C2, S2, C3, S3 and D2, and the redesign in D3 and S4. D4 and S5 are not.
+C1, S1 and D1 are built, and so are C2, S2, C3, S3 and D2, and the redesign in D3 and S4. D4 to D6, S5 to S7,
+C4 and C5 are not; the releases are the last milestones ([ADR 0096]).
 The design of C3 and S3 is in [ADR 0081](decisions/0081-s3-owner-decisions-the-fold-sgdb-images-profile-pictures-avatars-and-the-audit-log-view.md)
 to [ADR 0087](decisions/0087-the-s3-web-ui.md), and its security review in [ADR 0088](decisions/0088-s3-security-review-and-implementation-details.md).
 
@@ -228,8 +229,10 @@ to [ADR 0087](decisions/0087-the-s3-web-ui.md), and its security review in [ADR 
 | M8: profile pictures, the SGDB asset and image routes, the catalog merge, the audit log view    | S3         |
 | M8: presence from the desktop, private sessions and privacy from the tray, profile pictures, SGDB images through the proxy | D2 |
 | A visual redesign of both UIs, before the first releases ([ADR 0092], [ADR 0093])              | D3, S4     |
-| The features from the redesign review, before the desktop's first release ([ADR 0093])         | D4         |
-| Before the first public cloud release: the image release workflow and the operator guide       | S5         |
+| The features from the redesign review, with the shared charts ([ADR 0093], [ADR 0096])         | D4, S5, C4 |
+| Theme and palette sync, and the theme and palette editors in the web UI ([ADR 0096])           | D5, S6, C5 |
+| M4's first public release of the desktop, 3.0.0 ([ADR 0096])                                   | D6         |
+| The first public cloud release: the image release workflow and the operator guide              | S7         |
 | Backlog                                                                                        | [Backlog](#backlog) |
 
 ## Backlog
@@ -244,4 +247,5 @@ The backlog items moved to the backlog of the repository that they change:
 | Federation and multiple servers                       | `gtt-server`, with the desktop part in `gtt-desktop` |
 
 [ADR 0092]: decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md
+[ADR 0096]: decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0093]: decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md

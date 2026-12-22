@@ -18,10 +18,8 @@ and then pairing with a GTT Cloud server and session sync (M6). The record of ea
 
 Left open from those milestones:
 
-- **The 3.0.0 release is not published.** The release notes and the [import guide](docs/guides/import-from-v2.md)
-  are written, and the release workflow has not run yet ([release checklist](docs/release/README.md)). The
-  redesign (D3) is built ([ADR 0092]); the release now waits for D4, the features from the redesign review
-  ([ADR 0093]).
+- **The 3.0.0 release is not published.** It is now the milestone D6, after the redesign (D3, built), the features from
+  its review (D4) and theme sync (D5) ([ADR 0092], [ADR 0096]).
 - The Windows code paths are tested only by CI or not at all: junctions and reparse points, handle-based deletes, the
   NSIS installer and its update, the Windows Credential Manager with a refresh token, and the native dialogs and the
   browser opening on Windows.
@@ -139,17 +137,41 @@ visual change that nobody meant ([ADR 0094]).
 
 ## D4: The features from the redesign review
 
-**Needs:** D3. The decisions are [ADR 0093] § 5; each item gets its design notes when the milestone starts.
+**Needs:** D3. The web UI's charts are S5, which pins the `@gtt/ui` commit of this milestone and needs C4. The
+decisions are [ADR 0093] § 5 and [ADR 0096] § 2; each item gets its design notes when the milestone starts.
 
-- Save backup settings save themselves: one save after a short pause, with "Saving…" on the button.
+- Save backup settings keep their Save button, with "Saving…" while a save runs. A stricter retention asks whether to
+  delete the snapshots now, leave them to the next clean-up, or cancel.
 - The cloud account's state on the Settings page: a green dot when the server answered the last check, an exclamation
   mark in a circle with a tooltip when it did not.
 - The connect form's device name filled with the computer's host name.
-- Stats: a custom range from a single day to several years, bar or line charts, bars split per game with a legend (the
-  chart shared with the web UI in `@gtt/ui`), and saving the chart as an image in the user's theme.
-- SGDB search with the images of each result, and a choice of several icons and heroes for a verified game.
+- Stats: a custom range from a single day to several years, bar or line charts, and bars split per game with a legend.
+  The chart is a shared part of `@gtt/ui`.
+- Chart palettes, separate from the theme: two built-in ones with 10 colours each, and the user's own.
+- Saving the chart as a PNG that looks like the chart on the screen.
+- SGDB search with the icon and hero of each result, a choice of several icons and heroes for a verified game, a disk
+  cache, and a refresh that keeps the user's pick.
 - The identify dialog with each candidate's icon.
-- Export writes a new file each time and can include the game images; import keeps Merge and Replace.
+- Export writes a new file each time, where the user picks, and can include the game images in a `.zip`; import keeps
+  Merge and Replace.
+
+## D5: Theme and palette sync
+
+**Needs:** D4 (the palettes), C5 (the wire types, in a `gtt-common` tag) and the routes of S6. The web UI's part is S6,
+which pins the `@gtt/ui` commit with the shared editors. The decisions are [ADR 0096] § 3.
+
+- The custom themes, the theme in use and the chart palettes sync through the server, also after offline changes.
+- A "Use the synced theme" switch on each computer, on by default. With the switch off, the computer keeps its own
+  choice and still gets the custom themes.
+- The theme editor and the palette editor as shared parts in `@gtt/ui`, for both apps.
+
+## D6: The 3.0.0 release
+
+**Needs:** D4 and D5. All work that must be in the first public release stands before this milestone ([ADR 0096]).
+
+- The release notes and the [import guide](docs/guides/import-from-v2.md) are written. They are checked again against
+  what D3 to D5 built.
+- The release workflow runs for the first time, with the [release checklist](docs/release/README.md).
 
 ## Backlog
 
@@ -173,4 +195,5 @@ These items are not scheduled. Each one needs its own design round before it is 
 [ADR 0092]: docs/decisions/0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md
 [ADR 0095]: docs/decisions/0095-theme-and-layout-previews-are-drawn-live.md
 [ADR 0094]: docs/decisions/0094-screenshot-pictures-stay-out-of-the-repositories.md
+[ADR 0096]: docs/decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0093]: docs/decisions/0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md

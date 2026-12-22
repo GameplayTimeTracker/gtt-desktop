@@ -377,7 +377,8 @@ the other.
   records whether a `PUT` was attempted for it and no last `DELETE` went yet (`game_session.presence_sent`). At its
   start the task sends a `DELETE` for each session that crash recovery closed or discarded with `presence_sent = 1`,
   and at shutdown the `DELETE`s of its running public games, with 2 s for all of them ([ADR 0090] § Presence).
-- Themes and desktop settings do not sync in v1.
+- Themes do not sync yet: D5 and S6 build that ([ADR 0096](../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md)).
+  Other desktop settings do not sync in v1.
 
 ## Failure matrix
 

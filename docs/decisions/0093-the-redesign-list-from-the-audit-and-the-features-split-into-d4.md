@@ -1,6 +1,7 @@
 # 0093: The redesign list from the audit: what D3 and S4 build, and the features split into D4
 
-**Status:** Accepted (2026-12-21). Amends [ADR 0092]. Amended by [ADR 0095] (the previews).
+**Status:** Accepted (2026-12-21). Amends [ADR 0092]. Amended by [ADR 0095] (the previews) and
+[ADR 0096] (the scope of D4, and the milestones up to the releases).
 
 ## Context
 
@@ -197,3 +198,4 @@ requires ([ADR 0057]).
 [ADR 0057]: 0057-the-split-now-with-shared-docs-and-skills-in-every-repository.md
 [ADR 0092]: 0092-a-visual-redesign-before-the-first-releases-d3-and-s4.md
 [ADR 0095]: 0095-theme-and-layout-previews-are-drawn-live.md
+[ADR 0096]: 0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md

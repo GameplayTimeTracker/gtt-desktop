@@ -2,7 +2,8 @@
 
 **Status:** Accepted (2026-12-21). Amends [ADR 0058] and [ADR 0070]. Amended by [ADR 0093]: the features from the
 audit review are a separate milestone, D4, and the desktop's 3.0.0 release waits for it too. Amended by [ADR 0094]:
-no screenshot picture is in the repositories; CI opens every page, and only a local run compares pictures.
+no screenshot picture is in the repositories; CI opens every page, and only a local run compares pictures. Amended by [ADR 0096]:
+the first public server release is S7, and the desktop's 3.0.0 release is D6.
 
 ## Context
 
@@ -56,4 +57,5 @@ the web UI's pages and its light and dark switch onto it. S4 therefore needs D3'
 [ADR 0058]: 0058-each-repository-has-its-own-roadmap.md
 [ADR 0094]: 0094-screenshot-pictures-stay-out-of-the-repositories.md
 [ADR 0093]: 0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md
+[ADR 0096]: 0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
 [ADR 0070]: 0070-s2-splits-into-social-core-and-pictures-sgdb-images-and-admin-tools.md
