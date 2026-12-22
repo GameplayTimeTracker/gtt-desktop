@@ -55,6 +55,13 @@ Both apps ask for `from`, `to`, the time zone, a **unit** (`day`, `week` or `mon
 - `GET /api/v1/stats/daily` keeps its address. The query gets `unit` and `week_start`, and the answer changes from days
   with games to the shape above. `STATS_DAILY_MAX_DAYS` goes; `STATS_MAX_DAYS`, `STATS_MAX_BUCKETS` and
   `STATS_TOP_GAMES` replace it. Reason: nothing is released, so the old shape needs no second route.
+- `week_start` is required for every unit, also where it changes nothing. Reason: the query then has one shape, and no
+  rule about which fields go together.
+- Each limit error (`validation.out_of_range`) is on the field that the user can change to fix it: `from` when it is
+  after `to`, `to` when the range has more than 7 320 days, and `unit` when an allowed range has more than 400 buckets,
+  because a longer unit fits.
+- A game counts with any time above 0 ms in the range, so its whole seconds can be 0. The ranking uses the milliseconds
+  before they are rounded. Reason: `other_games` and the order then do not depend on the rounding.
 - C4 is the tag `v0.5.0` of `gtt-common`.
 
 ### 5. Speed and limits
@@ -63,6 +70,20 @@ Both apps ask for `from`, `to`, the time zone, a **unit** (`day`, `week` or `mon
   the sessions, not with the days.
 - The server reads the rows as a stream, so its memory grows with the games and the buckets, not with the sessions. The
   union of overlapping sessions of one game ([ADR 0010]) needs them in the order of their start, which the query gives.
+- The server limits these requests with slots, as it does for uploads ([ADR 0053]): 2 at once for one user and 4 on one
+  replica. A request waits up to 5 s for a slot, and then gets `429 rate_limited` with `Retry-After: 1`. Reason: a
+  request holds a database connection while it reads, and the pool has 10 by default. One user with 500 000 sessions (68
+  a day for 20 years) needs 1.5 to 3 s for the whole range, and a user with 5 000 sessions less than 0.1 s. With 40
+  requests of the large user at once, 30 failed, and a query of another user waited 5 s for a connection, which is where
+  a request fails. With the slots, that query took a few milliseconds. The general rate limit alone allows 120 requests
+  at once.
+- When the client goes away, the slot stays taken until the statement ends. Reason: the statement runs on without its
+  client, so a client that disconnects again and again could still take every connection.
+- The statement has a limit of 15 s; after that the answer is `408 request.timeout`. With the waits for a slot and for a
+  connection (5 s each) this stays under the 30 s of the whole request.
+- The query needs no new index: the one on `(user_id, started_at)` serves it, and its lower bound is the start of the
+  range minus 7 days, because no session is longer ([ADR 0010]). When one user's range covers a large part of the whole
+  table, Postgres reads the table instead.
 - A test on each side uses 20 years of dense data and has a limit for the time, wide enough for a slow CI runner.
 
 ## Consequences
@@ -74,5 +95,6 @@ Both apps ask for `from`, `to`, the time zone, a **unit** (`day`, `week` or `mon
 [ADR 0010]: 0010-rankings-count-every-source.md
 [ADR 0022]: 0022-time-zones-and-dst-for-stats.md
 [ADR 0048]: 0048-the-m6-web-ui-games-sessions-stats-devices-consent.md
+[ADR 0053]: 0053-several-replicas-with-limits-per-replica.md
 [ADR 0093]: 0093-the-redesign-list-from-the-audit-and-the-features-split-into-d4.md
 [ADR 0096]: 0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md

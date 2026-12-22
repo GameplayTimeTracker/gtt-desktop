@@ -149,7 +149,7 @@ gets `403 auth.password_change_required` on every route below except `/oauth/tok
 | `POST /api/v1/sessions:batch`                         | a device          | One `stored`, `duplicate`, `rejected` or `not_mapped` per session, at most 500; body up to 256 KiB ([ADR 0047]) |
 | `POST /api/v1/sessions:delete`                        | a device          | `{ deleted }`; only this device's sessions, at most 500 IDs    |
 | `GET /api/v1/sessions?user_game_id=&before=&limit=`   | a session         | Sessions, newest first, `limit` 1 to 200 (default 50); `next_before` is an opaque cursor, absent on the last page |
-| `GET /api/v1/stats/daily?from=&to=&tz=`               | a session         | Seconds per local day and per game, at most 366 days           |
+| `GET /api/v1/stats/daily?from=&to=&tz=&unit=&week_start=` | a session     | `DailyStats`: the range in buckets of a `day`, `week` or `month`, split per game ([ADR 0098]) |
 | `GET /api/v1/stats/games?tz=`                         | a session         | Totals per game. `tz` is checked but changes nothing: all-time totals have no day boundary |
 | `GET /api/v1/sgdb/search?term=`                       | either            | A list of `SgdbGame`; `404 sgdb.disabled` without a server key ([ADR 0046]) |
 | `GET /api/v1/sgdb/games/{sgdb_id}`                    | either            | One `SgdbGame`; an ID that is not valid or that SGDB does not know is `404 not_found` |
@@ -161,6 +161,35 @@ and no cookie. `GET /api/v1/me` takes either, but it is in the first group: `PAT
 with a cookie-only method never skips the check, so a made-up bearer header changes nothing on login, register or
 setup. Every body is up to 64 KiB, except the two batch routes. Another user's ID is `404` on every route. Times are
 RFC 3339 UTC strings with milliseconds.
+
+In `GET /api/v1/stats/daily` ([ADR 0098]), every parameter is required, and any other parameter is refused.
+
+- **The query:** `from` and `to` are local days (`YYYY-MM-DD`), both included, in the IANA zone `tz`. `unit` is `day`,
+  `week` or `month`. `week_start` is `monday`, `sunday` or `saturday`; it only matters for `week`.
+- **Errors:** each one is `422 validation.failed`, with the field in `details`:
+
+  | Field        | Code                           | When                                                               |
+  |--------------|--------------------------------|--------------------------------------------------------------------|
+  | `from`       | `validation.out_of_range`      | `from` is after `to`                                               |
+  | `to`         | `validation.out_of_range`      | The range has more than 7 320 days                                 |
+  | `unit`       | `validation.out_of_range`      | The unit cuts the range into more than 400 buckets                 |
+  | `from`, `to` | `validation.invalid_body`      | Not a date in the form `YYYY-MM-DD`                                |
+  | `tz`         | `validation.time_zone_unknown` | The zone is not in the server's time zone database                 |
+  | `query`      | `validation.invalid_body`      | A parameter is missing or unknown, or `unit` or `week_start` has another value |
+
+- **The answer:** `games` holds the 10 games with the most time in the range, the longest first, each with its seconds
+  in the whole range. `other_games` is the number of the other games with time in the range. `buckets` covers the range
+  in order, also where nothing was played; the first and the last bucket can be shorter than the unit. Each bucket has
+  its first and last day (`from`, `to`), `values` (the seconds of each game in `games`, in the same order) and `other`
+  (the seconds of all other games together). Overlapping sessions of one game count once. Imported offsets and deleted
+  user games never count.
+- **Rounding:** the server adds up milliseconds and rounds each number down to whole seconds once. The `values` of a
+  game can therefore add up to a little less than its seconds in `games`.
+- **Load:** the time of a request grows with the user's sessions in the range. Each user has 2 slots, and each replica
+  has 4. A request that finds no slot within 5 s gets `429 rate_limited` with `Retry-After: 1`. A statement that runs
+  for 15 s is stopped, and the answer is `408 request.timeout`.
+
+The wire types are in `protocol::stats`, released as `gtt-common` `v0.5.0` (C4).
 
 ### API routes (M7)
 
@@ -212,12 +241,13 @@ without a cookie) only when every method on its path takes a bearer token. These
 - Uploads, `blobs:check` and the commit take only a device. The web UI uploads nothing in S1.
 
 Limits that one user can reach, all counted per replica in memory ([ADR 0053]). A request that finds no slot waits
-5 s for the upload and commit slots, and none for the download slots:
+5 s for the upload, commit and stats slots, and none for the download slots:
 
 | Slots                       | Per replica | Per user | When none is free |
 |-----------------------------|-------------|----------|-------------------|
 | Upload chunks (`PATCH`)     | 32          | 4        | `503 uploads.busy`, `Retry-After: 1` |
 | Snapshot commits            | 8           | 2        | `503 snapshots.busy`, `Retry-After: 1` |
+| Stats over a range          | 4           | 2        | `429 rate_limited`, `Retry-After: 1` |
 | Archive downloads           | no limit    | 2        | `429 rate_limited`, `Retry-After: 5` |
 | Blob downloads              | no limit    | 8        | `429 rate_limited`, `Retry-After: 5` |
 | Admin unlock attempts       | no limit    | 10 a minute per admin | `429 rate_limited` |
@@ -337,10 +367,10 @@ error".
 | `auth.password_change_required` | 403    | The user must change the password first                                       |
 | `auth.forbidden`                | 403    | Logged in, but without the permission                                         |
 | `auth.busy`                     | 429    | Every password hashing slot is in use; `Retry-After: 1`                       |
-| `rate_limited`                  | 429    | A rate limit, a user's third archive download or ninth blob download, a user's fifth SSE stream on a replica, a device's presence writes over 30 at once and then one every 2 s, an admin's unlock attempts over 10 a minute, a picture write over the limit, a second audit export at once, or an SGDB call that the user's limit refuses half way through a request; `Retry-After` in seconds |
+| `rate_limited`                  | 429    | A rate limit, a user's third archive download or ninth blob download, a user's fifth SSE stream on a replica, a device's presence writes over 30 at once and then one every 2 s, an admin's unlock attempts over 10 a minute, a picture write over the limit, a second audit export at once, a stats request that finds no slot (4, and 2 for one user) within 5 s, or an SGDB call that the user's limit refuses half way through a request; `Retry-After` in seconds |
 | `csrf.rejected`                 | 403    | The CSRF check failed                                                         |
 | `request.too_large`             | 413    | The body is over the limit                                                    |
-| `request.timeout`               | 408    | The body stalled for 10 s, or the request took over 30 s                      |
+| `request.timeout`               | 408    | The body stalled for 10 s, the request took over 30 s, or the statement of the stats over a range took over 15 s |
 | `validation.failed`             | 422    | A field is not valid; `details` maps each field to a code                     |
 | `setup.invalid_token`           | 403    | The setup token is unknown or expired (a used token is gone)                  |
 | `setup.already_done`            | 409    | A user exists already                                                         |
@@ -1779,12 +1809,12 @@ The web UI is a Vue SPA with the same tooling and `@gtt/ui` package as the deskt
   (display name, password change, active web sessions with revoke) ([ADR 0041]).
 - **M6 pages** ([ADR 0048]): games (`/games`, `/games/:id`), sessions (`/sessions`), stats (`/stats`) and devices
   (`/devices`), plus the consent page of desktop pairing (`/oauth/authorize`). Games, sessions and stats are read-only;
-  only the devices page writes (rename, the upload and download toggles, revoke with a confirmation). Stats are daily
-  totals that the server computes in the browser's IANA time zone (`tz`), with the DST rules of [ADR 0022], from
-  `game_sessions`; since S2 the all-time totals read the rollup ([ADR 0055]). The user's own totals count every
-  visibility, with overlaps merged across
-  devices and sources ([§ Rankings](#rankings)), plus the imported offsets in the all-time total. The server uses
-  `jiff` with its bundled time zone database, because the image has no `/usr/share/zoneinfo`. `/` goes to `/games`.
+  only the devices page writes (rename, the upload and download toggles, revoke with a confirmation). Stats are totals
+  per day, week or month that the server computes in the browser's IANA time zone (`tz`), with the DST rules of
+  [ADR 0022], from `game_sessions` ([ADR 0098]); since S2 the all-time totals read the rollup ([ADR 0055]). The user's own
+  totals count every visibility, with overlaps merged across devices and sources ([§ Rankings](#rankings)), plus the
+  imported offsets in the all-time total. The server uses `jiff` with its bundled time zone database, because the image
+  has no `/usr/share/zoneinfo`. `/` goes to `/games`.
 - **M7 pages** ([ADR 0065], [ADR 0066]), built in S1. The pages read and write with the cookie only:
   - **Saves** (`/saves`), a new entry in the navigation: the user's storage use against the quota
     (`GET /api/v1/me/storage`; a bar, the reserved bytes of uploads in progress, and a note that the trash counts too)
@@ -2145,3 +2175,4 @@ volumes:
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
+[ADR 0098]: ../decisions/0098-stats-over-long-ranges-buckets-and-the-split-per-game.md
