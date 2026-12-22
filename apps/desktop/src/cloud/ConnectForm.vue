@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useId } from 'vue'
+import { onMounted, ref, useId } from 'vue'
 import { commands, type ConnectOutcome_Serialize as ConnectOutcome } from '../bindings'
 import { toIpcError, unwrap } from '../ipc'
 import { describeCloudError } from './errors'
@@ -25,6 +25,22 @@ const emit = defineEmits<{ done: [] }>()
 const ids = { url: useId(), device: useId(), hint: useId() }
 const url = ref('')
 const deviceName = ref('')
+/** The user typed in the device field: the default name never replaces that, also not an empty field. */
+let typedName = false
+function userTyped(): void {
+  typedName = true
+}
+
+// The field starts with the name that the core uses for an empty one (ADR 0097 § 4). Only a first connect has it.
+onMounted(async () => {
+  if (props.changeAddress || props.storedUrl !== undefined) return
+  try {
+    const name = await commands.cloudDefaultDeviceName()
+    if (!typedName) deviceName.value = name
+  } catch {
+    // The field stays empty, which means the same name.
+  }
+})
 const phase = ref<'idle' | 'waiting' | 'replacing'>('idle')
 const note = ref<string | null>(null)
 const error = ref<string | null>(null)
@@ -150,6 +166,7 @@ function cancel(): void {
               autocomplete="off"
               placeholder="this computer’s name"
               :aria-describedby="ids.hint"
+              @input="userTyped"
             />
             <p :id="ids.hint" class="field__hint">
               The server lists this computer under this name. Leave it empty to use the computer’s

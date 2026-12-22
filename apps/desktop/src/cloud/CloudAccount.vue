@@ -6,11 +6,16 @@ import { formatRelative } from '../format'
 import { toIpcError, unwrap } from '../ipc'
 import { useCoarseNow } from '../stores/now'
 import ConnectForm from './ConnectForm.vue'
+import ConnectionMark from './ConnectionMark.vue'
 import { describeCloudError, describeSyncCode } from './errors'
 
 // The connected account (frontend.md § Cloud section). The page never sees a token. Disconnect keeps every change,
 // so it asks in the page; Forget server drops the waiting changes, so Rust asks in a native dialog (ADR 0044).
-const props = defineProps<{ status: CloudStatus }>()
+const props = defineProps<{
+  status: CloudStatus
+  /** While the page's own check of the server runs. */
+  checking: boolean
+}>()
 const emit = defineEmits<{ changed: [] }>()
 
 const now = useCoarseNow()
@@ -113,7 +118,15 @@ async function forget(): Promise<void> {
       </div>
       <div>
         <dt>Status</dt>
-        <dd>{{ statusText }}</dd>
+        <dd class="state">
+          {{ statusText }}
+          <ConnectionMark
+            v-if="status.status === 'active'"
+            :reachable="status.reachable ?? null"
+            :last-answer-at="status.last_answer_at ?? null"
+            :checking="checking"
+          />
+        </dd>
       </div>
       <div>
         <dt>Changes</dt>
@@ -259,6 +272,11 @@ async function forget(): Promise<void> {
 .facts dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+.state {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 .banner,
 .toggle__row {

@@ -325,3 +325,151 @@ describe('games and sync details', () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Identify “Hades”')
   })
 })
+
+const deviceValue = () => (field('Device name').element as HTMLInputElement).value
+
+describe('the device name', () => {
+  it('is filled with the name that the core would use', async () => {
+    await open()
+    expect(deviceValue()).toBe('Gaming PC')
+    await field('Server address').setValue('gtt.example.com')
+    commands.cloudConnectBegin.mockResolvedValue(ok({ outcome: 'connected' }))
+    await button('Connect').trigger('click')
+    await flushPromises()
+    expect(commands.cloudConnectBegin).toHaveBeenCalledWith('gtt.example.com', 'Gaming PC')
+  })
+
+  it.each(['Laptop', ''])('does not replace what the user typed (%j)', async (typed) => {
+    const name = deferred<string>()
+    commands.cloudDefaultDeviceName.mockReturnValue(name.promise)
+    await open()
+    await field('Device name').setValue(typed)
+    name.resolve('Gaming PC')
+    await flushPromises()
+    expect(deviceValue()).toBe(typed)
+  })
+
+  it('may be emptied, and the empty text is sent', async () => {
+    commands.cloudConnectBegin.mockResolvedValue(ok({ outcome: 'connected' }))
+    await open()
+    await typeAndConnect('gtt.example.com', '')
+    expect(commands.cloudConnectBegin).toHaveBeenCalledWith('gtt.example.com', '')
+  })
+
+  it('stays empty, with no alert, when the command fails', async () => {
+    commands.cloudDefaultDeviceName.mockRejectedValue(new Error('no'))
+    await open()
+    expect(deviceValue()).toBe('')
+    expect(alerts()).toEqual([])
+  })
+
+  it('is not asked for by Re-pair', async () => {
+    await show({ status: 'needs_reauth' })
+    expect(commands.cloudDefaultDeviceName).not.toHaveBeenCalled()
+  })
+
+  it('takes an answer after the page is gone without an error', async () => {
+    const name = deferred<string>()
+    commands.cloudDefaultDeviceName.mockReturnValue(name.promise)
+    const errors = vi.spyOn(console, 'error')
+    await open()
+    app.wrapper.unmount()
+    name.resolve('Gaming PC')
+    await flushPromises()
+    expect(errors).not.toHaveBeenCalled()
+  })
+})
+
+const mark = () => document.querySelector<HTMLElement>('.mark')
+const checked = (overrides = {}) =>
+  commands.cloudCheckConnection.mockResolvedValue(ok(cloudStatus(overrides)))
+
+describe('the state of the server', () => {
+  it('checks once when the section opens, and shows a dot with a text for a server that answers', async () => {
+    checked()
+    await show({ reachable: null, last_answer_at: null })
+    expect(commands.cloudCheckConnection).toHaveBeenCalledTimes(1)
+    expect(mark()?.querySelector('.mark__dot')?.getAttribute('aria-hidden')).toBe('true')
+    expect(text(mark()!)).toBe('The server answers.')
+    emit('cloud-sync-changed')
+    await flushPromises()
+    expect(commands.cloudCheckConnection).toHaveBeenCalledTimes(1)
+  })
+
+  it('says "Checking…" while the check runs and nothing is known', async () => {
+    const pending = deferred<unknown>()
+    commands.cloudCheckConnection.mockReturnValue(pending.promise)
+    await show({ reachable: null })
+    expect(text(mark()!)).toBe('Checking…')
+    pending.resolve(ok(cloudStatus({ reachable: true })))
+    await flushPromises()
+    expect(text(mark()!)).toBe('The server answers.')
+  })
+
+  it.each([
+    [1_700_000_000_000, `Last answer: ${new Date(1_700_000_000_000).toLocaleString()}.`],
+    [null, 'The server has not answered yet.'],
+  ])(
+    'marks a server that does not answer, with a tooltip that the keyboard reaches (%s)',
+    async (last_answer_at, words) => {
+      checked({ reachable: false, last_answer_at })
+      await show({ reachable: null })
+      const mine = button('The server does not answer')
+      const tip = document.getElementById(mine.attributes('aria-describedby')!)!
+      expect(tip.getAttribute('role')).toBe('tooltip')
+      expect(text(tip)).toBe(`No answer from the server. ${words}`)
+      expect(mine.element.tabIndex).toBe(0)
+      expect(mark()?.querySelector('.mark__dot')).toBeNull()
+    },
+  )
+
+  it('follows cloud-sync-changed', async () => {
+    checked()
+    await show()
+    commands.cloudStatus.mockResolvedValue(ok(cloudStatus({ reachable: false })))
+    emit('cloud-sync-changed')
+    await flushPromises()
+    expect(hasButton('The server does not answer')).toBe(true)
+  })
+
+  it('drops the answer of the check when a newer status was read meanwhile', async () => {
+    const pending = deferred<unknown>()
+    commands.cloudCheckConnection.mockReturnValue(pending.promise)
+    await show()
+    commands.cloudStatus.mockResolvedValue(ok(cloudStatus({ reachable: false })))
+    emit('cloud-sync-changed')
+    await flushPromises()
+    pending.resolve(ok(cloudStatus({ reachable: true })))
+    await flushPromises()
+    expect(hasButton('The server does not answer')).toBe(true)
+  })
+
+  it('keeps what it shows, with no alert, when the check fails', async () => {
+    commands.cloudCheckConnection.mockResolvedValue(fail('internal.database'))
+    await show()
+    expect(text(mark()!)).toBe('The server answers.')
+    expect(alerts()).toEqual([])
+  })
+
+  it('shows no mark when the check fails and nothing is known', async () => {
+    commands.cloudCheckConnection.mockResolvedValue(fail('internal.database'))
+    await show({ reachable: null })
+    expect(text(mark()!)).toBe('')
+  })
+
+  it.each(['needs_reauth', 'disconnected'])('shows no mark while %s', async (status) => {
+    await show({ status, reachable: false })
+    expect(mark()).toBeNull()
+  })
+
+  it('takes a late answer after the page is gone without an error', async () => {
+    const pending = deferred<unknown>()
+    commands.cloudCheckConnection.mockReturnValue(pending.promise)
+    const errors = vi.spyOn(console, 'error')
+    await show()
+    app.wrapper.unmount()
+    pending.resolve(ok(cloudStatus({ reachable: false })))
+    await flushPromises()
+    expect(errors).not.toHaveBeenCalled()
+  })
+})

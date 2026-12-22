@@ -3,9 +3,11 @@
 // retention policies. One **Save settings** button sends what changed (`backups_config_update`, where a field that is
 // left out stays as it is). The page checks the numbers first, so a message names the field. The core decides, and
 // it is the one that checks the globs: its message is shown under the box. A retention that keeps fewer snapshots
-// is asked about in a native dialog that Rust shows; when the user says no there, the answer is `declined`, nothing
-// is stored, and the form keeps the values the user typed.
-import { nextTick, reactive, ref, toRaw, useId, watch } from 'vue'
+// is asked about in a native dialog that Rust shows; when the user says no there, the answer is `declined` and
+// nothing is stored: the retention fields show the stored limits again, and every other edit stays in the form,
+// unsaved. After a save, the status line says what happened to the snapshots that the new limits no longer keep
+// (ADR 0097 § 2). Nothing saves itself (ADR 0096 § 2).
+import { nextTick, onScopeDispose, reactive, ref, toRaw, useId, watch } from 'vue'
 import { commands } from '../bindings'
 import { toIpcError, unwrap, type IpcError } from '../ipc'
 import type { BackupConfig } from '../models'
@@ -20,6 +22,7 @@ import {
   type Problems,
 } from './settings'
 import type { BackupsModel } from './useBackups'
+import { savedWords } from './words'
 
 const props = defineProps<{ gameId: string; config: BackupConfig; backups: BackupsModel }>()
 
@@ -56,14 +59,30 @@ watch(
 
 const problems = ref<Problems>({})
 const formError = ref<string | null>(null)
-const saved = ref(false)
-/** The user said no to the native question about a stricter retention: nothing was stored. */
-const declined = ref(false)
+/** What the last save did, in words: `null` before a save and after the next edit. */
+const status = ref<{ text: string; stored: boolean } | null>(null)
 
 /** An edit hides the line about the last save. */
 function clearStatus(): void {
-  saved.value = false
-  declined.value = false
+  status.value = null
+}
+
+// The answer of a save can come after the form is gone, also for another game: it must not touch that page.
+let gone = false
+onScopeDispose(() => {
+  gone = true
+})
+
+/** Cancel keeps the old limits: the retention fields show the stored ones again, and nothing else changes. */
+function restoreRetention(): void {
+  Object.assign(draft, structuredClone({ auto: baseline.auto, manual: baseline.manual }))
+  const unsaved = Object.keys(buildPatch(props.config, draft).patch).length > 0
+  status.value = {
+    text:
+      'Nothing was changed. The snapshot limits show the stored values again.' +
+      (unsaved ? ' Your other changes are not saved yet.' : ''),
+    stored: false,
+  }
 }
 const saving = ref(false)
 const saveButton = ref<HTMLButtonElement | null>(null)
@@ -89,8 +108,7 @@ async function save(): Promise<void> {
   if (saving.value || props.backups.busy) return
   problems.value = {}
   formError.value = null
-  saved.value = false
-  declined.value = false
+  status.value = null
   const { patch, problems: found } = buildPatch(props.config, draft)
   if (Object.keys(found).length > 0) {
     problems.value = found
@@ -99,7 +117,7 @@ async function save(): Promise<void> {
   }
   if (Object.keys(patch).length === 0) {
     show(props.config) // Nothing changed, or only blanks.
-    saved.value = true
+    status.value = { text: savedWords(0, 0, null), stored: true }
     return
   }
   saving.value = true
@@ -107,15 +125,19 @@ async function save(): Promise<void> {
     const outcome = await props.backups.track(() =>
       unwrap(commands.backupsConfigUpdate(props.gameId, patch)),
     )
+    if (gone) return
     if (outcome.outcome === 'declined') {
-      // The draft stays as the user typed it, so a second Save asks again.
-      declined.value = true
+      restoreRetention()
     } else {
       props.backups.setConfig(outcome.config)
       show(outcome.config)
-      saved.value = true
+      status.value = {
+        text: savedWords(outcome.deleted, outcome.waiting, outcome.wait_reason),
+        stored: true,
+      }
     }
   } catch (thrown) {
+    if (gone) return
     const error = toIpcError(thrown)
     showCoreError(error)
     if (isStale(error)) await props.backups.reload()
@@ -249,14 +271,12 @@ async function save(): Promise<void> {
 
     <p v-if="formError" class="alert" role="alert">{{ formError }}</p>
     <div role="status">
-      <p v-if="saved" class="notice">The settings are saved.</p>
-      <p v-else-if="declined" class="field__hint">
-        Nothing was changed. The values above are not saved yet.
-      </p>
+      <p v-if="status?.stored" class="notice">{{ status.text }}</p>
+      <p v-else-if="status" class="field__hint">{{ status.text }}</p>
     </div>
     <div class="form-actions">
       <button ref="saveButton" type="submit" class="btn" :disabled="saving || backups.busy">
-        Save settings
+        {{ saving ? 'Saving…' : 'Save settings' }}
       </button>
     </div>
   </form>

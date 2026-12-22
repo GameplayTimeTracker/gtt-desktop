@@ -223,25 +223,142 @@ describe('saving', () => {
     expect(document.activeElement).toBe(sectionButton(SAVE).element)
   })
 
-  it('keeps what the user typed when the user says no to the native question about a stricter retention', async () => {
+  it('puts the retention fields back when the user cancels the question about a stricter retention', async () => {
     app = await openGame()
     commands.backupsConfigUpdate.mockResolvedValue(ok({ outcome: 'declined' }))
     await inSection(last(MANUAL)).setValue('1')
+    await inSection(rule(AUTO)).setValue('and')
+    await inSection(days(AUTO)).setValue('1')
     await save()
-    expect(commands.backupsConfigUpdate).toHaveBeenCalledWith('g1', { manual_keep_last: 1 })
-    expect((inSection(last(MANUAL)).element as HTMLInputElement).value).toBe('1')
+    expect((inSection(last(MANUAL)).element as HTMLInputElement).value).toBe('')
+    expect((inSection(days(AUTO)).element as HTMLInputElement).value).toBe('30')
+    expect((inSection(rule(AUTO)).element as HTMLSelectElement).value).toBe('or')
     expect(statuses(section())).toEqual([
-      'Nothing was changed. The values above are not saved yet.',
+      'Nothing was changed. The snapshot limits show the stored values again.',
     ])
     expect(sectionAlerts()).toEqual([])
     expect(document.activeElement).toBe(sectionButton(SAVE).element)
-
-    // The next Save sends the same change again, and the core asks again.
-    updateGives({ manual_keep_last: 1 })
+    // Nothing is left to send.
     await save()
-    expect(commands.backupsConfigUpdate).toHaveBeenCalledTimes(2)
-    expect(commands.backupsConfigUpdate).toHaveBeenLastCalledWith('g1', { manual_keep_last: 1 })
-    expect(statuses(section())).toEqual(['The settings are saved.'])
+    expect(commands.backupsConfigUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the other edits, unsaved, when the question is cancelled, and sends them next time', async () => {
+    app = await openGame()
+    commands.backupsConfigUpdate.mockResolvedValue(ok({ outcome: 'declined' }))
+    await inSection(last(MANUAL)).setValue('1')
+    await inSection(MINUTES).setValue('20')
+    await inSection(INCLUDE).setValue('*.sav')
+    await save()
+    expect((inSection(MINUTES).element as HTMLInputElement).value).toBe('20')
+    expect((inSection(INCLUDE).element as HTMLTextAreaElement).value).toBe('*.sav')
+    expect(statuses(section())).toEqual([
+      'Nothing was changed. The snapshot limits show the stored values again. ' +
+        'Your other changes are not saved yet.',
+    ])
+    updateGives({ min_session_minutes: 20, include_globs: ['*.sav'] })
+    await save()
+    expect(commands.backupsConfigUpdate).toHaveBeenLastCalledWith('g1', {
+      min_session_minutes: 20,
+      include_globs: ['*.sav'],
+    })
+  })
+
+  it('shows the newest stored limits after a decline, when they changed while the question was open', async () => {
+    app = await openGame()
+    const pending = deferred<unknown>()
+    commands.backupsConfigUpdate.mockReturnValue(pending.promise)
+    await inSection(last(MANUAL)).setValue('1')
+    await sectionButton('Save settings').trigger('click')
+    commands.backupsConfigGet.mockResolvedValue(ok(backupConfig({ manual_keep_last: 7 })))
+    emit('backups-changed', { game_id: 'g1' })
+    await flushPromises()
+    pending.resolve(ok({ outcome: 'declined' }))
+    await flushPromises()
+    expect((inSection(last(MANUAL)).element as HTMLInputElement).value).toBe('7')
+  })
+
+  it.each([
+    [1, 0, null, '1 snapshot was deleted.'],
+    [3, 0, null, '3 snapshots were deleted.'],
+    [
+      0,
+      1,
+      'kept',
+      '1 snapshot stays until the next cleanup, which deletes it: after the next snapshot, or in the daily cleanup.',
+    ],
+    [
+      0,
+      2,
+      'kept',
+      '2 snapshots stay until the next cleanup, which deletes them: after the next snapshot, or in the daily cleanup.',
+    ],
+    [
+      0,
+      1,
+      'busy',
+      '1 snapshot is not deleted yet, because another operation was using the save backups. The next cleanup deletes it.',
+    ],
+    [
+      0,
+      2,
+      'root_unavailable',
+      '2 snapshots are not deleted yet, because the backups folder is not available. The next cleanup deletes them.',
+    ],
+    [
+      0,
+      4,
+      'failed',
+      '4 snapshots are not deleted yet, because the delete did not work. The next cleanup deletes them.',
+    ],
+  ])(
+    'says what the save did: %i deleted, %i waiting (%s)',
+    async (deleted, waiting, wait_reason, words) => {
+      app = await openGame()
+      commands.backupsConfigUpdate.mockResolvedValue(
+        ok({
+          ...updated(backupConfig({ manual_keep_last: 1 })),
+          deleted,
+          waiting,
+          wait_reason,
+        }),
+      )
+      await inSection(last(MANUAL)).setValue('1')
+      await save()
+      expect(statuses(section())).toEqual([`The settings are saved. ${words}`])
+    },
+  )
+
+  it('says "Saving…" and is off while the save runs, also with the native question open', async () => {
+    app = await openGame()
+    const pending = deferred<unknown>()
+    commands.backupsConfigUpdate.mockReturnValue(pending.promise)
+    await inSection(MINUTES).setValue('20')
+    await sectionButton(SAVE).trigger('click')
+    expect(isDisabled(sectionButton('Saving…'))).toBe(true)
+    pending.resolve(ok(updated(backupConfig({ min_session_minutes: 20 }))))
+    await flushPromises()
+    expect(isDisabled(sectionButton(SAVE))).toBe(false)
+  })
+
+  it('saves nothing by itself', async () => {
+    app = await openGame()
+    await inSection(MINUTES).setValue('20')
+    await inSection(last(MANUAL)).setValue('1')
+    await flushPromises()
+    expect(commands.backupsConfigUpdate).not.toHaveBeenCalled()
+  })
+
+  it('does nothing with an answer that comes after the page is gone', async () => {
+    app = await openGame()
+    const pending = deferred<unknown>()
+    commands.backupsConfigUpdate.mockReturnValue(pending.promise)
+    await inSection(MINUTES).setValue('20')
+    await sectionButton(SAVE).trigger('click')
+    app.wrapper.unmount()
+    pending.resolve(fail('internal.database', 'Database error'))
+    await flushPromises()
+    expect(commands.backupsConfigGet).toHaveBeenCalledTimes(1)
   })
 
   it('hides the line about a declined change at the next edit', async () => {
@@ -267,8 +384,7 @@ describe('saving', () => {
     commands.backupsConfigUpdate.mockReturnValue(pending.promise)
     await inSection(MINUTES).setValue('20')
     await sectionButton(SAVE).trigger('click')
-    expect(isDisabled(sectionButton(SAVE))).toBe(true)
-    await sectionButton(SAVE).trigger('click')
+    await sectionButton('Saving…').trigger('click')
     expect(commands.backupsConfigUpdate).toHaveBeenCalledTimes(1)
     pending.resolve(ok(updated(backupConfig({ min_session_minutes: 20 }))))
     await flushPromises()

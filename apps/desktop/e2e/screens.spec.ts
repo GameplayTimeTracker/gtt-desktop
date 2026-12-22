@@ -113,6 +113,16 @@ for (const scheme of ['dark', 'light'] as const) {
       await shoot(page, errors, `${scheme}/settings`)
     })
 
+    test('settings, the server does not answer', async ({ page }) => {
+      const errors = await openApp(page, scheme, { unreachable: true })
+      await link(page, 'Settings')
+      await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
+      const mark = page.getByRole('button', { name: 'The server does not answer' })
+      await mark.focus()
+      await expect(page.getByRole('tooltip').filter({ hasText: 'No answer' })).toBeVisible()
+      await shoot(page, errors, `${scheme}/settings-unreachable`, false)
+    })
+
     settingsWith(scheme, 'settings, theme preview', 'Preview “Dusk”', 'settings-theme-preview')
     settingsWith(
       scheme,
@@ -135,6 +145,8 @@ for (const scheme of ['dark', 'light'] as const) {
       const errors = await openApp(page, scheme, { cloud: false })
       await link(page, 'Settings')
       await page.getByRole('heading', { name: 'Settings', level: 1 }).waitFor()
+      // The connect form starts with the device name (ADR 0097 § 4).
+      await expect(page.getByLabel('Device name')).toHaveValue('Desktop PC')
       await shoot(page, errors, `${scheme}/settings-not-connected`)
     })
 

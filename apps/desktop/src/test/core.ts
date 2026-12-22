@@ -216,7 +216,8 @@ export function resetCore(): void {
   )
   commands.gamesListDeleted.mockResolvedValue(ok([]))
   commands.cloudStatus.mockResolvedValue(ok(null))
-  commands.cloudCheckConnection.mockResolvedValue(ok(null))
+  // As the core: the check answers with the status.
+  commands.cloudCheckConnection.mockImplementation(() => commands.cloudStatus())
   commands.cloudDefaultDeviceName.mockResolvedValue('Gaming PC')
   commands.cloudGamesUnidentified.mockResolvedValue(ok([]))
   commands.cloudRejections.mockResolvedValue(ok([]))

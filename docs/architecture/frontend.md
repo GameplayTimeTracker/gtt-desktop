@@ -70,8 +70,9 @@ The shared components are in `@gtt/ui/components`, and their styles in `@gtt/ui/
   button has the button's class and no underline; a text link is only for a link inside a sentence.
 - **`IconButton`.** An action whose icon says it all, such as download, delete, restore and rename. Its `label` is its
   accessible name and its tooltip.
-- **`InfoTip`.** An (i) icon next to a label. It shows a help text on hover, on keyboard focus and on a tap, instead of
-  a help paragraph on the page. Beside a field's label, the two sit in a `.label-row`.
+- **`InfoTip`.** An (i) icon next to a label. It shows a help text on hover, on keyboard focus and on a tap, instead
+  of a help paragraph on the page. Beside a field's label, the two sit in a `.label-row`. With the `icon` prop it is
+  the same button with another mark, for a state that the tooltip explains.
 - **`ModalDialog` and `ConfirmDialog`.** Every dialog and every confirmation of the webview. A confirmation starts on
   Cancel. The desktop's core still asks in a system dialog where the webview must not be able to confirm
   ([ADR 0018], [ADR 0028], [ADR 0030]).
@@ -234,11 +235,13 @@ the core refuses leaves them as they were.
 The section talks to the core only through the `cloud_*` commands, and never sees a token ([desktop.md § IPC
 surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-sync-changed`.
 
-- **Not connected.** A field for the server address and a field for the device name (the host name by default, 1 to
-  64 characters), and **Connect**. The page sends the typed text once to `cloud_connect_begin`. Rust normalizes it,
-  checks the server, and asks in a native dialog that names the server; the page shows no confirmation of its own and
-  never builds an address. `declined` and `cancelled` show a short status. A refused address, a version mismatch or
-  "the server has no admin yet" show plain sentences. While the browser is open, **Cancel** calls
+- **Not connected.** A field for the server address and a field for the device name (the host name by default, 1 to 64
+  characters), and **Connect**. The form fills the device name with `cloud_default_device_name` while the user has not
+  typed in it, and an emptied field stays empty, which means the same name ([ADR 0097] § 4). Re-pair, Connect again
+  and Change address have no such field. The page sends the typed text once to `cloud_connect_begin`. Rust normalizes
+  it, checks the server, and asks in a native dialog that names the server; the page shows no confirmation of its own
+  and never builds an address. `declined` and `cancelled` show a short status. A refused address, a version mismatch
+  or "the server has no admin yet" show plain sentences. While the browser is open, **Cancel** calls
   `cloud_connect_cancel`. For `other_user` the page says which account signed in and calls
   `cloud_connect_replace(true)`; Rust asks in a native dialog that names the waiting changes, so the page shows no
   confirmation of its own ([ADR 0044]).
@@ -250,6 +253,19 @@ surface](desktop.md#ipc-surface), [ADR 0044], [ADR 0047]). It reloads on `cloud-
   user signs in again in the browser, with a native dialog that names the old and the new server), and
   **Disconnect**, after the confirmation modal (it keeps every waiting change). A refresh token in the fallback file
   shows the same warning as the SGDB key.
+- **Whether the server answers** (`ConnectionMark`; [ADR 0097] § 3). It shows next to "Connected", only while the
+  account is `active`. When the section opens, the page shows `cloud_status` and then calls
+  `cloud_check_connection` once; after that it follows `cloud-sync-changed`. An answer of the check that is older than
+  a later read of the status is dropped, and a failed check changes nothing.
+
+  | `reachable` | Mark                                              | Text for screen readers      |
+  |-------------|---------------------------------------------------|------------------------------|
+  | `true`      | A green dot (`buttonPositive`)                    | "The server answers."        |
+  | `false`     | `alert-circle` in `buttonNegative`, a button      | "The server does not answer" |
+  | `null`      | "Checking…" while the check runs, else no mark    | The visible text             |
+
+  The button's tooltip (`InfoTip` with another icon) opens on hover, keyboard focus and a tap. It says when the last
+  answer came, in local time, or that the server has not answered yet.
 - **Profile picture** (`ProfilePictureSection`; [ADR 0090] § Pictures). It shows below the account, only while
   `pictures_status` says `available`. It shows the local picture as an asset URL of `picture_file` (or the initial of
   the display name), and "Waiting to sync" while `pending`. **Change…** calls `pictures_choose_via_picker`; `null`
@@ -364,9 +380,13 @@ The `game` route (`apps/desktop/src/game/`) shows, from top to bottom:
     An empty number is no limit. A line says that the newest snapshot is never deleted, and that a change applies
     after the next snapshot or in the daily cleanup. The page checks the numbers first (so a message names the field)
     and sends `backups_config_update` with only the fields that changed: a field that is left out stays as it is,
-    and `null` sets a limit or the globs to none. A stricter retention asks in a native dialog from Rust. After
-    `declined`, the form says that nothing was changed and keeps the typed values, so a second **Save settings** asks
-    again. A stored change that arrives while the form is open (`backups-changed`) fills the fields that the user did
+    and `null` sets a limit or the globs to none. Nothing saves itself ([ADR 0096] § 2). While the save runs, also
+    while a native question is open, the fields are disabled and the button is disabled and says "Saving…".
+  - **After a save**, a status line says what happened: the settings are saved, and how many snapshots were deleted,
+    or how many wait for the next cleanup and why (`wait_reason`: the user's choice, another operation, the backups
+    folder is not there, or the delete failed). A stricter retention asks in a native dialog from Rust
+    ([ADR 0097] § 2). After `declined`, nothing is stored: the retention numbers and rules show the stored limits
+    again, the other edits stay in the form as unsaved, and the line says so. A stored change that arrives while the form is open (`backups-changed`) fills the fields that the user did
     not edit.
   - **Back up now** (`backups_snapshot_create`) with an optional note of up to 200 characters. A line says that a backup
     while the game runs can mix two moments. Progress is `backup-progress` of this game with the operation `snapshot`
@@ -774,3 +794,5 @@ shows "Cannot reach the server" with a **Try again** button.
 [ADR 0069]: ../decisions/0069-d1-security-review-and-implementation-details.md
 [ADR 0078]: ../decisions/0078-the-s2-web-ui.md
 [ADR 0079]: ../decisions/0079-s2-security-review-and-implementation-details.md
+[ADR 0096]: ../decisions/0096-theme-sync-and-the-web-theme-editor-are-d5-and-the-releases-come-last.md
+[ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md

@@ -67,6 +67,8 @@ onMounted(async () => {
   if (disposed) unlisten()
   else stop = unlisten
   await cloud.reload()
+  // Once for each opening of the page (ADR 0097 § 3). It can take seconds, so the lists do not wait for it.
+  if (!disposed) void cloud.check()
   await loadLists()
 })
 onScopeDispose(() => {
@@ -99,7 +101,11 @@ const when = (ms: number): string => new Date(ms).toLocaleString()
         v-if="cloud.state.status.backfill_choice === null && cloud.state.status.status === 'active'"
         @answered="changed"
       />
-      <CloudAccount :status="cloud.state.status" @changed="changed" />
+      <CloudAccount
+        :status="cloud.state.status"
+        :checking="cloud.state.checking"
+        @changed="changed"
+      />
       <CloudBackupsSwitch
         v-if="cloud.state.status.save_storage && cloud.state.status.status === 'active'"
         :status="cloud.state.status"

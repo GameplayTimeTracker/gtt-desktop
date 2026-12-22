@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useId } from 'vue'
+import { ref, useId, type Component } from 'vue'
 import InfoIcon from '../icons/info.svg?component'
 
 // An (i) icon that shows a help text (ADR 0093): on hover, on keyboard focus, and on a click or a tap for touch. The
@@ -8,6 +8,8 @@ import InfoIcon from '../icons/info.svg?component'
 defineProps<{
   /** The button's accessible name, such as "About Program path". */
   label: string
+  /** Another mark than the (i), for a state that the text explains. */
+  icon?: Component
 }>()
 
 const id = useId()
@@ -24,7 +26,7 @@ const open = ref(false)
       @click="open = !open"
       @blur="open = false"
     >
-      <InfoIcon class="icon" aria-hidden="true" />
+      <component :is="icon ?? InfoIcon" class="icon" aria-hidden="true" />
     </button>
     <span :id="id" role="tooltip" class="tooltip" :data-open="open ? 'true' : 'false'">
       <slot />

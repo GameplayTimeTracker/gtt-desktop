@@ -277,6 +277,8 @@ export interface Scenario {
   running?: boolean
   /** The server refuses this computer: the library shows Re-pair needed. */
   reauth?: boolean
+  /** The server does not answer: Settings shows the mark for it. */
+  unreachable?: boolean
 }
 
 /** The fixture table for one scenario. */
@@ -288,10 +290,18 @@ export function fixturesFor({
   legacy = false,
   running: run = true,
   reauth = false,
+  unreachable = false,
 }: Scenario = {}): FakeCore {
   const themeId = scheme === 'dark' ? DARK_ID : LIGHT_ID
   const list = empty ? [] : games
-  const account = cloud ? { ...cloudStatus, status: reauth ? 'needs_reauth' : 'active' } : null
+  const account = cloud
+    ? {
+        ...cloudStatus,
+        status: reauth ? 'needs_reauth' : 'active',
+        reachable: !unreachable,
+        last_answer_at: unreachable ? NOW - 2 * H : cloudStatus.last_answer_at,
+      }
+    : null
   const perGame = (fn: (g: Game) => unknown, fallback: unknown) => ({
     arg: 'gameId',
     map: Object.fromEntries(games.map((g) => [g.id, fn(g)])),
