@@ -63,6 +63,7 @@ pub(super) fn timing() -> Timing {
             ..super::restore::RestoreTiming::default()
         },
         presence: super::presence::PresenceTiming::default(),
+        reach: super::reachability::ReachTiming::default(),
     }
 }
 

@@ -18,6 +18,7 @@
 //! [ADR 0014]: ../../../../docs/decisions/0014-file-paths-from-native-pickers.md
 //! [ADR 0018]: ../../../../docs/decisions/0018-launch-confirmations.md
 
+use desktop_core::backups::{RetentionAnswer, RetentionConfirmRequest};
 use desktop_core::launcher::{ConfirmReason, ConfirmRequest, Confirmation, LaunchConfirmer};
 use desktop_core::model::LaunchKind;
 use tauri::{WebviewWindow, Wry};
@@ -465,6 +466,97 @@ impl desktop_core::backups::BackupConfirmer for NativeBackupConfirmer {
             return Confirmation::Declined;
         };
         show_core_confirmation(&self.window, request).await
+    }
+}
+
+impl desktop_core::backups::RetentionConfirmer for NativeBackupConfirmer {
+    /// The question with three answers ([ADR 0097] § 2), in the same slot as every other dialog: a
+    /// busy slot is Cancel. **Save and keep for now** is the first button, because Windows makes
+    /// the first one the default: Enter never deletes.
+    ///
+    /// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+    async fn confirm_retention(&self, request: &RetentionConfirmRequest) -> RetentionAnswer {
+        let Some(_slot) = crate::picker::begin() else {
+            return RetentionAnswer::Cancel;
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.window
+            .dialog()
+            .message(shown_import_text(&request.message))
+            .title(shown_import_text(&request.title))
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                request.keep.clone(),
+                request.delete.clone(),
+                request.cancel.clone(),
+            ))
+            .parent(&self.window)
+            .show_with_result(move |result| {
+                let _ = tx.send(result);
+            });
+        retention_answer(rx.await.ok().as_ref(), request)
+    }
+}
+
+/// The answer that the dialog plugin's result stands for; `None` is a dialog that never showed.
+///
+/// With `YesNoCancelCustom`, a click comes back as `Custom` with the label of the button on both
+/// systems: on Windows rfd returns it, on Linux rfd returns `Yes`, `No` or `Cancel` and the plugin
+/// puts the label in. A closed dialog, Escape and a dialog that failed to open are `Cancel` in
+/// rfd, which the plugin turns into the Cancel label. So only the two exact labels store
+/// anything, and everything else, a plain `Yes` or `No` too, is Cancel.
+fn retention_answer(
+    result: Option<&MessageDialogResult>,
+    request: &RetentionConfirmRequest,
+) -> RetentionAnswer {
+    match result {
+        Some(MessageDialogResult::Custom(label)) if *label == request.delete => {
+            RetentionAnswer::DeleteNow
+        }
+        Some(MessageDialogResult::Custom(label)) if *label == request.keep => {
+            RetentionAnswer::KeepForNow
+        }
+        _ => RetentionAnswer::Cancel,
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use desktop_core::backups::{RetentionChangeInfo, retention_delete_request};
+
+    use super::*;
+
+    #[test]
+    fn only_the_two_exact_labels_store_anything() {
+        let request = retention_delete_request(&RetentionChangeInfo {
+            game_name: "Hades".to_owned(),
+            auto: None,
+            manual: None,
+            deleted_now: 2,
+        });
+        let custom = |label: &str| MessageDialogResult::Custom(label.to_owned());
+        let answer = |result: MessageDialogResult| retention_answer(Some(&result), &request);
+
+        assert_eq!(answer(custom(&request.delete)), RetentionAnswer::DeleteNow);
+        assert_eq!(answer(custom(&request.keep)), RetentionAnswer::KeepForNow);
+        for other in [
+            custom(&request.cancel),
+            custom(""),
+            custom("Yes"),
+            custom("save and delete now"),
+            custom(&format!("{} ", request.delete)),
+            MessageDialogResult::Yes,
+            MessageDialogResult::No,
+            MessageDialogResult::Ok,
+            MessageDialogResult::Cancel,
+        ] {
+            assert_eq!(answer(other.clone()), RetentionAnswer::Cancel, "{other:?}");
+        }
+        assert_eq!(retention_answer(None, &request), RetentionAnswer::Cancel);
+        // Two equal labels could not be told apart.
+        assert_ne!(request.delete, request.keep);
+        assert_ne!(request.delete, request.cancel);
+        assert_ne!(request.keep, request.cancel);
     }
 }
 

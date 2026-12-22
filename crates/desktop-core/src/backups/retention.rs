@@ -11,16 +11,46 @@
 //! [ADR 0029]: ../../../../docs/decisions/0029-retention-and-blob-garbage-collection.md
 //! [ADR 0067]: ../../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
 
+use std::collections::HashSet;
+use std::time::Duration;
+
 use protocol::saves::{
     GameRetention, RetentionCandidate, RetentionPolicy, RetentionRule, snapshots_to_expire,
 };
+use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
-use super::lock::OperationGuard;
-use super::{BackupConfig, Backups, SnapshotTrigger, load_config, wire_time};
-use crate::error::CoreResult;
+use super::lock::{Acquired, Admission, OperationGuard, OperationKey, OperationKind};
+use super::{BackupConfig, BackupFailure, Backups, SnapshotTrigger, load_config, wire_time};
+use crate::error::{CoreError, CoreResult};
 use crate::ids::{GameId, SnapshotId};
 use crate::model::Timestamp;
+
+/// How long `backups_config_update` waits for the root lock before it leaves the snapshots to the
+/// next clean-up: the page waits for its answer. A snapshot of the same game that runs meanwhile
+/// ends with a retention run of its own.
+const LOCK_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_secs(10)
+};
+
+/// Why the snapshots that a stricter retention deletes wait for the next clean-up
+/// (`backups_config_update`, [ADR 0097] § 2). The config is stored in every case.
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotsWait {
+    /// The user chose to keep them for now.
+    Kept,
+    /// Another operation on the backups root (a snapshot, a restore, a root move) took too long.
+    Busy,
+    /// The backups root that the user chose is missing.
+    RootUnavailable,
+    /// The delete failed. Nothing was deleted.
+    Failed,
+}
 
 /// A limit of a config as the shared policy's `u32`. The database's CHECK keeps the limits in
 /// range (1 to 1000 snapshots, 1 to 3650 days); a value outside `u32` is clamped, which keeps
@@ -163,6 +193,32 @@ pub(crate) async fn snapshots_of(
         .collect())
 }
 
+/// Deletes the snapshots of a game that its stored policies expire at `now`; with `only`, no other
+/// than those. Returns how many it deleted. A game without a config has no policies: nothing goes.
+/// Call it in a transaction, under the root lock.
+async fn expire(
+    conn: &mut SqliteConnection,
+    game_id: GameId,
+    now: Timestamp,
+    only: Option<&HashSet<SnapshotId>>,
+) -> CoreResult<usize> {
+    let Some(config) = load_config(conn, game_id).await? else {
+        return Ok(0);
+    };
+    let snapshots = snapshots_of(conn, game_id).await?;
+    let mut ids = to_delete(&snapshots, &retention_of(&config), now);
+    if let Some(only) = only {
+        ids.retain(|id| only.contains(id));
+    }
+    for id in &ids {
+        sqlx::query("DELETE FROM backup_snapshot WHERE id = ?1")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(ids.len())
+}
+
 impl Backups {
     /// Runs the retention policies of one game, deleted or not, under the root lock (`_guard`):
     /// deletes the snapshots that [`to_delete`] names, in one transaction, and emits
@@ -179,18 +235,7 @@ impl Backups {
         now: Timestamp,
     ) -> CoreResult<usize> {
         let deleted = crate::games::write_tx(&self.pool, async |conn: &mut SqliteConnection| {
-            let Some(config) = load_config(conn, game_id).await? else {
-                return Ok(0);
-            };
-            let snapshots = snapshots_of(conn, game_id).await?;
-            let ids = to_delete(&snapshots, &retention_of(&config), now);
-            for id in &ids {
-                sqlx::query("DELETE FROM backup_snapshot WHERE id = ?1")
-                    .bind(id)
-                    .execute(&mut *conn)
-                    .await?;
-            }
-            Ok(ids.len())
+            expire(conn, game_id, now, None).await
         })
         .await?;
         if deleted > 0 {
@@ -198,6 +243,77 @@ impl Backups {
             self.emit_changed(game_id);
         }
         Ok(deleted)
+    }
+
+    /// Deletes the snapshots that the retention question `counted`, after its answer **Save and
+    /// delete now** and after the new config is stored ([ADR 0097] § 2), then runs GC step 1.
+    ///
+    /// The decision runs again under the root lock, with the stored policies and the snapshots of
+    /// now, and a snapshot goes only when it is in both lists. One that became old, or was made,
+    /// while the question was open therefore stays for the next clean-up, and so does one that the
+    /// policies keep again. The newest snapshot of the game never goes (the shared decision).
+    /// All of them go in one transaction, or none.
+    ///
+    /// Returns how many of the counted snapshots are gone. That includes those that a clean-up
+    /// deleted while this waited for the lock: a snapshot of the game that ran meanwhile ends with
+    /// a retention run, which already used the new policies.
+    ///
+    /// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+    pub(super) async fn delete_counted(
+        &self,
+        game_id: GameId,
+        counted: &HashSet<SnapshotId>,
+    ) -> Result<usize, SnapshotsWait> {
+        let waits = |error: &CoreError| {
+            tracing::warn!(
+                %game_id,
+                code = error.code(),
+                "the snapshots of a stricter retention wait for the next clean-up"
+            );
+            let is = |failure: BackupFailure| error.code() == CoreError::from(failure).code();
+            if is(BackupFailure::Busy) {
+                SnapshotsWait::Busy
+            } else if is(BackupFailure::RootUnavailable) {
+                SnapshotsWait::RootUnavailable
+            } else {
+                SnapshotsWait::Failed
+            }
+        };
+        let key = OperationKey::game(game_id, OperationKind::Retention);
+        let acquired =
+            tokio::time::timeout(LOCK_WAIT, self.lock.acquire(key, Admission::Refuse)).await;
+        let guard = match acquired {
+            Ok(Ok(Acquired::Run(guard))) => guard,
+            // `Refuse` never joins.
+            Ok(Ok(Acquired::Joined)) | Err(_) => {
+                return Err(waits(&BackupFailure::Busy.into()));
+            }
+            Ok(Err(error)) => return Err(waits(&error)),
+        };
+        // Without the root the blobs cannot go, so the snapshots stay too. A root move needs the
+        // lock, so the answer holds until the end.
+        self.root().await.map_err(|error| waits(&error))?;
+        let (deleted, gone) =
+            crate::games::write_tx(&self.pool, async |conn: &mut SqliteConnection| {
+                let deleted = expire(conn, game_id, crate::db::now(), Some(counted)).await?;
+                let left = snapshots_of(conn, game_id)
+                    .await?
+                    .iter()
+                    .filter(|snapshot| counted.contains(&SnapshotId::from_uuid(snapshot.id)))
+                    .count();
+                Ok((deleted, counted.len().saturating_sub(left)))
+            })
+            .await
+            .map_err(|error| waits(&error))?;
+        if deleted > 0 {
+            tracing::info!(%game_id, deleted, "a stricter retention deleted snapshots");
+            self.emit_changed(game_id);
+        }
+        // The rows are gone. Blobs that stay go with the next garbage collection.
+        if let Err(error) = self.gc_db_locked(&guard).await {
+            tracing::warn!(code = error.code(), "garbage collection failed");
+        }
+        Ok(gone)
     }
 
     /// Retention for one game and then GC step 1, under the root lock: after a new snapshot of

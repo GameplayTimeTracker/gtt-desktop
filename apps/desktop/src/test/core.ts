@@ -123,6 +123,8 @@ const COMMAND_NAMES = [
   'gamesRestore',
   'gamesPurgeViaDialog',
   'cloudStatus',
+  'cloudCheckConnection',
+  'cloudDefaultDeviceName',
   'cloudConnectBegin',
   'cloudConnectReplace',
   'cloudConnectCancel',
@@ -179,7 +181,13 @@ export function systemDark() {
 }
 
 /** What `backups_config_update` returns when it stored the change. */
-export const updated = <T>(config: T) => ({ outcome: 'updated' as const, config })
+export const updated = <T>(config: T) => ({
+  outcome: 'updated' as const,
+  config,
+  deleted: 0,
+  waiting: 0,
+  wait_reason: null,
+})
 
 export const fail = (code: string, message = code, details?: unknown) => ({
   status: 'error' as const,
@@ -208,6 +216,8 @@ export function resetCore(): void {
   )
   commands.gamesListDeleted.mockResolvedValue(ok([]))
   commands.cloudStatus.mockResolvedValue(ok(null))
+  commands.cloudCheckConnection.mockResolvedValue(ok(null))
+  commands.cloudDefaultDeviceName.mockResolvedValue('Gaming PC')
   commands.cloudGamesUnidentified.mockResolvedValue(ok([]))
   commands.cloudRejections.mockResolvedValue(ok([]))
   commands.cloudGameMapping.mockResolvedValue(ok(null))

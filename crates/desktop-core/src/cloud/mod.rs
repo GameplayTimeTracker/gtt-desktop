@@ -5,6 +5,7 @@
 //!
 //! - [`url`]: the normalized server address.
 //! - [`http`]: the HTTP client, and the `server-info` check.
+//! - [`reachability`]: whether the account's server answers ([ADR 0097]).
 //! - [`pkce`] and [`loopback`]: the pairing's secrets, the authorize address and the loopback
 //!   listener.
 //! - [`sync`]: the sync worker, its runs (with the snapshot uploads), the backfill and the session
@@ -32,6 +33,7 @@
 //! [ADR 0068]: ../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
 //! [ADR 0090]: ../../../docs/decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 //! [ADR 0067]: ../../../docs/decisions/0067-d1-cloud-backups-switches-existing-snapshots-shared-rules-and-cloud-restore.md
+//! [ADR 0097]: ../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 
 pub mod accounts;
 pub mod backups;
@@ -44,6 +46,7 @@ pub mod pictures;
 pub(crate) mod pkce;
 pub(crate) mod presence;
 pub mod proxy;
+pub(crate) mod reachability;
 pub mod rejections;
 pub mod restore;
 pub mod service;
@@ -64,6 +67,8 @@ mod fake_server_tests;
 mod presence_tests;
 #[cfg(test)]
 mod privacy_tests;
+#[cfg(test)]
+mod reachability_tests;
 #[cfg(test)]
 mod restore_tests;
 #[cfg(test)]
@@ -89,6 +94,7 @@ pub use self::rejections::{MAX_REJECTIONS_PER_ACCOUNT, Rejection};
 pub use self::restore::{CLOUD_SNAPSHOTS_PAGE, CloudRestored, CloudSnapshot, CloudSnapshotPage};
 pub use self::service::{
     BrowserOpen, Cloud, CloudStatus, ConnectOutcome, ConnectUi, ForgetOutcome, GameCloudMapping,
+    default_device_name,
 };
 pub use self::sync::CloudRejection;
 pub use self::sync::privacy::PrivacyState;

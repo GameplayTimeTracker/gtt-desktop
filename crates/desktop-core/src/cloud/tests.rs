@@ -710,6 +710,7 @@ fn is_private_at_follows_the_stored_settings() {
         privacy_read_at: None,
         picture_id: None,
         privacy_private_until: None,
+        last_answer_at: None,
     };
     let t = 10_000_000;
     let margin = accounts::PRIVATE_UNTIL_MARGIN_MS;

@@ -228,11 +228,17 @@ export const commands = {
 	/**
 	 * Changes the globs, the triggers or the retention of a game's save backups. The save folder is
 	 * not in the patch: it comes from the picker only. A change that makes a retention policy
-	 * stricter (it could delete more snapshots) is applied only after a native confirmation that
-	 * Rust shows, with the policies and how many snapshots they delete; the approve button is
-	 * **Change**. Returns `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when the
-	 * user does not confirm or another native dialog is open: then nothing changed. Other changes
-	 * need no dialog. The page cannot answer the dialog.
+	 * stricter (it could delete more snapshots) is applied only after a native question that Rust
+	 * shows. When it deletes no snapshot now, the approve button is **Change**. When it does, the
+	 * answers are **Save and keep for now**, **Save and delete now** and **Cancel** ([ADR 0097] § 2).
+	 * Other changes need no dialog. The page cannot answer the dialog.
+	 * 
+	 * Returns `{ outcome: "updated", config, deleted, waiting, wait_reason }`, where `waiting`
+	 * snapshots stay for the next clean-up because of `wait_reason`; or `{ outcome: "declined" }`
+	 * when the user does not confirm, another native dialog is open, or the retention changed while
+	 * the question was open: then nothing changed.
+	 * 
+	 * [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 	 */
 	backupsConfigUpdate: (gameId: GameId, patch: BackupConfigPatch_Deserialize, options?: InvokeOptions) => typedError<ConfigUpdateOutcome_Serialize, ErrorPayload_Serialize>(__TAURI_INVOKE("backups_config_update", { gameId, patch }, options)),
 	/** Deletes a game's save backup config. Its snapshots stay. */
@@ -315,11 +321,31 @@ export const commands = {
 	/**
 	 * The cloud account (`null` when there is none): the server address, the display name, the
 	 * status, session sync, where the refresh token is stored (`keyring`, or `file` with a warning),
-	 * and the number of waiting changes ([ADR 0044]). Never a token.
+	 * the number of waiting changes, and whether the server answered the newest call
+	 * (`reachable`, `null` before the first one) with the time of its last answer ([ADR 0044],
+	 * [ADR 0097] § 3). Never a token.
 	 * 
 	 * [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+	 * [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 	 */
 	cloudStatus: (options?: InvokeOptions) => typedError<CloudStatus_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_status", undefined, options)),
+	/**
+	 * Asks the account's server for its `server-info` once, when nothing talked to it in the last
+	 * 30 s, and returns `cloud_status` after it ([ADR 0097] § 3). Calls at the same time share one
+	 * request, and it takes at most 10 s. A server that does not answer is no error: `reachable` is
+	 * `false`. Without an account, or with one that is not `active`, it calls nothing.
+	 * 
+	 * [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+	 */
+	cloudCheckConnection: (options?: InvokeOptions) => typedError<CloudStatus_Serialize | null, ErrorPayload_Serialize>(__TAURI_INVOKE("cloud_check_connection", undefined, options)),
+	/**
+	 * The device name that `cloud_connect_begin` uses for an empty field: the host name without
+	 * hidden characters, cut to 64 characters, or `Desktop` ([ADR 0097] § 4). The connect form
+	 * fills its field with it.
+	 * 
+	 * [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+	 */
+	cloudDefaultDeviceName: (options?: InvokeOptions) => __TAURI_INVOKE<string>("cloud_default_device_name", undefined, options),
 	/**
 	 * Connects to the server at the address the user typed ([ADR 0044]). Rust normalizes the
 	 * address, checks `server-info`, asks in a native dialog that names the server (with the
@@ -1020,6 +1046,15 @@ export type CloudStatus_Deserialize = {
 	last_connected_at?: number | null,
 	last_synced_at?: number | null,
 	/**
+	 *  Whether the server answered the newest call of the account, in the API's form
+	 *  ([ADR 0097] § 3); `None` before the first call after a start or a pairing.
+	 * 
+	 *  [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+	 */
+	reachable?: boolean | null,
+	/**  When the server last answered, also before this start; `None` = never. */
+	last_answer_at?: number | null,
+	/**
 	 *  The answer to the backfill question; `None` until the user answers it (the UI asks after
 	 *  the first connect).
 	 */
@@ -1074,6 +1109,15 @@ export type CloudStatus_Serialize = {
 	pending_changes: number,
 	last_connected_at: number | null,
 	last_synced_at: number | null,
+	/**
+	 *  Whether the server answered the newest call of the account, in the API's form
+	 *  ([ADR 0097] § 3); `None` before the first call after a start or a pairing.
+	 * 
+	 *  [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+	 */
+	reachable: boolean | null,
+	/**  When the server last answered, also before this start; `None` = never. */
+	last_answer_at: number | null,
 	/**
 	 *  The answer to the backfill question; `None` until the user answers it (the UI asks after
 	 *  the first connect).
@@ -1246,16 +1290,27 @@ export type ConfigDropReason =
 "not_reviewed";
 
 /**
- *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
- *  or `{ "outcome": "declined" }`.
+ *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … },
+ *  "deleted": 2, "waiting": 0, "wait_reason": null }` or `{ "outcome": "declined" }`.
  */
 export type ConfigUpdateOutcome = ConfigUpdateOutcome_Serialize | ConfigUpdateOutcome_Deserialize;
 
 /**
- *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
- *  or `{ "outcome": "declined" }`.
+ *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … },
+ *  "deleted": 2, "waiting": 0, "wait_reason": null }` or `{ "outcome": "declined" }`.
  */
-export type ConfigUpdateOutcome_Deserialize = { outcome: "updated"; config: BackupConfig_Deserialize } | 
+export type ConfigUpdateOutcome_Deserialize = 
+/**  The new config is stored. */
+{ outcome: "updated"; config: BackupConfig_Deserialize; 
+/**  How many of the snapshots that the question counted are deleted now. */
+deleted: number; 
+/**
+ *  How many of them the next clean-up deletes: after the next snapshot of the game, or in
+ *  the daily job. 0 when the change deletes nothing now.
+ */
+waiting: number; 
+/**  Why they wait; `None` when none does. */
+wait_reason?: SnapshotsWait | null } | 
 /**
  *  A stricter retention that the user did not approve (or the dialog could not open, or
  *  the policies changed while it was open). Nothing changed.
@@ -1263,10 +1318,21 @@ export type ConfigUpdateOutcome_Deserialize = { outcome: "updated"; config: Back
 { outcome: "declined" };
 
 /**
- *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
- *  or `{ "outcome": "declined" }`.
+ *  What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … },
+ *  "deleted": 2, "waiting": 0, "wait_reason": null }` or `{ "outcome": "declined" }`.
  */
-export type ConfigUpdateOutcome_Serialize = { outcome: "updated"; config: BackupConfig_Serialize } | 
+export type ConfigUpdateOutcome_Serialize = 
+/**  The new config is stored. */
+{ outcome: "updated"; config: BackupConfig_Serialize; 
+/**  How many of the snapshots that the question counted are deleted now. */
+deleted: number; 
+/**
+ *  How many of them the next clean-up deletes: after the next snapshot of the game, or in
+ *  the daily job. 0 when the change deletes nothing now.
+ */
+waiting: number; 
+/**  Why they wait; `None` when none does. */
+wait_reason: SnapshotsWait | null } | 
 /**
  *  A stricter retention that the user did not approve (or the dialog could not open, or
  *  the policies changed while it was open). Nothing changed.
@@ -3063,6 +3129,22 @@ export type Snapshot_Serialize = {
 	/**  The session that triggered an auto snapshot, while it exists. */
 	session_id: SessionId | null,
 };
+
+/**
+ *  Why the snapshots that a stricter retention deletes wait for the next clean-up
+ *  (`backups_config_update`, [ADR 0097] § 2). The config is stored in every case.
+ * 
+ *  [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+ */
+export type SnapshotsWait = 
+/**  The user chose to keep them for now. */
+"kept" | 
+/**  Another operation on the backups root (a snapshot, a restore, a root move) took too long. */
+"busy" | 
+/**  The backups root that the user chose is missing. */
+"root_unavailable" | 
+/**  The delete failed. Nothing was deleted. */
+"failed";
 
 /**  The result of `stats_totals`: every game that is not deleted, and their sum. */
 export type StatsTotals = {

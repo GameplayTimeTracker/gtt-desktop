@@ -196,6 +196,8 @@ export const cloudStatus = {
   pending_changes: 0,
   last_connected_at: NOW - 3 * D,
   last_synced_at: NOW - 4 * 60 * 1000,
+  reachable: true,
+  last_answer_at: NOW - 60 * 1000,
   backfill_choice: 'all',
   paused_reason: null,
   last_error: null,
@@ -289,6 +291,7 @@ export function fixturesFor({
 }: Scenario = {}): FakeCore {
   const themeId = scheme === 'dark' ? DARK_ID : LIGHT_ID
   const list = empty ? [] : games
+  const account = cloud ? { ...cloudStatus, status: reauth ? 'needs_reauth' : 'active' } : null
   const perGame = (fn: (g: Game) => unknown, fallback: unknown) => ({
     arg: 'gameId',
     map: Object.fromEntries(games.map((g) => [g.id, fn(g)])),
@@ -343,7 +346,9 @@ export function fixturesFor({
               snapshot_count: 2,
             },
           ],
-      cloud_status: cloud ? { ...cloudStatus, status: reauth ? 'needs_reauth' : 'active' } : null,
+      cloud_status: account,
+      cloud_check_connection: account,
+      cloud_default_device_name: 'Desktop PC',
       cloud_games_unidentified:
         cloud && !empty ? [{ game_id: games[8]!.id, name: games[8]!.name }] : [],
       cloud_rejections: [],

@@ -51,6 +51,7 @@ use super::mapping;
 use super::outbox::{self, Jitter, SystemJitter};
 use super::pkce::{PairingSecrets, authorize_url};
 use super::presence::{PresenceShared, PresenceTiming};
+use super::reachability::{ReachTiming, Reachability};
 use super::restore::RestoreTiming;
 use super::sync::{SyncShared, SyncTiming};
 use super::url::{ServerUrl, normalize};
@@ -84,6 +85,8 @@ pub(crate) struct Timing {
     pub(crate) restore: RestoreTiming,
     /// The presence task's heartbeat, token bucket and shutdown time.
     pub(crate) presence: PresenceTiming,
+    /// How old a check of the server may be, and how often its last answer is stored.
+    pub(crate) reach: ReachTiming,
 }
 
 impl Default for Timing {
@@ -98,6 +101,7 @@ impl Default for Timing {
             sync: SyncTiming::default(),
             restore: RestoreTiming::default(),
             presence: PresenceTiming::default(),
+            reach: ReachTiming::default(),
         }
     }
 }
@@ -195,6 +199,13 @@ pub struct CloudStatus {
     pub pending_changes: u32,
     pub last_connected_at: Option<Timestamp>,
     pub last_synced_at: Option<Timestamp>,
+    /// Whether the server answered the newest call of the account, in the API's form
+    /// ([ADR 0097] § 3); `None` before the first call after a start or a pairing.
+    ///
+    /// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+    pub reachable: Option<bool>,
+    /// When the server last answered, also before this start; `None` = never.
+    pub last_answer_at: Option<Timestamp>,
     /// The answer to the backfill question; `None` until the user answers it (the UI asks after
     /// the first connect).
     pub backfill_choice: Option<BackfillChoice>,
@@ -289,6 +300,8 @@ pub(super) struct Inner {
     presence: PresenceShared,
     /// The profile picture's state ([`super::pictures`]).
     pictures: super::pictures::PicturesShared,
+    /// Whether the account's server answers ([`super::reachability`]).
+    reach: Reachability,
 }
 
 /// What [`Cloud::prepare`] found out before the dialog.
@@ -344,13 +357,14 @@ impl Cloud {
         jitter: Arc<dyn Jitter>,
         data_folder: PathBuf,
     ) -> Self {
+        // The client reports each call to the service that owns it, so it holds a weak reference.
         Self {
-            inner: Arc::new(Inner {
+            inner: Arc::new_cyclic(|inner| Inner {
                 pool,
                 local_user_id,
                 events,
                 secrets,
-                client: CloudClient::new(timing.client),
+                client: CloudClient::for_service(timing.client, inner.clone()),
                 timing,
                 session: Mutex::default(),
                 refresh_lock: tokio::sync::Mutex::new(()),
@@ -361,6 +375,7 @@ impl Cloud {
                 recovery: Mutex::default(),
                 presence: PresenceShared::default(),
                 pictures: super::pictures::PicturesShared::default(),
+                reach: Reachability::default(),
             }),
         }
     }
@@ -401,6 +416,10 @@ impl Cloud {
 
     pub(super) fn presence_shared(&self) -> &PresenceShared {
         &self.inner.presence
+    }
+
+    pub(super) fn reachability(&self) -> &Reachability {
+        &self.inner.reach
     }
 
     pub(super) fn data_folder(&self) -> &std::path::Path {
@@ -496,7 +515,10 @@ impl Cloud {
             }
         };
         let (paused_reason, last_error) = self.inner.sync.reasons();
+        let (reachable, last_answer_at) = self.inner.reach.status_of(&account);
         Ok(Some(CloudStatus {
+            reachable,
+            last_answer_at,
             cloud_backups_prompt: account.cloud_backups_prompt(),
             save_storage: account.save_storage,
             cloud_backups: account.cloud_backups,
@@ -865,6 +887,7 @@ impl Cloud {
         })
         .await;
         let (id, queued) = stored?;
+        self.inner.reach.pairing_changed();
         if replace.is_some() {
             // Another user's account: the picture was the old user's ([ADR 0090] § Pictures).
             self.forget_picture().await;
@@ -1024,6 +1047,7 @@ impl Cloud {
             accounts::delete(conn, account.id).await.map(drop)
         })
         .await?;
+        self.inner.reach.pairing_changed();
         self.clear_access();
         self.pairing().pending = None;
         // The picture is the profile of that server's user ([ADR 0090] § Pictures).
@@ -1281,24 +1305,31 @@ fn check_tokens(tokens: &TokenResponse) -> CoreResult<()> {
     Ok(())
 }
 
+/// The name of this PC for a pairing when the user gives none: the host name, cleaned
+/// ([`device_name_from_host`]). `cloud_default_device_name` fills the connect form with it
+/// ([ADR 0097] § 4).
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+#[must_use]
+pub fn default_device_name() -> String {
+    device_name_from_host(&sysinfo::System::host_name().unwrap_or_default())
+}
+
+/// `host` without control and format characters, cut to 64 characters and trimmed; `Desktop` when
+/// nothing is left. The result passes [`checked_device_name`] unchanged, so a form that sends it
+/// back gives the same name as an empty field.
+fn device_name_from_host(host: &str) -> String {
+    super::clean_server_text(host, protocol::DEVICE_NAME_MAX_CHARS)
+        .unwrap_or_else(|| "Desktop".to_owned())
+}
+
 /// The device name the user gave: trimmed, 1 to 64 characters, no control or format characters
-/// (the server's rules, [ADR 0043]). Empty means the host name.
+/// (the server's rules, [ADR 0043]). Empty means [`default_device_name`].
 ///
 /// [ADR 0043]: ../../../../docs/decisions/0043-desktop-pairing-oauth-devices-token-rotation-revocation.md
 fn checked_device_name(input: &str) -> CoreResult<String> {
     if input.trim().is_empty() {
-        let host = sysinfo::System::host_name().unwrap_or_default();
-        let host: String = host
-            .chars()
-            .filter(|c| !crate::games::validate::is_hidden(*c))
-            .take(protocol::DEVICE_NAME_MAX_CHARS)
-            .collect();
-        let host = host.trim();
-        return Ok(if host.is_empty() {
-            "Desktop".to_owned()
-        } else {
-            host.to_owned()
-        });
+        return Ok(default_device_name());
     }
     let name = crate::games::validate::name("device_name", input, protocol::DEVICE_NAME_MAX_CHARS)?;
     crate::games::validate::plain_text("device_name", &name)?;
@@ -1449,6 +1480,28 @@ mod tests {
             );
         }
         assert!(checked_device_name(&"é".repeat(64)).is_ok());
+    }
+
+    #[test]
+    fn the_default_device_name_is_the_cleaned_host_name() {
+        for (host, name) in [
+            ("gaming-pc", "gaming-pc"),
+            ("", "Desktop"),
+            ("  \u{200b}\n ", "Desktop"),
+            ("a\u{202e}b\u{0}c", "abc"),
+        ] {
+            assert_eq!(device_name_from_host(host), name, "{host:?}");
+        }
+        assert_eq!(device_name_from_host(&"é".repeat(80)), "é".repeat(64));
+        // The form sends the filled name back: it is the same name as an empty field.
+        for host in ["gaming-pc", "", &format!("{} x", "y".repeat(63)), "a  b"] {
+            let name = device_name_from_host(host);
+            assert_eq!(checked_device_name(&name).expect("valid"), name);
+        }
+        assert_eq!(
+            checked_device_name("").expect("empty"),
+            default_device_name()
+        );
     }
 
     #[test]

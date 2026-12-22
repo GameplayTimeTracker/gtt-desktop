@@ -35,6 +35,11 @@ pub(crate) enum OperationKind {
     /// Purging a deleted game (ADR 0050): its snapshot rows go, so no snapshot, restore or GC of
     /// the root may run meanwhile.
     Purge,
+    /// Deleting the snapshots that a stricter retention expires, right after the user approved it
+    /// ([ADR 0097] § 2).
+    ///
+    /// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+    Retention,
     /// No operation: the updater waits until none runs, and holds the lock while the app shuts
     /// down and installs ([`super::Backups::wait_for_idle`]).
     Update,

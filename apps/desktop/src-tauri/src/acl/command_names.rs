@@ -79,6 +79,8 @@ pub const COMMANDS: &[&str] = &[
     "links_open",
     "updates_check",
     "cloud_status",
+    "cloud_check_connection",
+    "cloud_default_device_name",
     "cloud_connect_begin",
     "cloud_connect_replace",
     "cloud_connect_cancel",

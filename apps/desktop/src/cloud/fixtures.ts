@@ -16,6 +16,8 @@ export const cloudStatus = (
   pending_changes: 0,
   last_connected_at: 1_700_000_000_000,
   last_synced_at: null,
+  reachable: true,
+  last_answer_at: 1_700_000_000_000,
   backfill_choice: 'all',
   paused_reason: null,
   last_error: null,

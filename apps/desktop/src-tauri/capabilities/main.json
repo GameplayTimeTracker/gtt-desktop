@@ -73,6 +73,8 @@
     "allow-links-open",
     "allow-updates-check",
     "allow-cloud-status",
+    "allow-cloud-check-connection",
+    "allow-cloud-default-device-name",
     "allow-cloud-connect-begin",
     "allow-cloud-connect-replace",
     "allow-cloud-connect-cancel",

@@ -16,14 +16,18 @@
 //! - TLS is rustls with the platform's certificate store. Plain `http` is allowed ([ADR 0003]):
 //!   the address comes from the user, who confirmed the plain-HTTP warning.
 //!
+//! Each call that ends is reported to the service that owns the client, which knows from it whether
+//! the account's server answers ([`super::reachability`], [ADR 0097]).
+//!
 //! The bearer token goes into a header marked sensitive, and no error or log line holds it.
 //!
 //! [ADR 0003]: ../../../../docs/decisions/0003-plain-http-allowed.md
 //! [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
 //! [ADR 0047]: ../../../../docs/decisions/0047-session-sync-outbox-worker-batch-api-tombstones.md
 //! [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
+//! [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 
-use std::sync::OnceLock;
+use std::sync::{OnceLock, Weak};
 use std::time::Duration;
 
 use protocol::{SecretToken, ServerInfo};
@@ -32,6 +36,8 @@ use reqwest::{Method, StatusCode, redirect};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::reachability::CallStart;
+use super::service::{Cloud, Inner};
 use super::url::ServerUrl;
 use crate::error::{CloudFailure, CoreError, CoreResult};
 
@@ -86,6 +92,14 @@ impl HttpError {
         matches!(self, Self::Status { status: s, .. } if *s == status)
     }
 
+    /// Whether this is an answer in the API's own form: an error with the API's error body. The
+    /// server was reached then ([ADR 0097] § 3).
+    ///
+    /// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+    fn is_api_answer(&self) -> bool {
+        self.code().is_some()
+    }
+
     /// The server's error code, if it answered with one.
     pub(crate) fn code(&self) -> Option<&str> {
         match self {
@@ -126,6 +140,9 @@ struct ErrorBody {
 pub(crate) struct CloudClient {
     limits: ClientLimits,
     http: std::sync::Arc<OnceLock<reqwest::Client>>,
+    /// The service that learns from each call whether its server answers. `None` in tests of the
+    /// client alone.
+    service: Option<Weak<Inner>>,
 }
 
 impl std::fmt::Debug for CloudClient {
@@ -141,6 +158,29 @@ impl CloudClient {
         Self {
             limits,
             http: std::sync::Arc::default(),
+            service: None,
+        }
+    }
+
+    /// A client whose calls are reported to `service` ([`Cloud::record_call`]).
+    pub(super) fn for_service(limits: ClientLimits, service: Weak<Inner>) -> Self {
+        Self {
+            service: Some(service),
+            ..Self::new(limits)
+        }
+    }
+
+    /// Notes the begin of a call, for [`Report::end`].
+    fn report(&self, server: &ServerUrl) -> Report {
+        let call = self
+            .service
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map(|inner| Cloud::from_inner(inner).reachability().call_start());
+        Report {
+            service: self.service.clone(),
+            server: server.clone(),
+            call,
         }
     }
 
@@ -201,8 +241,13 @@ impl CloudClient {
         bearer: Option<&SecretToken>,
         body: Option<&B>,
     ) -> Result<T, HttpError> {
-        let bytes = self.send(server, request, bearer, body).await?;
-        serde_json::from_slice(&bytes).map_err(|_| HttpError::BadResponse)
+        let report = self.report(server);
+        let answer = self
+            .send(server, request, bearer, body)
+            .await
+            .and_then(|answer| answer.json());
+        report.end_of(&answer).await;
+        answer
     }
 
     /// A call whose answer has no body that matters (`204`).
@@ -219,9 +264,10 @@ impl CloudClient {
             query: &[],
             max_body: None,
         };
-        self.send(server, &request, bearer, None::<&()>)
-            .await
-            .map(drop)
+        let report = self.report(server);
+        let answer = self.send(server, &request, bearer, None::<&()>).await;
+        report.end(answered(&answer)).await;
+        answer.map(drop)
     }
 
     async fn send<B: Serialize + ?Sized>(
@@ -230,7 +276,7 @@ impl CloudClient {
         spec: &Request<'_>,
         bearer: Option<&SecretToken>,
         body: Option<&B>,
-    ) -> Result<Vec<u8>, HttpError> {
+    ) -> Result<Answer, HttpError> {
         let body = match body {
             Some(body) => {
                 Payload::Json(serde_json::to_vec(body).map_err(|_| HttpError::BadResponse)?)
@@ -246,9 +292,7 @@ impl CloudClient {
             max_body: spec.max_body,
             timeout: None,
         };
-        self.exchange(server, &exchange, bearer)
-            .await
-            .map(|answer| answer.body)
+        self.exchange_unreported(server, &exchange, bearer).await
     }
 
     /// One request with any body and extra headers: the upload routes ([ADR 0068]). A `2xx`
@@ -257,6 +301,28 @@ impl CloudClient {
     ///
     /// [ADR 0068]: ../../../../docs/decisions/0068-the-upload-worker-and-cloud-restore.md
     pub(crate) async fn exchange(
+        &self,
+        server: &ServerUrl,
+        spec: &Exchange<'_>,
+        bearer: Option<&SecretToken>,
+    ) -> Result<Answer, HttpError> {
+        let report = self.report(server);
+        let answer = self.exchange_unreported(server, spec, bearer).await;
+        if spec.method == Method::HEAD {
+            // An answer to `HEAD` has no body, so an error cannot show whose it is: only the
+            // header of the upload protocol, or no answer at all, says something.
+            match &answer {
+                Ok(answer) if answer.upload_offset.is_some() => report.end(true).await,
+                Err(HttpError::Network | HttpError::BadResponse) => report.end(false).await,
+                Ok(_) | Err(HttpError::Status { .. }) => {}
+            }
+        } else {
+            report.end(answered(&answer)).await;
+        }
+        answer
+    }
+
+    async fn exchange_unreported(
         &self,
         server: &ServerUrl,
         spec: &Exchange<'_>,
@@ -364,6 +430,28 @@ impl CloudClient {
         bearer: Option<&SecretToken>,
         stall: Duration,
     ) -> Result<Download, HttpError> {
+        let report = self.report(server);
+        let mut answer = self
+            .download_unreported(server, path, headers, bearer, stall)
+            .await;
+        match &mut answer {
+            Ok(download) => {
+                report.end(!download.is_text()).await;
+                download.report = Some(self.report(server));
+            }
+            Err(error) => report.end(error.is_api_answer()).await,
+        }
+        answer
+    }
+
+    async fn download_unreported(
+        &self,
+        server: &ServerUrl,
+        path: &str,
+        headers: &[(&'static str, String)],
+        bearer: Option<&SecretToken>,
+        stall: Duration,
+    ) -> Result<Download, HttpError> {
         let http = self.http().map_err(|error| {
             tracing::error!(code = %error.code(), ?error, "no HTTP client");
             HttpError::Network
@@ -435,7 +523,56 @@ impl CloudClient {
             content_range,
             response,
             stall,
+            report: None,
         })
+    }
+}
+
+/// A call that runs, for the service that owns the client.
+struct Report {
+    service: Option<Weak<Inner>>,
+    server: ServerUrl,
+    call: Option<CallStart>,
+}
+
+impl std::fmt::Debug for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Report")
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Report {
+    /// The call ended: `answered` is whether the server answered in the API's form.
+    async fn end(&self, answered: bool) {
+        if let (Some(call), Some(inner)) =
+            (self.call, self.service.as_ref().and_then(Weak::upgrade))
+        {
+            Cloud::from_inner(inner)
+                .record_call(call, &self.server, answered)
+                .await;
+        }
+    }
+
+    /// [`end`](Self::end) of a call whose answer was read as the type it must have.
+    async fn end_of<T>(&self, answer: &Result<T, HttpError>) {
+        self.end(match answer {
+            Ok(_) => true,
+            Err(error) => error.is_api_answer(),
+        })
+        .await;
+    }
+}
+
+/// Whether the server answered in the API's own form ([ADR 0097] § 3): a success with a body
+/// that the API sends, or an error with the API's error body.
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+fn answered(answer: &Result<Answer, HttpError>) -> bool {
+    match answer {
+        Ok(answer) => answer.is_api_body(),
+        Err(error) => error.is_api_answer(),
     }
 }
 
@@ -452,9 +589,19 @@ pub(crate) struct Download {
     pub(crate) content_range: Option<ContentRange>,
     response: reqwest::Response,
     stall: Duration,
+    /// Reports how the body ends.
+    report: Option<Report>,
 }
 
 impl Download {
+    /// Whether the body is text: a page of something else than the API, which sends images and
+    /// plain bytes here.
+    fn is_text(&self) -> bool {
+        self.content_type
+            .as_deref()
+            .is_some_and(|content_type| content_type.trim_start().starts_with("text/"))
+    }
+
     /// Appends the next piece of the body to `out`: its length, or `None` at the end. A piece
     /// that takes longer than the stall limit, or a connection that breaks, is
     /// [`HttpError::Network`].
@@ -462,17 +609,33 @@ impl Download {
         &mut self,
         out: &mut Vec<u8>,
     ) -> Result<Option<usize>, HttpError> {
-        let chunk = tokio::time::timeout(self.stall, self.response.chunk())
-            .await
-            .map_err(|_| HttpError::Network)?
-            .map_err(|error| {
+        let chunk = match tokio::time::timeout(self.stall, self.response.chunk()).await {
+            Ok(Ok(chunk)) => chunk,
+            Ok(Err(error)) => {
                 tracing::debug!(%error, "a cloud download broke");
-                HttpError::Network
-            })?;
+                self.end_report(false).await;
+                return Err(HttpError::Network);
+            }
+            Err(_) => {
+                self.end_report(false).await;
+                return Err(HttpError::Network);
+            }
+        };
+        if chunk.is_none() {
+            let answered = !self.is_text();
+            self.end_report(answered).await;
+        }
         Ok(chunk.map(|chunk| {
             out.extend_from_slice(&chunk);
             chunk.len()
         }))
+    }
+
+    /// Reports the end of the body, once.
+    async fn end_report(&mut self, answered: bool) {
+        if let Some(report) = self.report.take() {
+            report.end(answered).await;
+        }
     }
 }
 
@@ -549,6 +712,19 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// Whether the API can have sent this body: none, an image, plain bytes, or JSON. A proxy or
+    /// the sign-in page of a public network answers with HTML.
+    fn is_api_body(&self) -> bool {
+        let binary = self.content_type.as_deref().is_some_and(|content_type| {
+            let content_type = content_type.trim_start();
+            content_type.starts_with("image/")
+                || content_type.starts_with("application/octet-stream")
+        });
+        binary
+            || self.body.is_empty()
+            || serde_json::from_slice::<serde::de::IgnoredAny>(&self.body).is_ok()
+    }
+
     /// The body as JSON.
     pub(crate) fn json<T: DeserializeOwned>(&self) -> Result<T, HttpError> {
         serde_json::from_slice(&self.body).map_err(|_| HttpError::BadResponse)

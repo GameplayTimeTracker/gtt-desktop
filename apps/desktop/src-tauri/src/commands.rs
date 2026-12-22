@@ -157,6 +157,8 @@ pub(crate) fn collect() -> Commands<Wry> {
         links_open,
         updates_check,
         cloud_status,
+        cloud_check_connection,
+        cloud_default_device_name,
         cloud_connect_begin,
         cloud_connect_replace,
         cloud_connect_cancel,
@@ -845,11 +847,17 @@ pub(crate) async fn backups_config_set_save_path_via_picker(
 
 /// Changes the globs, the triggers or the retention of a game's save backups. The save folder is
 /// not in the patch: it comes from the picker only. A change that makes a retention policy
-/// stricter (it could delete more snapshots) is applied only after a native confirmation that
-/// Rust shows, with the policies and how many snapshots they delete; the approve button is
-/// **Change**. Returns `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when the
-/// user does not confirm or another native dialog is open: then nothing changed. Other changes
-/// need no dialog. The page cannot answer the dialog.
+/// stricter (it could delete more snapshots) is applied only after a native question that Rust
+/// shows. When it deletes no snapshot now, the approve button is **Change**. When it does, the
+/// answers are **Save and keep for now**, **Save and delete now** and **Cancel** ([ADR 0097] § 2).
+/// Other changes need no dialog. The page cannot answer the dialog.
+///
+/// Returns `{ outcome: "updated", config, deleted, waiting, wait_reason }`, where `waiting`
+/// snapshots stay for the next clean-up because of `wait_reason`; or `{ outcome: "declined" }`
+/// when the user does not confirm, another native dialog is open, or the retention changed while
+/// the question was open: then nothing changed.
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 #[tauri::command]
 pub(crate) async fn backups_config_update(
     window: WebviewWindow<Wry>,
@@ -1026,12 +1034,38 @@ pub(crate) async fn updates_check(app: AppHandle<Wry>) -> IpcResult<UpdateCheckO
 
 /// The cloud account (`null` when there is none): the server address, the display name, the
 /// status, session sync, where the refresh token is stored (`keyring`, or `file` with a warning),
-/// and the number of waiting changes ([ADR 0044]). Never a token.
+/// the number of waiting changes, and whether the server answered the newest call
+/// (`reachable`, `null` before the first one) with the time of its last answer ([ADR 0044],
+/// [ADR 0097] § 3). Never a token.
 ///
 /// [ADR 0044]: ../../../../docs/decisions/0044-connecting-the-desktop-url-native-confirmation-browser-loopback-token.md
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
 #[tauri::command]
 pub(crate) async fn cloud_status(core: State<'_, Core>) -> IpcResult<Option<CloudStatus>> {
     ipc(core.cloud().status().await)
+}
+
+/// Asks the account's server for its `server-info` once, when nothing talked to it in the last
+/// 30 s, and returns `cloud_status` after it ([ADR 0097] § 3). Calls at the same time share one
+/// request, and it takes at most 10 s. A server that does not answer is no error: `reachable` is
+/// `false`. Without an account, or with one that is not `active`, it calls nothing.
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+#[tauri::command]
+pub(crate) async fn cloud_check_connection(
+    core: State<'_, Core>,
+) -> IpcResult<Option<CloudStatus>> {
+    ipc(core.cloud().check_connection().await)
+}
+
+/// The device name that `cloud_connect_begin` uses for an empty field: the host name without
+/// hidden characters, cut to 64 characters, or `Desktop` ([ADR 0097] § 4). The connect form
+/// fills its field with it.
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+#[tauri::command]
+pub(crate) fn cloud_default_device_name() -> String {
+    desktop_core::cloud::default_device_name()
 }
 
 /// Connects to the server at the address the user typed ([ADR 0044]). Rust normalizes the

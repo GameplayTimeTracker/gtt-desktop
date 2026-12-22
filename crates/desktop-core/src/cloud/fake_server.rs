@@ -95,6 +95,10 @@ pub(crate) enum InfoReply {
     Redirect,
     /// `200` with HTML.
     NotJson,
+    /// `502` with the HTML error page of a proxy.
+    BadGateway,
+    /// `503` with JSON that is not the API's error body.
+    ForeignJson,
 }
 
 /// What the server knows and saw.
@@ -537,6 +541,14 @@ async fn info(State(state): Shared) -> Response {
         )
             .into_response(),
         Some(InfoReply::NotJson) => "<html>hello</html>".into_response(),
+        Some(InfoReply::BadGateway) => {
+            (StatusCode::BAD_GATEWAY, "<html>502 Bad Gateway</html>").into_response()
+        }
+        Some(InfoReply::ForeignJson) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "no backend" })),
+        )
+            .into_response(),
     }
 }
 

@@ -331,12 +331,12 @@ fn a_new_config_has_the_shared_default_policies() {
     assert_eq!(retention.check(), Ok(()));
 }
 
-fn write(folder: &Path, relative: &str, content: &[u8]) {
+pub(super) fn write(folder: &Path, relative: &str, content: &[u8]) {
     std::fs::write(folder.join(relative), content).expect("write");
 }
 
 /// The IDs of a game's snapshots, newest first.
-async fn snapshot_ids(core: &Core, game: GameId) -> Vec<SnapshotId> {
+pub(super) async fn snapshot_ids(core: &Core, game: GameId) -> Vec<SnapshotId> {
     core.backups()
         .snapshots_list(game)
         .await
@@ -347,7 +347,7 @@ async fn snapshot_ids(core: &Core, game: GameId) -> Vec<SnapshotId> {
 }
 
 /// Makes a snapshot `days` older and gives it `trigger`.
-async fn age_snapshot(core: &Core, id: SnapshotId, days: i64, trigger: &str) {
+pub(super) async fn age_snapshot(core: &Core, id: SnapshotId, days: i64, trigger: &str) {
     sqlx::query(
         "UPDATE backup_snapshot SET created_at = created_at - ?1, trigger = ?2 WHERE id = ?3",
     )
@@ -359,7 +359,7 @@ async fn age_snapshot(core: &Core, id: SnapshotId, days: i64, trigger: &str) {
     .expect("age");
 }
 
-async fn blob_count(core: &Core) -> i64 {
+pub(super) async fn blob_count(core: &Core) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM backup_blob")
         .fetch_one(core.pool())
         .await
@@ -621,166 +621,5 @@ fn policies_are_described_in_words() {
     assert_eq!(
         describe(policy(Some(5), Some(7), And)),
         "keep the newest 5 snapshots, but only those of the last 7 days"
-    );
-}
-
-/// Answers every confirmation with `answer`, and keeps the requests.
-struct Answer {
-    answer: crate::launcher::Confirmation,
-    asked: std::sync::Mutex<Vec<crate::backups::BackupConfirmRequest>>,
-}
-
-impl Answer {
-    fn new(answer: crate::launcher::Confirmation) -> Self {
-        Self {
-            answer,
-            asked: std::sync::Mutex::default(),
-        }
-    }
-
-    fn asked(&self) -> Vec<crate::backups::BackupConfirmRequest> {
-        self.asked.lock().expect("lock").clone()
-    }
-}
-
-impl crate::backups::BackupConfirmer for Answer {
-    async fn confirm(
-        &self,
-        request: &crate::backups::BackupConfirmRequest,
-    ) -> crate::launcher::Confirmation {
-        self.asked.lock().expect("lock").push(request.clone());
-        self.answer
-    }
-}
-
-/// A game with three manual snapshots (the default manual policy keeps all of them).
-async fn game_with_three_manual_snapshots(core: &Core) -> (GameId, tempfile::TempDir) {
-    let saves = super::tempdir().expect("tempdir");
-    let game = insert_game(core, "Hades").await;
-    pick(core, game, saves.path()).await.expect("pick");
-    for content in [b"1", b"2", b"3"] {
-        write(saves.path(), "s.sav", content);
-        core.backups()
-            .snapshot_create(game, None)
-            .await
-            .expect("snapshot");
-    }
-    (game, saves)
-}
-
-fn patch(value: serde_json::Value) -> crate::backups::BackupConfigPatch {
-    serde_json::from_value(value).expect("patch")
-}
-
-#[tokio::test]
-async fn a_stricter_retention_asks_first_and_a_no_changes_nothing() {
-    use crate::backups::ConfigUpdateOutcome;
-    use crate::launcher::Confirmation;
-    let core = core().await;
-    let (game, _saves) = game_with_three_manual_snapshots(&core).await;
-    let before = core
-        .backups()
-        .config_get(game)
-        .await
-        .expect("get")
-        .expect("config");
-
-    for answer in [Confirmation::Declined] {
-        let dialog = Answer::new(answer);
-        let outcome = core
-            .backups()
-            .config_update(game, patch(json!({ "manual_keep_last": 1 })), &dialog)
-            .await
-            .expect("update");
-        assert_eq!(outcome, ConfigUpdateOutcome::Declined);
-        let asked = dialog.asked();
-        assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].title, "Keep fewer snapshots?");
-        assert_eq!(asked[0].approve, "Change");
-        let lines: Vec<&str> = asked[0].message.lines().collect();
-        assert!(lines.contains(
-            &"Manual and before-restore snapshots: keep every snapshot → keep the newest 1 snapshot"
-        ), "{lines:?}");
-        assert!(!asked[0].message.contains("Automatic snapshots"));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("Snapshots deleted at the next clean-up: 2 ")),
-            "{lines:?}"
-        );
-        assert_eq!(lines.last(), Some(&"Game: Hades"));
-    }
-    assert_eq!(
-        core.backups().config_get(game).await.expect("get"),
-        Some(before.clone()),
-        "nothing changed"
-    );
-    assert_eq!(snapshot_ids(&core, game).await.len(), 3);
-
-    let dialog = Answer::new(Confirmation::Approved);
-    let outcome = core
-        .backups()
-        .config_update(game, patch(json!({ "manual_keep_last": 1 })), &dialog)
-        .await
-        .expect("update");
-    let ConfigUpdateOutcome::Updated(config) = outcome else {
-        panic!("not updated");
-    };
-    assert_eq!(config.manual_keep_last, Some(1));
-    assert_eq!(dialog.asked().len(), 1);
-}
-
-#[tokio::test]
-async fn other_changes_and_looser_retention_need_no_dialog() {
-    use crate::backups::ConfigUpdateOutcome;
-    use crate::launcher::Confirmation;
-    let core = core().await;
-    let (game, _saves) = game_with_three_manual_snapshots(&core).await;
-    let dialog = Answer::new(Confirmation::Declined);
-    for change in [
-        json!({ "min_session_minutes": 5, "include_globs": ["*.sav"] }),
-        json!({ "auto_keep_days": 60 }),
-        json!({ "auto_keep_days": null }),
-        json!({ "auto_keep_rule": "and" }),
-    ] {
-        let outcome = core
-            .backups()
-            .config_update(game, patch(change.clone()), &dialog)
-            .await
-            .expect("update");
-        assert!(
-            matches!(outcome, ConfigUpdateOutcome::Updated(_)),
-            "{change}"
-        );
-    }
-    assert!(dialog.asked().is_empty());
-    // A bad value fails before any dialog.
-    let error = core
-        .backups()
-        .config_update(game, patch(json!({ "manual_keep_last": 0 })), &dialog)
-        .await
-        .expect_err("out of range");
-    assert_eq!(error.code(), "validation.invalid");
-    assert!(dialog.asked().is_empty());
-}
-
-/// A stricter policy that deletes nothing of today's snapshots says so, and that it deletes
-/// more over time.
-#[tokio::test]
-async fn a_stricter_retention_that_deletes_nothing_now_says_so() {
-    use crate::launcher::Confirmation;
-    let core = core().await;
-    let (game, _saves) = game_with_three_manual_snapshots(&core).await;
-    let dialog = Answer::new(Confirmation::Declined);
-    core.backups()
-        .config_update(game, patch(json!({ "manual_keep_days": 7 })), &dialog)
-        .await
-        .expect("update");
-    let message = &dialog.asked()[0].message;
-    assert!(
-        message.contains(
-            "Snapshots deleted now: none. The new settings delete more snapshots over time."
-        ),
-        "{message}"
     );
 }

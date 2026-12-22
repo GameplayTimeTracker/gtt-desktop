@@ -246,6 +246,28 @@ flowchart TD
   wait behind a switch or a pause ([ADR 0068]). The UI
   shows "N changes waiting" in Settings → Cloud, and a small indicator in the app header while N is above 0.
 
+### Whether the server answers
+
+`cloud_status` has `reachable` and `last_answer_at` for the mark next to "Connected" ([ADR 0097] § 3).
+
+- **Every call counts, and it is recorded in one place.** The HTTP client reports each finished call: sync runs,
+  uploads, restores, presence, pictures, the SGDB proxy, the token refresh and `server-info`. A download counts at its
+  head and at its end. A call that its caller drops before it ends says nothing.
+- **An answer is an answer in the API's own form**: a success with a body that the API sends, or an error with the API's
+  error body (a `401` too). No connection, a timeout, a TLS error, a redirect and any other body (a proxy's error page,
+  the sign-in page of a public network) are no answer. A `HEAD` error has no body, so it counts neither way.
+- **The newest check decides.** Calls overlap, so a failure counts only when the server gave no answer since the failed
+  call began.
+- **Only calls to the account's address count**, and only those that began after its pairing. The check of a new server
+  says nothing about the account's. A new, replaced or moved account starts at `null`, and so does each start of the
+  app.
+- `last_answer_at` is exact while the app runs. The column on `cloud_accounts` is written at most once a minute, so
+  after a restart the time can be a minute too old.
+- A change of `reachable` emits `cloud-sync-changed`. An answer that changes nothing emits nothing.
+- **The check for the page.** `cloud_check_connection` reads `server-info` once when the newest check is older than
+  30 s. A failed check counts as a check too. Calls at the same time share one request. Only an `active` account is
+  checked: the desktop does not contact the server of an account that the user disconnected.
+
 ## Snapshots
 
 The server side of this section is S1 ([ADR 0059] to [ADR 0066]; routes in
@@ -437,3 +459,4 @@ presence rows ([ADR 0090], [ADR 0091]).
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
+[ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md

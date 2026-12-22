@@ -58,6 +58,7 @@ pub(crate) mod workers;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -73,8 +74,9 @@ pub use self::config::{
 };
 pub use self::confirm::{
     BackupConfirmRequest, BackupConfirmer, CloudSource, MAX_SHOWN_DELETES, RestoreConfirmInfo,
-    RetentionChangeInfo, SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request,
-    retention_confirm_request,
+    RetentionAnswer, RetentionChangeInfo, RetentionConfirmRequest, RetentionConfirmer,
+    SnapshotDeleteInfo, delete_confirm_request, restore_confirm_request, retention_confirm_request,
+    retention_delete_request,
 };
 pub(crate) use self::from_cloud::CloudRestoreHold;
 #[cfg(test)]
@@ -86,6 +88,7 @@ pub use self::restore::{
     RestoringGames,
 };
 pub(crate) use self::restore::{RestoreShared, RowsProblem, manifest_of};
+pub use self::retention::SnapshotsWait;
 pub(crate) use self::retention::retention_of;
 pub use self::root::{BackupsRoot, BackupsRootInfo, ROOT_DIR_KEY};
 pub use self::root_move::{RootChangeOutcome, RootRejectReason};
@@ -109,12 +112,22 @@ pub(crate) fn wire_time(ms: Timestamp) -> WireTime {
     WireTime::from_unix_ms(ms).unwrap_or(if ms < 0 { WireTime::MIN } else { WireTime::MAX })
 }
 
-/// What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … } }`
-/// or `{ "outcome": "declined" }`.
+/// What `backups_config_update` returns. In JSON: `{ "outcome": "updated", "config": { … },
+/// "deleted": 2, "waiting": 0, "wait_reason": null }` or `{ "outcome": "declined" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(tag = "outcome", content = "config", rename_all = "snake_case")]
+#[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ConfigUpdateOutcome {
-    Updated(BackupConfig),
+    /// The new config is stored.
+    Updated {
+        config: Box<BackupConfig>,
+        /// How many of the snapshots that the question counted are deleted now.
+        deleted: u32,
+        /// How many of them the next clean-up deletes: after the next snapshot of the game, or in
+        /// the daily job. 0 when the change deletes nothing now.
+        waiting: u32,
+        /// Why they wait; `None` when none does.
+        wait_reason: Option<SnapshotsWait>,
+    },
     /// A stricter retention that the user did not approve (or the dialog could not open, or
     /// the policies changed while it was open). Nothing changed.
     Declined,
@@ -483,16 +496,26 @@ impl Backups {
 
     /// `backups_config_update`: changes the fields the patch sets, after checking each of them.
     /// A change that makes a retention policy stricter ([`retention::is_stricter`]) needs the
-    /// native confirmation first: it names the policies that change and how many of the game's
-    /// snapshots the new policies delete. Any answer but **Change** changes nothing
-    /// (`declined`). Other changes need no dialog. Emits `backups-changed`.
+    /// native confirmation first; other changes need no dialog. Emits `backups-changed`.
+    ///
+    /// - When the new policies delete no snapshot now that the old ones keep, the question has two
+    ///   answers, and any answer but **Change** changes nothing (`declined`).
+    /// - Otherwise it has three ([ADR 0097] § 2): store and delete these snapshots now, store and
+    ///   leave them to the next clean-up, or change nothing. Only the snapshots that the question
+    ///   counted are deleted, and only those that the stored policy still deletes under the root
+    ///   lock. When that cannot run now, the config stays stored and the outcome says that the
+    ///   snapshots wait.
+    ///
+    /// When the policies changed while the question was open, the answer changes nothing.
+    ///
+    /// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
     ///
     /// # Errors
     ///
     /// - `game.not_found` for an unknown or soft-deleted game
     /// - `backups.no_config` when the game has no config yet (the first pick creates it)
     /// - `validation.invalid` with the field for a value out of range or a bad glob
-    pub async fn config_update<C: BackupConfirmer>(
+    pub async fn config_update<C: RetentionConfirmer>(
         &self,
         game_id: GameId,
         patch: BackupConfigPatch,
@@ -519,31 +542,49 @@ impl Backups {
         );
         let stricter = retention::is_stricter(old.auto, new.auto)
             || retention::is_stricter(old.manual, new.manual);
+        // The snapshots that the question counts, and whether the user wants them deleted now.
+        let mut counted = HashSet::new();
+        let mut delete_now = false;
         if stricter {
             let snapshots = {
                 let mut conn = self.pool.acquire().await?;
                 retention::snapshots_of(&mut conn, game_id).await?
             };
             let now = db::now();
-            let kept_now: std::collections::HashSet<_> =
-                retention::to_delete(&snapshots, &old, now)
-                    .into_iter()
-                    .collect();
-            let deleted_now = retention::to_delete(&snapshots, &new, now)
+            // What the old policies delete too is no result of this change: it is not counted.
+            let expired_before: HashSet<_> = retention::to_delete(&snapshots, &old, now)
                 .into_iter()
-                .filter(|id| !kept_now.contains(id))
-                .count();
+                .collect();
+            counted = retention::to_delete(&snapshots, &new, now)
+                .into_iter()
+                .filter(|id| !expired_before.contains(id))
+                .collect();
             let change = |old: RetentionPolicy, new: RetentionPolicy| {
                 (old != new).then(|| (retention::describe(old), retention::describe(new)))
             };
-            let request = confirm::retention_confirm_request(&confirm::RetentionChangeInfo {
+            let info = confirm::RetentionChangeInfo {
                 game_name: name,
                 auto: change(old.auto, new.auto),
                 manual: change(old.manual, new.manual),
-                deleted_now,
-            });
-            if confirmer.confirm(&request).await != Confirmation::Approved {
-                return Ok(ConfigUpdateOutcome::Declined);
+                deleted_now: counted.len(),
+            };
+            let answer = if counted.is_empty() {
+                match confirmer
+                    .confirm(&confirm::retention_confirm_request(&info))
+                    .await
+                {
+                    Confirmation::Approved => RetentionAnswer::KeepForNow,
+                    Confirmation::Declined => RetentionAnswer::Cancel,
+                }
+            } else {
+                confirmer
+                    .confirm_retention(&confirm::retention_delete_request(&info))
+                    .await
+            };
+            match answer {
+                RetentionAnswer::DeleteNow => delete_now = true,
+                RetentionAnswer::KeepForNow => {}
+                RetentionAnswer::Cancel => return Ok(ConfigUpdateOutcome::Declined),
             }
         }
         let written = crate::games::write_tx(&self.pool, async |conn: &mut SqliteConnection| {
@@ -567,7 +608,25 @@ impl Backups {
             return Ok(ConfigUpdateOutcome::Declined);
         };
         self.emit_changed(game_id);
-        Ok(ConfigUpdateOutcome::Updated(config))
+        // The config stays stored whatever happens to the snapshots now.
+        let result = if counted.is_empty() {
+            Ok(0)
+        } else if delete_now {
+            self.delete_counted(game_id, &counted).await
+        } else {
+            Err(SnapshotsWait::Kept)
+        };
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let (deleted, waiting, wait_reason) = match result {
+            Ok(deleted) => (count(deleted), 0, None),
+            Err(reason) => (0, count(counted.len()), Some(reason)),
+        };
+        Ok(ConfigUpdateOutcome::Updated {
+            config: Box::new(config),
+            deleted,
+            waiting,
+            wait_reason,
+        })
     }
 
     /// [`config_update`](Self::config_update) without any dialog, for tests.

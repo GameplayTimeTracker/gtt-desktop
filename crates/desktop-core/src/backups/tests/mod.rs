@@ -11,6 +11,7 @@ mod paths;
 mod picked;
 mod restore;
 mod retention;
+mod retention_question;
 mod root;
 mod root_move;
 mod save_path;

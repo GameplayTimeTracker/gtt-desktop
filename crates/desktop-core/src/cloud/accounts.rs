@@ -148,7 +148,7 @@ macro_rules! account_columns {
          cloud_backups_since, existing_snapshots_choice, uploads_paused, uploads_paused_at,
          last_connected_at, last_synced_at, created_at, updated_at, social, pictures,
          privacy_default, privacy_session, privacy_session_until, privacy_read_at, picture_id,
-         privacy_private_until"
+         privacy_private_until, last_answer_at"
     };
 }
 
@@ -207,6 +207,11 @@ pub struct CloudAccount {
     /// learned that it is public. A session that started at or before it is private
     /// ([`is_private_at`]). `None` = never.
     pub privacy_private_until: Option<Timestamp>,
+    /// When the server last answered in the API's form, at most a minute old while the desktop
+    /// talks to it (migration 0012, [ADR 0097] § 3); `None` = never.
+    ///
+    /// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+    pub last_answer_at: Option<Timestamp>,
 }
 
 impl CloudAccount {
@@ -696,6 +701,24 @@ pub async fn set_last_synced(
     at: Timestamp,
 ) -> CoreResult<bool> {
     let updated = sqlx::query("UPDATE cloud_accounts SET last_synced_at = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(at)
+        .execute(conn)
+        .await?
+        .rows_affected();
+    Ok(updated > 0)
+}
+
+/// Records when the server last answered ([ADR 0097] § 3). Returns `false` if there is no such
+/// account. `updated_at` stays: this is bookkeeping, not an edit.
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+pub async fn set_last_answer(
+    conn: &mut SqliteConnection,
+    id: CloudAccountId,
+    at: Timestamp,
+) -> CoreResult<bool> {
+    let updated = sqlx::query("UPDATE cloud_accounts SET last_answer_at = ?2 WHERE id = ?1")
         .bind(id)
         .bind(at)
         .execute(conn)

@@ -34,6 +34,7 @@ fn timing() -> Timing {
         sync: super::sync::SyncTiming::default(),
         restore: super::restore::RestoreTiming::default(),
         presence: super::presence::PresenceTiming::default(),
+        reach: super::reachability::ReachTiming::default(),
     }
 }
 
@@ -960,6 +961,11 @@ async fn a_refused_refresh_needs_a_new_pairing() {
         AccountStatus::NeedsReauth
     );
     assert_eq!(stored_token(&core, row.id).await, None);
+    // The refusal is an answer: the server can be reached (its own event), then the status.
+    assert!(matches!(
+        events.recv().await.expect("event"),
+        CoreEvent::CloudSyncChanged(e) if e.status == Some(AccountStatus::Active)
+    ));
     assert!(matches!(
         events.recv().await.expect("event"),
         CoreEvent::CloudSyncChanged(e) if e.status == Some(AccountStatus::NeedsReauth)

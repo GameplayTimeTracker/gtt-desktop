@@ -3,6 +3,8 @@
 //! The core writes the text in pure functions; the shell shows it in a native dialog, modal to
 //! the main window, and returns the answer through a [`BackupConfirmer`]. The page never sees or
 //! answers the dialog. Only the button labelled [`BackupConfirmRequest::approve`] approves.
+//! One question has three answers, a stricter retention that deletes snapshots now
+//! ([`RetentionConfirmRequest`]).
 //!
 //! Every value is on its own labelled line, and the game's name comes last. A control or Unicode
 //! format character in a value is shown as a `\u{…}` escape, so a value cannot start a line of
@@ -38,6 +40,44 @@ pub trait BackupConfirmer: Sync {
     /// Shows the request and waits for the answer without blocking the async runtime. A dialog
     /// that closes without an answer, or that cannot open, is [`Confirmation::Declined`].
     fn confirm(&self, request: &BackupConfirmRequest) -> impl Future<Output = Confirmation> + Send;
+}
+
+/// The question of a stricter retention that deletes snapshots now ([ADR 0097] § 2): three
+/// answers. Only this question has three; every other one is a [`BackupConfirmRequest`].
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetentionConfirmRequest {
+    pub title: String,
+    pub message: String,
+    /// The label of [`RetentionAnswer::KeepForNow`].
+    pub keep: String,
+    /// The label of [`RetentionAnswer::DeleteNow`].
+    pub delete: String,
+    /// The label of [`RetentionAnswer::Cancel`].
+    pub cancel: String,
+}
+
+/// The answer to a [`RetentionConfirmRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionAnswer {
+    /// Store the new config, then delete the snapshots that the question counted.
+    DeleteNow,
+    /// Store the new config and delete nothing.
+    KeepForNow,
+    /// Change nothing.
+    Cancel,
+}
+
+/// A [`BackupConfirmer`] that can also ask the question with three answers.
+pub trait RetentionConfirmer: BackupConfirmer {
+    /// Shows the request and waits for the answer without blocking the async runtime. A dialog
+    /// that closes without an answer, that cannot open, or whose answer is not known is
+    /// [`RetentionAnswer::Cancel`].
+    fn confirm_retention(
+        &self,
+        request: &RetentionConfirmRequest,
+    ) -> impl Future<Output = RetentionAnswer> + Send;
 }
 
 /// `text` with every control character, Unicode format character and line or paragraph
@@ -294,10 +334,9 @@ pub struct RetentionChangeInfo {
     pub deleted_now: usize,
 }
 
-/// The confirmation of a `backups_config_update` that makes a retention policy stricter. The
-/// approve button is **Change**. The game's name is last, on its own labelled line.
-#[must_use]
-pub fn retention_confirm_request(info: &RetentionChangeInfo) -> BackupConfirmRequest {
+/// The lines that both questions about a stricter retention share: what it means, and each policy
+/// that changes.
+fn retention_lines(info: &RetentionChangeInfo) -> Vec<String> {
     let mut lines = vec![
         "The new settings keep fewer snapshots of this game's saves. A snapshot that retention \
          deletes cannot be restored afterwards. The files in the save folder are not touched."
@@ -312,19 +351,51 @@ pub fn retention_confirm_request(info: &RetentionChangeInfo) -> BackupConfirmReq
             lines.push(format!("{label}: {before} → {after}"));
         }
     }
-    lines.push(match info.deleted_now {
-        0 => "Snapshots deleted now: none. The new settings delete more snapshots over time."
-            .to_owned(),
-        n => format!(
-            "Snapshots deleted at the next clean-up: {n} (after the next snapshot of the game, or \
-             the daily clean-up)"
-        ),
-    });
+    lines
+}
+
+const RETENTION_TITLE: &str = "Keep fewer snapshots?";
+
+/// The confirmation of a `backups_config_update` that makes a retention policy stricter and
+/// deletes no snapshot now. The approve button is **Change**. The game's name is last, on its own
+/// labelled line. When the change deletes snapshots now, the question is
+/// [`retention_delete_request`].
+#[must_use]
+pub fn retention_confirm_request(info: &RetentionChangeInfo) -> BackupConfirmRequest {
+    let mut lines = retention_lines(info);
+    lines.push(
+        "Snapshots deleted now: none. The new settings delete more snapshots over time.".to_owned(),
+    );
     lines.push(format!("Game: {}", shown_name(&info.game_name)));
     BackupConfirmRequest {
-        title: "Keep fewer snapshots?".to_owned(),
+        title: RETENTION_TITLE.to_owned(),
         message: lines.join("\n"),
         approve: "Change".to_owned(),
+        cancel: "Cancel".to_owned(),
+    }
+}
+
+/// The question of a `backups_config_update` whose new policies delete `deleted_now` more
+/// snapshots now ([ADR 0097] § 2). It says that the next clean-up deletes them anyway. The game's
+/// name is last, on its own labelled line.
+///
+/// [ADR 0097]: ../../../../docs/decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
+#[must_use]
+pub fn retention_delete_request(info: &RetentionChangeInfo) -> RetentionConfirmRequest {
+    let mut lines = retention_lines(info);
+    lines.push(format!("Snapshots to delete: {}", info.deleted_now));
+    lines.push(String::new());
+    lines.push(
+        "If you keep them for now, the next clean-up deletes them anyway: after the next snapshot \
+         of the game, or in the daily clean-up."
+            .to_owned(),
+    );
+    lines.push(format!("Game: {}", shown_name(&info.game_name)));
+    RetentionConfirmRequest {
+        title: RETENTION_TITLE.to_owned(),
+        message: lines.join("\n"),
+        keep: "Save and keep for now".to_owned(),
+        delete: "Save and delete now".to_owned(),
         cancel: "Cancel".to_owned(),
     }
 }

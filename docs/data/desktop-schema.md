@@ -42,6 +42,7 @@ Table cloud_accounts {
   uploads_paused_at timestamp [null]
   last_connected_at timestamp
   last_synced_at timestamp
+  last_answer_at timestamp [null, note: 'when the server last answered in the API\'s form, written at most once a minute (migration 0012, ADR 0097); NULL = never']
   created_at timestamp [not null]
   updated_at timestamp
   social boolean [not null, default: false, note: 'the last ServerInfo.social that a sync run or a pairing read (ADR 0090)']
@@ -300,6 +301,7 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 | `game_backup_config.cloud_sync`, `backup_snapshot.cloud_synced_at` | added (0010) | Cloud columns: migration 0007 left them out, migration 0010 (D1) adds them. `cloud_sync` defaults to on, under a global switch ([ADR 0067]) |
 | `cloud_accounts.save_storage`, `cloud_backups`, `cloud_backups_since`, `existing_snapshots_choice`, `uploads_paused`, `uploads_paused_at` | added (0010) | The global Cloud backups switch, its one-time modal and the upload pauses belong to the server connection ([ADR 0067], [ADR 0068]) |
 | `cloud_accounts.social`, `pictures`, `privacy_default`, `privacy_session`, `privacy_session_until`, `privacy_read_at`, `privacy_private_until`, `picture_id` | added (0011) | The server's social and picture flags, the last privacy settings, the local private-until boundary and the server's picture belong to the server connection ([ADR 0090]) |
+| `cloud_accounts.last_answer_at`                  | added (0012) | Settings shows when a server that cannot be reached last answered, also after a restart ([ADR 0097]) |
 | `game_session.presence_sent`                     | added (0011) | Crash recovery ends only the live entries that a run may have left on the server ([ADR 0090]) |
 | `game_cloud_mapping`                             | new       | Maps a local game to a remote `user_game` for each account                              |
 | `sync_outbox`                                    | new       | Offline-first sync ([sync.md](../architecture/sync.md))                                 |
@@ -392,6 +394,9 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
   is `1` from the first presence `PUT` attempt of a run until its last `DELETE` was sent; crash recovery sends a
   `DELETE` only for a recovered session with `1`. It is local bookkeeping: exports and imports do not copy it, and an
   imported session has `0`. No data is converted: no build was released ([ADR 0089]).
+- **The last answer (migration 0012).** `cloud_accounts.last_answer_at` is the time of the last answer of the account's
+  server in the API's own form ([ADR 0097]). It is bookkeeping: a write does not change `updated_at`. Whether the server
+  answers now is not stored.
 - **The outbox kinds of D2.** Both kinds have one row per account: the unique index `(cloud_account_id, kind,
   entity_id)` coalesces them, and a newer change replaces the payload of the waiting row (attempts back to 0, due now).
   - `privacy.update`: `entity_id` is the account's ID. The payload is `{ "update": PrivacyUpdate, "base": "off" | "on" |
@@ -432,3 +437,4 @@ Ref: sync_rejection.cloud_account_id > cloud_accounts.id [delete: cascade]
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
+[ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md

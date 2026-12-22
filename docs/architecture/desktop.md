@@ -181,8 +181,10 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
       `min_session_minutes`, and `auto_keep_last`, `auto_keep_days`, `auto_keep_rule`, `manual_keep_last`,
       `manual_keep_days` and `manual_keep_rule` for the two retention policies. It has no save path. A field that is
       left out stays as it is, and `null` sets a limit or a glob list to none. It returns
-      `{ outcome: "updated", config }`, or `{ outcome: "declined" }` when a change that makes a retention policy
-      stricter was not approved in its native dialog ([§ The config](#the-config)).
+      `{ outcome: "updated", config, deleted, waiting, wait_reason }`, or `{ outcome: "declined" }` when a change that
+      makes a retention policy stricter was not approved in its native dialog ([§ The config](#the-config)).
+      `deleted` and `waiting` count the snapshots of that question: gone now, or left to the next clean-up.
+      `wait_reason` is `null` when none waits, else `kept` (the user's choice), `busy`, `root_unavailable` or `failed`.
     - `backups_config_clear(game_id)` deletes the config. The snapshots stay.
   - Snapshots:
     - `backups_snapshots_list(game_id)` returns the snapshots, newest first, also for a deleted game.
@@ -227,12 +229,20 @@ file the user chooses end in `_via_picker`: Rust opens the native picker, and th
   status objects only.
   - `cloud_status()` returns the account (`null` when there is none): `server_url`, `display_name`, `status`,
     `session_sync`, `plain_http`, where the refresh token is stored (`token_storage`: `keyring`, `file` or `null`),
-    `pending_changes`, `last_connected_at`, `last_synced_at`, the reason for a pause (`paused_reason`), the error of
-    the last run (`last_error`) and the answer to the backfill question (`backfill_choice`, `null` until the user
-    answers). It also holds the cloud backup state ([ADR 0067], [ADR 0068]): `save_storage` (the server stores saves; the UI
-    hides every cloud backup control while it is `false`), `cloud_backups` (`on` or `off`, the global switch),
-    `uploads_paused` (`null`, `upload_not_allowed` or `quota_exceeded`) and `cloud_backups_prompt` (the first-connect
-    modal waits; never while the backfill question waits).
+    `pending_changes`, `last_connected_at`, `last_synced_at`, whether the server answers (`reachable`, `null` before
+    the first call) and when it last did (`last_answer_at`; both in
+    [sync.md § Whether the server answers](sync.md#whether-the-server-answers)), the reason for a pause
+    (`paused_reason`), the error of the last run (`last_error`) and the answer to the backfill question
+    (`backfill_choice`, `null` until the user answers). It also holds the cloud backup state ([ADR 0067], [ADR 0068]):
+    `save_storage` (the server stores saves; the UI hides every cloud backup control while it is `false`),
+    `cloud_backups` (`on` or `off`, the global switch), `uploads_paused` (`null`, `upload_not_allowed` or
+    `quota_exceeded`) and `cloud_backups_prompt` (the first-connect modal waits; never while the backfill question
+    waits).
+  - `cloud_check_connection()` reads `server-info` of the account's server once when the newest call to it is older
+    than 30 s, and returns `cloud_status` after that. Settings → Cloud calls it when it opens.
+  - `cloud_default_device_name()` returns the device name that `cloud_connect_begin` uses for an empty field: the host
+    name without hidden characters, cut to 64 characters, or `Desktop`. The connect form fills its field with it
+    ([ADR 0097] § 4).
   - `cloud_connect_begin(url, device_name)` takes the text the user typed and the device name. Rust normalizes the
     address, calls `server-info`, asks in a native dialog, opens the authorize page from Rust, waits for the loopback
     callback and exchanges the code. It returns `connected`, `declined` (the dialog), `cancelled` (Deny in the
@@ -319,7 +329,7 @@ may listen to them and may not emit any.
 | `backup-progress`  | `{ game_id, operation, done_files, total_files, done_bytes, total_bytes, finished }` | While a snapshot, restore, garbage collection or root move runs (`operation` is `snapshot`, `restore`, `gc`, `move` or `cloud_download`; `game_id` is `null` for `gc` and `move`). At most about 4 a second for each operation, and always a last one with `finished: true` ([ADR 0028]) |
 | `backups-changed`  | `{ game_id }`                                   | A save backup config changed, or a snapshot was created or deleted (also by retention) |
 | `update-status`    | `{ state, done_bytes, total_bytes }`            | The shell downloads (`downloading`) or installs (`installing`) an update that the user approved ([ADR 0034]). `total_bytes` is `null` when the server does not send the size. At most about 4 a second. The shell makes it, like `core-resync` |
-| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error, save_storage, cloud_backups, uploads_paused, cloud_backups_prompt }` (`status` is `null` without an account; `last_synced_at`, `paused_reason`, `last_error` and `uploads_paused` are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]) |
+| `cloud-sync-changed` | `{ status, pending, last_synced_at, paused_reason, last_error, save_storage, cloud_backups, uploads_paused, cloud_backups_prompt }` (`status` is `null` without an account; `last_synced_at`, `paused_reason`, `last_error` and `uploads_paused` are `null` when unset) | The account's status, the number of waiting changes or the last sync changed; the worker paused or failed a run ([ADR 0047]); or `reachable` of `cloud_status` changed ([ADR 0097]). The UI then calls `cloud_status` |
 | `privacy-changed`  | `{ available, private_now, private_session_on, default_visibility, until, pending }`, as `cloud_privacy` returns it | The privacy state changed: the toggle, a sync run that read or sent the settings, or the server's `social` flag ([ADR 0090]) |
 | `profile-changed`  | `{ updated_at }` (`avatar_updated_at`, or `null`) | The profile picture changed, here or from the server, or its waiting change was sent. The UI calls `pictures_status` ([ADR 0090]) |
 | `core-resync`      | none                                            | The shell missed core events: reload all state            |
@@ -1270,12 +1280,17 @@ per unique content. The default root is `<data>/backups/`.
   limit added where there was none (but not a second limit that `or` joins to the first), a lower count or day
   limit, the rule changed from `or` to `and` while both limits are set, or one of two limits taken away under `or`.
   One pure, tested function decides it over the old and the new policy. The dialog names each policy that changes,
-  before and after, and how many of the game's snapshots the new policies delete that the old ones keep (from the
-  pure retention function); when that is none, it says that the new settings delete more snapshots over time. Only
-  **Change** applies it; any other answer, or a busy dialog slot, returns `declined` and changes nothing. When the
-  policies change in the database while the dialog is open, the update changes nothing either. Other changes, and
-  retention changes that keep as much or more, need no dialog. The page keeps the values that the user typed after a
-  `declined`. An import is not affected: its review is its confirmation.
+  before and after, and counts the game's snapshots that the new policies delete now and the old ones keep (from the
+  pure retention function).
+  - When it counts none, it says that the new settings delete more snapshots over time. Only **Change** applies the
+    change.
+  - When it counts at least one, it has three answers ([ADR 0097] § 2): **Save and keep for now**,
+    **Save and delete now** and **Cancel**. What **Save and delete now** does is in [§ Retention](#retention).
+  - Any other answer, or a busy dialog slot, returns `declined` and changes nothing. When the policies change in the
+    database while the dialog is open, the update changes nothing either: the transaction that stores the config
+    compares them again.
+  - Other changes, and retention changes that keep as much or more, need no dialog. The page keeps the values that the
+    user typed after a `declined`. An import is not affected: its review is its confirmation.
 
 ### Creating a snapshot
 
@@ -1428,6 +1443,24 @@ UI shows it as one sentence:
   config (after `backups_config_clear`) has no policies, so retention deletes none of its snapshots. A `pre_restore`
   snapshot runs no retention at once: the restore may still read the blobs of the snapshot it restores, so it
   leaves retention to its own end or to the daily job.
+- **Save and delete now** ([ADR 0097] § 2) runs the policies at once, for the snapshots that the question counted:
+
+  ```mermaid
+  flowchart TD
+      A[The user approves] --> B[Store the config]
+      B --> C{Root lock free<br/>within 10 s?}
+      C -- no --> W[Nothing is deleted:<br/>the next clean-up does it]
+      C -- yes --> D{Backups root there?}
+      D -- no --> W
+      D -- yes --> E[Decide again with the stored policies]
+      E --> F[Delete the snapshots<br/>that are in both lists]
+      F --> G[Garbage-collect the blobs]
+  ```
+
+  A snapshot that became old, or was made, while the question was open was not counted, so it stays for the next
+  clean-up. The rows go in one transaction, all or none. The config stays stored in every case, and the answer of
+  `backups_config_update` says how many snapshots wait and why. A command that stopped waiting for the lock never
+  deletes later.
 - Blobs that no snapshot references are garbage-collected afterwards, under the backups-root lock (see
   [Creating a snapshot](#creating-a-snapshot)). The daily run also deletes old `.tmp` files and blob files without a
   row. GC works through folder handles: `blobs/` from the root's handle, each `<aa>/` from the handle of `blobs/`,
@@ -1457,11 +1490,16 @@ Five operations ask in a native dialog from Rust. The core writes the text, with
 dialog names a game, the game's name on the last line. Only the approve button approves. **Cancel**, closing the
 dialog and a busy dialog slot all decline.
 
+One question has three answers: a stricter retention that deletes snapshots now ([ADR 0097] § 2). **Save and keep for
+now** is its first button, because Windows makes the first button the default, so Enter never deletes. The shell takes
+only the two exact button labels as an answer. Everything else that the dialog plugin can return is **Cancel**.
+
 | Operation                        | Title                  | Approve button                                 |
 |----------------------------------|------------------------|------------------------------------------------|
 | `backups_restore`                | Restore this snapshot? | **Restore**, or **Restore and delete** (exact) |
 | `backups_snapshot_delete`        | Delete this snapshot?  | **Delete**                                     |
-| `backups_config_update`          | Keep fewer snapshots?  | **Change**                                     |
+| `backups_config_update` (deletes nothing now) | Keep fewer snapshots? | **Change**                         |
+| `backups_config_update` (deletes snapshots now) | Keep fewer snapshots? | **Save and keep for now** or **Save and delete now** |
 | `backups_root_change_via_picker` | Move the save backups? | **Move**                                       |
 | `cloud_game_map` (only when it replaces a mapping) | Link this game to another server game? | **Change**        |
 
@@ -1742,3 +1780,4 @@ order of [Export, import and database backup](#export-import-and-database-backup
 [ADR 0089]: ../decisions/0089-d2-owner-decisions-the-picture-crop-step-last-write-wins-the-private-session-toggle-and-no-presence-for-private-runs.md
 [ADR 0090]: ../decisions/0090-d2-presence-privacy-pictures-and-sgdb-images-on-the-desktop.md
 [ADR 0091]: ../decisions/0091-d2-security-review-and-implementation-details.md
+[ADR 0097]: ../decisions/0097-d4-owner-answers-the-retention-question-and-the-cloud-state.md
