@@ -4,6 +4,7 @@ import ArrowLeftIcon from '@gtt/ui/icons/arrow-left.svg?component'
 import AppearanceSection from './AppearanceSection.vue'
 import GeneralSection from './GeneralSection.vue'
 import LayoutSection from './LayoutSection.vue'
+import PalettesSection from './PalettesSection.vue'
 import SgdbKeySection from './SgdbKeySection.vue'
 import AssetsSection from './AssetsSection.vue'
 import BackupRootSection from './BackupRootSection.vue'
@@ -16,6 +17,7 @@ import UpdatesSection from './UpdatesSection.vue'
 const SECTIONS: readonly NavSection[] = [
   { id: 'nav-settings-general', label: 'General' },
   { id: 'nav-settings-appearance', label: 'Appearance' },
+  { id: 'nav-settings-palettes', label: 'Chart palettes' },
   { id: 'nav-settings-layout', label: 'Layout' },
   { id: 'nav-settings-sgdb', label: 'SteamGridDB' },
   { id: 'nav-settings-images', label: 'Game images' },
@@ -29,7 +31,7 @@ const SECTIONS: readonly NavSection[] = [
 
 <!--
   The settings page. Each feature adds its own section component here, in this order: General, Appearance
-  (themes), Layout, SteamGridDB, Game images, Stats, Data, Cloud, Save backups, Updates, and a link in SECTIONS. A
+  (themes), Chart palettes, Layout, SteamGridDB, Game images, Stats, Data, Cloud, Save backups, Updates, and a link in SECTIONS. A
   section reads and writes settings through `useSettings()`.
 -->
 <template>
@@ -42,6 +44,7 @@ const SECTIONS: readonly NavSection[] = [
     <SectionNav :sections="SECTIONS" label="Sections of Settings" />
     <div id="nav-settings-general" class="nav-section"><GeneralSection /></div>
     <div id="nav-settings-appearance" class="nav-section"><AppearanceSection /></div>
+    <div id="nav-settings-palettes" class="nav-section"><PalettesSection /></div>
     <div id="nav-settings-layout" class="nav-section"><LayoutSection /></div>
     <div id="nav-settings-sgdb" class="nav-section"><SgdbKeySection /></div>
     <div id="nav-settings-images" class="nav-section"><AssetsSection /></div>
@@ -54,6 +57,15 @@ const SECTIONS: readonly NavSection[] = [
 </template>
 
 <style scoped>
+/* Eleven links: with less room around each, all of them show in the width of the page. */
+.page :deep(.section-nav__list) {
+  gap: 0.125rem;
+}
+
+.page :deep(.section-nav__link) {
+  padding: 0 0.5rem;
+}
+
 .nav-section {
   display: flex;
   flex-direction: column;

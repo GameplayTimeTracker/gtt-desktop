@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { applyChartPalette, BUILTIN_PALETTES, PlaytimeChart } from '@gtt/ui/chart'
+import {
+  applyChartPalette,
+  BUILTIN_PALETTES,
+  DEFAULT_PALETTE,
+  PaletteEditor,
+  PaletteStrip,
+  PlaytimeChart,
+} from '@gtt/ui/chart'
+import { BUILTIN_THEMES } from '@gtt/ui/theme'
 import {
   ConfirmDialog,
   EmptyState,
@@ -46,6 +54,16 @@ const paletteBoxes = ref<HTMLElement[]>([])
 onMounted(() => {
   paletteBoxes.value.forEach((box, i) => applyChartPalette(BUILTIN_PALETTES[i]!.colors, box))
 })
+// The palette editor, with two colors alike so that the warnings show.
+const theme =
+  BUILTIN_THEMES[
+    new URLSearchParams(window.location.search).get('scheme') === 'light' ? 'light' : 'dark'
+  ]
+const colors = ref([
+  DEFAULT_PALETTE.colors[0]!,
+  DEFAULT_PALETTE.colors[0]!,
+  ...DEFAULT_PALETTE.colors.slice(2),
+])
 const files = [
   'profiles/slot1.sav',
   'screens/shot_001.png',
@@ -208,6 +226,16 @@ const files = [
           :data-testid="`chart-${palette.name}-${type}`"
         />
       </div>
+    </section>
+
+    <section class="panel">
+      <h2>Chart palettes</h2>
+      <PaletteStrip
+        v-for="palette in BUILTIN_PALETTES"
+        :key="palette.id"
+        :colors="palette.colors"
+      />
+      <PaletteEditor name="Mine" :colors="colors" :theme="theme" @update:colors="colors = $event" />
     </section>
 
     <section class="panel">

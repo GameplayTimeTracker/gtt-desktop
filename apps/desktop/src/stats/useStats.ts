@@ -6,19 +6,18 @@
 import { onScopeDispose, reactive, watch } from 'vue'
 import { commands, events } from '../bindings'
 import { toIpcError, unwrap, type IpcError } from '../ipc'
-import type { StatsTotals } from '../models'
+import type { PlaytimeStats, StatsTotals, StatsUnit } from '../models'
 import { useActiveSessions } from '../stores'
 import { listenAll } from '../stores/events'
 import type { CivilDate, WeekStart } from './dates'
-import type { ChartEntry } from './layout'
 import { localTimeZone } from './timeZone'
 
 /** What the page asks `stats_playtime` for. */
 export interface DailyQuery {
   from: CivilDate
   to: CivilDate
-  /** How long a bar is. The core makes the buckets (ADR 0098). */
-  unit: 'day' | 'week'
+  /** How long a bucket is. The core makes the buckets (ADR 0098). */
+  unit: StatsUnit
   /** Only a query by week uses it. */
   weekStart: WeekStart
   /** One game, or every game with `null`. */
@@ -27,10 +26,8 @@ export interface DailyQuery {
 
 /** An answer, with the question it answers: the chart and the table always show the range they were asked for. */
 export interface DailyData extends DailyQuery {
-  /** The time a running session counted up to, in epoch milliseconds. */
-  asOf: number
-  /** One entry for each bucket of the range, in order: the playtime of all its games together. */
-  entries: ChartEntry[]
+  /** What the core answered: the games of the range, and their time in each bucket. */
+  answer: PlaytimeStats
 }
 
 /** How often the daily data loads again while a session runs. */
@@ -74,12 +71,7 @@ export function useStats(query: () => DailyQuery) {
         ),
       )
       if (mine !== dailyRuns || disposed) return
-      const entries = result.buckets.map(({ from, to, values, other }) => ({
-        date: from,
-        last: to,
-        ms: values.reduce((sum, ms) => sum + ms, other),
-      }))
-      state.daily = { ...asked, asOf: result.as_of, entries }
+      state.daily = { ...asked, answer: result }
       state.dailyError = null
     } catch (thrown) {
       if (mine !== dailyRuns || disposed) return

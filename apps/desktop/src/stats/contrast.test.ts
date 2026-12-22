@@ -1,4 +1,4 @@
-// ADR 0023: the chart draws only colors that the contrast table covers, and needs no new pair. This test keeps it that
+// The stats page and the palette UI draw only colors that the contrast table covers. This test keeps it that
 // way, as `library/cards/contrast.test.ts` does for the cards. Every color the stats page draws is listed here with its
 // background, every pair is a row of the table, and both built-in themes meet it. A stats component that starts to
 // draw another color fails the source check until the new pair is listed (and added to the table).
@@ -25,11 +25,22 @@ const styleOf = (source: string): string =>
 /** Everything but the style blocks: the script and the template. */
 const markupOf = (source: string): string => source.replace(/<style[^>]*>[\s\S]*?<\/style>/g, '')
 
-const STATS_FILES = readdirSync(HERE)
-  .filter((name) => name.endsWith('.vue'))
-  .map((name) => `./${name}`)
-// The settings section that belongs to the page.
-const SETTINGS_FILES = ['../settings/StatsSection.vue']
+const vueFiles = (folder: string): string[] =>
+  readdirSync(join(HERE, folder))
+    .filter((name) => name.endsWith('.vue'))
+    .map((name) => `${folder}/${name}`)
+const STATS_FILES = vueFiles('.')
+// The settings sections that belong to the page, and the shared parts of the palette editor. The chart itself has its
+// own test in `@gtt/ui` (PlaytimeChart.test.ts).
+const UI_CHART = '../../../../packages/ui/src/chart'
+const OTHER_FILES = [
+  '../settings/StatsSection.vue',
+  '../settings/PalettesSection.vue',
+  ...vueFiles('../settings/palette'),
+  `${UI_CHART}/PaletteColorField.vue`,
+  `${UI_CHART}/PaletteEditor.vue`,
+  `${UI_CHART}/PaletteStrip.vue`,
+]
 
 type Pair = readonly [foreground: TokenPath, background: TokenPath, drawn: string]
 
@@ -38,10 +49,6 @@ type Pair = readonly [foreground: TokenPath, background: TokenPath, drawn: strin
  * hold the totals and the chart, on `surface`. The chart is never on a card gradient (ADR 0023).
  */
 const DRAWN: readonly Pair[] = [
-  // The chart.
-  ['colors.progressStart', 'colors.surface', 'the bars'],
-  ['colors.textMuted', 'colors.surface', 'the axes, the tick marks and their labels'],
-  ['colors.text', 'colors.surface', "today's label"],
   // The tables and the sentences.
   ['colors.text', 'colors.surface', 'the table text, the total, the caption'],
   ['colors.textMuted', 'colors.surface', 'the table captions, the rules, the imported note'],
@@ -49,8 +56,12 @@ const DRAWN: readonly Pair[] = [
   ['colors.buttonText', 'colors.button', 'the pressed range button'],
   ['colors.text', 'colors.surface', 'the quiet buttons, on the panel'],
   ['colors.textMuted', 'colors.surface', 'the border of a quiet button'],
-  ['colors.text', 'colors.background', 'the text of the select and of an error message'],
-  ['colors.textMuted', 'colors.background', 'the border of the select'],
+  ['colors.text', 'colors.input', 'the text of the selects and the fields'],
+  ['colors.textMuted', 'colors.input', 'the border of the selects and the fields'],
+  ['colors.text', 'colors.background', 'the text of a message and of the palette editor'],
+  ['colors.textMuted', 'colors.background', 'the edge of a color swatch, the muted text there'],
+  ['colors.buttonNegative', 'colors.surface', 'the edge of an alert'],
+  ['colors.buttonNegative', 'colors.background', 'the mark beside a field error'],
   ['colors.link', 'colors.background', 'the link back to the library'],
   ['colors.focusRing', 'colors.surface', 'the focus ring of a button, on the panel'],
   ['colors.focusRing', 'colors.background', 'the focus ring of a link, on the page'],
@@ -76,11 +87,13 @@ function colorRules(style: string): [string, string, string][] {
 }
 
 describe('the colors the stats page draws', () => {
-  it.each([...STATS_FILES, ...SETTINGS_FILES])(
+  it.each([...STATS_FILES, ...OTHER_FILES])(
     '%s uses only colors that a listed pair covers',
     (file) => {
       const style = styleOf(read(file))
-      for (const [, , cssVar] of colorRules(style)) {
+      for (const [, property, cssVar] of colorRules(style)) {
+        // A border in `border` is decoration, like the edge of a panel: it needs no pair.
+        if (cssVar === '--color-border' && property.startsWith('border')) continue
         const tokens = TOKEN_OF_VAR.get(cssVar)
         expect(tokens, `${file} uses ${cssVar}, which is no theme token`).toBeDefined()
         for (const token of tokens ?? []) {
@@ -94,9 +107,8 @@ describe('the colors the stats page draws', () => {
   )
 
   it('finds the components', () => {
-    expect(STATS_FILES).toEqual(
-      expect.arrayContaining(['./DailyChart.vue', './StatsView.vue', './TotalsSection.vue']),
-    )
+    expect(STATS_FILES).toEqual(expect.arrayContaining(['./StatsView.vue', './TotalsSection.vue']))
+    expect(OTHER_FILES).toContain('../settings/palette/PaletteRow.vue')
   })
 
   it.each(DRAWN)('%s on %s (%s) is in the contrast table', (foreground, background) => {
@@ -105,7 +117,7 @@ describe('the colors the stats page draws', () => {
     )
     expect(found).toBeDefined()
     expect(found?.minimum).toBeGreaterThanOrEqual(
-      foreground === 'colors.focusRing' || foreground === 'colors.progressStart' ? 3 : 4.5,
+      foreground === 'colors.focusRing' || foreground === 'colors.buttonNegative' ? 3 : 4.5,
     )
   })
 
@@ -121,30 +133,8 @@ describe('the colors the stats page draws', () => {
   })
 })
 
-describe('the chart follows the table of ADR 0023', () => {
-  const style = styleOf(read('./DailyChart.vue'))
-  const rules = colorRules(style)
-  const tokenOf = (selector: string, property: string) =>
-    rules.find(([s, p]) => s === selector && p === property)?.[2]
-
-  it('draws bars in progressStart, the axis in textMuted, the labels in textMuted and today in text', () => {
-    expect(tokenOf('.bar', 'fill')).toBe('--color-progress-start')
-    expect(tokenOf('.axis', 'stroke')).toBe('--color-text-muted')
-    expect(tokenOf('.label', 'fill')).toBe('--color-text-muted')
-    expect(tokenOf('.label--today', 'fill')).toBe('--color-text')
-  })
-
-  it('has no gradient, no opacity, no hover fill and no animation', () => {
-    expect(style).not.toMatch(/gradient|opacity|:hover|transition|animation|@keyframes/)
-  })
-
-  it('keeps the hit area of a day free of any color', () => {
-    expect(style).toMatch(/\.hit\s*\{[^}]*fill:\s*none/)
-  })
-})
-
 describe('the sources of the stats page', () => {
-  it.each([...STATS_FILES, ...SETTINGS_FILES])(
+  it.each([...STATS_FILES, ...OTHER_FILES])(
     '%s sets no style attribute, no raw html and no inline event handler',
     (file) => {
       const markup = markupOf(read(file))

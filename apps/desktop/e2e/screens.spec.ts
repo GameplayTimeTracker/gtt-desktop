@@ -67,6 +67,30 @@ function settingsWith(
   })
 }
 
+async function openStats(page: Page, scheme: Scheme): Promise<string[]> {
+  const errors = await openApp(page, scheme)
+  await link(page, 'Stats')
+  await page.getByRole('heading', { name: 'Stats', level: 1 }).waitFor()
+  return errors
+}
+
+async function openPalettes(page: Page, scheme: Scheme): Promise<string[]> {
+  const errors = await openApp(page, scheme)
+  await link(page, 'Settings')
+  await page.getByRole('heading', { name: 'Chart palettes' }).waitFor()
+  return errors
+}
+
+/** Only the palette section: the rest of the long page is in the picture of Settings. */
+async function shootSection(page: Page, errors: string[], name: string): Promise<void> {
+  await page.evaluate(async () => {
+    await document.fonts.ready
+  })
+  const section = page.locator('#nav-settings-palettes')
+  if (COMPARE) await expect(section).toHaveScreenshot(`${name}.png`)
+  expect(errors).toEqual([])
+}
+
 for (const scheme of ['dark', 'light'] as const) {
   test.describe(scheme, () => {
     for (const layout of ['horizontal', 'vertical', 'compact'] as const) {
@@ -152,13 +176,61 @@ for (const scheme of ['dark', 'light'] as const) {
 
     for (const range of ['Week', 'Month', 'Year'] as const) {
       test(`stats, ${range.toLowerCase()}`, async ({ page }) => {
-        const errors = await openApp(page, scheme)
-        await link(page, 'Stats')
-        await page.getByRole('heading', { name: 'Stats', level: 1 }).waitFor()
+        const errors = await openStats(page, scheme)
         await page.getByRole('button', { name: range, exact: true }).click()
+        await expect(page.locator('.legend__name', { hasText: 'Other games' })).toBeVisible()
         await shoot(page, errors, `${scheme}/stats-${range.toLowerCase()}`)
       })
     }
+
+    for (const [title, from, to, shot] of [
+      ['several years', '2023-03-01', '2026-12-19', 'stats-custom-years'],
+      ['a single day', '2026-12-18', '2026-12-18', 'stats-custom-day'],
+      ['an invalid range', '2026-12-18', '2026-12-01', 'stats-custom-invalid'],
+    ] as const) {
+      test(`stats, ${title}`, async ({ page }) => {
+        const errors = await openStats(page, scheme)
+        await page.getByRole('button', { name: 'Custom', exact: true }).click()
+        await page.getByLabel('From', { exact: true }).fill(from)
+        await page.getByLabel('To', { exact: true }).fill(to)
+        await shoot(page, errors, `${scheme}/${shot}`)
+      })
+    }
+
+    test('stats, lines', async ({ page }) => {
+      const errors = await openStats(page, scheme)
+      await page.getByRole('button', { name: 'Month', exact: true }).click()
+      await page.getByRole('button', { name: 'Line', exact: true }).click()
+      await shoot(page, errors, `${scheme}/stats-lines`)
+    })
+
+    test('stats, one game', async ({ page }) => {
+      const errors = await openStats(page, scheme)
+      await page.getByRole('button', { name: 'Month', exact: true }).click()
+      await page.getByLabel('Game', { exact: true }).selectOption({ label: games[1]!.name })
+      await page.getByRole('button', { name: 'Save as image' }).click()
+      await expect(page.getByText('The picture was saved.')).toBeVisible()
+      await shoot(page, errors, `${scheme}/stats-one-game`)
+    })
+
+    test('settings, chart palettes', async ({ page }) => {
+      const errors = await openPalettes(page, scheme)
+      await shootSection(page, errors, `${scheme}/settings-palettes`)
+    })
+
+    test('settings, palette editor', async ({ page }) => {
+      const errors = await openPalettes(page, scheme)
+      await page.getByRole('button', { name: 'Edit “Harbor”' }).click()
+      await page.getByRole('heading', { name: 'Edit “Harbor”' }).waitFor()
+      await shootSection(page, errors, `${scheme}/settings-palette-editor`)
+    })
+
+    test('settings, delete a palette', async ({ page }) => {
+      const errors = await openPalettes(page, scheme)
+      await page.getByRole('button', { name: 'Delete “Harbor”' }).click()
+      await page.getByRole('dialog').waitFor()
+      await shoot(page, errors, `${scheme}/settings-palette-delete`, false)
+    })
 
     test('stats, no playtime', async ({ page }) => {
       const errors = await openApp(page, scheme, { empty: true, cloud: false })

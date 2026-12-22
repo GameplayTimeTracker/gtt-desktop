@@ -4,6 +4,7 @@ import { createRouter, memoryHistory } from '@gtt/ui/router'
 import { createApp } from 'vue'
 import App from './App.vue'
 import { installNavigationShortcuts } from './navigation'
+import { startPalette } from './palette'
 import { routes } from './routes'
 import { startStores } from './stores'
 // oxlint-disable-next-line import/no-unassigned-import -- global styles
@@ -15,6 +16,7 @@ import { startTheme } from './theme'
 const router = createRouter({ routes, history: memoryHistory() })
 
 startTheme() // The default theme at once; again when the setting `ui.reduced_motion` loads or changes.
+startPalette() // After the theme: the edges of the chart colors follow the panel's color.
 installNavigationShortcuts(router)
 createApp(App).use(router).mount('#app')
 void startStores() // The views show their own loading and error states.

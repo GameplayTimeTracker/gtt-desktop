@@ -109,7 +109,8 @@ fixed clock. A test fails when the page logs an error, such as a command that th
 
 `apps/cloud-web/e2e/screens.spec.ts` does the same for the web UI, with a fake API (`e2e/fake-api.ts`) that answers the
 page's requests. It also opens the pages at a phone's width, and a few at the width where the header shows only icons.
-These tests also fail when a page scrolls sideways.
+These tests also fail when a page scrolls sideways. The stats shots cover each kind of range, lines, the table, a range
+that is not valid and the empty state, with more games than the chart has colors.
 
 No picture is in the repositories. CI runs the tests without comparing pictures. In each repository,
 `scripts/screenshots.sh` (Docker) runs them in Microsoft's Playwright container, whose tag follows the
@@ -121,7 +122,7 @@ keeps the actual picture and the difference in the app's `test-results/`.
 
 The component gallery shows every shared component, class and icon on one page, in Dark (`/gallery.html`) and Light
 (`/gallery.html?scheme=light`). It has the stats chart with both palettes, as bars and as lines (`?sample=year` for
-another range). Only the desktop's dev server serves it; the build leaves it out.
+another range), and the palette editor with a warning. Only the desktop's dev server serves it; the build leaves it out.
 
 ## Theming
 
@@ -214,6 +215,7 @@ under the control ([desktop.md § Settings](desktop.md#settings) lists every set
 |----------------|--------------------------------------------------------------------------------------------------------|
 | General        | Toggles: keep running in the tray when the window closes (`window.close_to_tray`), start GTT at login (`startup.launch_on_login`), start hidden in the tray (`startup.start_minimized`), reduce motion (`ui.reduced_motion`) |
 | Appearance     | The theme picker (System, built-in and custom themes), **Import…**, and the theme editor for one custom theme at a time. A theme's actions are icon buttons: preview, edit, duplicate, rename, export and delete; delete asks in the confirmation modal |
+| Chart palettes | The palettes of the chart, and the editor of one own palette ([§ Chart palettes](#chart-palettes))     |
 | Layout         | A radio group for `ui.layout` ([§ Layouts](#layouts-desktop)), each choice with a preview button        |
 | SteamGridDB    | The API key: a password field, **Save** and **Remove**, and where the key is stored. A key in the fallback file shows a warning. The key never comes back to the page |
 | Game images    | A toggle for `assets.prefer_sgdb`                                                                       |
@@ -426,19 +428,33 @@ keys, Home and End move between enabled items, Escape closes it and returns the 
 ## Stats page (desktop)
 
 The `stats` route (`apps/desktop/src/stats/`) opens from the **Stats** button in the library's header, next to Settings.
-It shows the all-time totals (`stats_totals`, plus the running clocks) and a daily bar chart for a range
-(`stats_playtime`).
+It shows the all-time totals (`stats_totals`, plus the running clocks) and the playtime chart of one range
+(`stats_playtime`), split per game. The chart is the shared `PlaytimeChart` ([§ Stats chart](#stats-chart-gttuichart)).
+Nothing about the view is stored.
 
-- **Range.** A segmented control (**Week**, **Month**, **Year**) chooses the kind, and **Previous week** (or month or year),
-  **Next week** and **Today** move through time. A week starts on `stats.week_start`. The page opens on the week that holds today. **Next** and
-  **Today** are off while the range holds today, because nothing lies after it. A change of the week start moves the
-  week at once.
+- **Range.** A segmented control: **Week**, **Month**, **Year** and **Custom**. For the first three, **Previous week**
+  (or month or year), **Next week** and **Today** move through time. A week starts on `stats.week_start`. The page opens
+  on the week that holds today. **Next** and **Today** are off while the range holds today. A change of the week start
+  moves the week at once.
+- **Custom range.** Two date fields, **From** and **To**, which start with the range that was on the screen. One day is
+  allowed, and at most 7320 days. While the fields give no range (`rangeProblem`), a message says why, the page sends
+  nothing and the last chart stays. **Previous range** and **Next range** move by the length of the range, and
+  **Today** ends it today. Going back to Week, Month or Year shows the one that holds the end of a changed range.
+- **Unit.** `unitForRange` chooses a bar per day, week or month, and the heading names it ("Playtime per week").
+- **Bar or Line** is a segmented control. It draws the same answer again.
 - **Dates are civil dates.** The page does all its range arithmetic on `YYYY-MM-DD` dates (`@gtt/ui/chart`), never on
   instants, so month ends, leap years and DST days need no special case. The core splits the sessions at the local
   midnights of the zone that the page sends, which is `Intl.DateTimeFormat().resolvedOptions().timeZone`
   ([ADR 0022]). Today's date comes from the same zone. A zone that the core refuses shows as the core's error.
-- **Game filter.** A select above the chart: *All games* or one game by name. It filters the chart only; the totals
-  always list every game. A game that leaves the library stops being the filter.
+- **Game filter.** A select: *All games* or one game by name. It filters the chart only; the totals always list every
+  game. A game that leaves the library stops being the filter. A game in an answer that the library does not know is
+  "Unknown game".
+- **Palette.** A select of the chart palettes ([§ Chart palettes](#chart-palettes)). It is the same setting as in
+  Settings, and it shows what the core has stored.
+- **Save as image.** The chart draws itself (`toPng()`), and `stats_chart_save_via_picker` gets the bytes and the dates
+  of the range on the screen. The button is off while this runs and while there is no chart. A line says that the
+  picture was saved. A cancelled dialog says nothing. A failure shows a sentence, also when the picture cannot be drawn
+  (`ChartPictureError`).
 - **Totals.** The sum of all games, then one row for each game (the longest first) with its total and its imported
   time. The core counts ended sessions, and the page adds the running time from its clock. Imported playtime has no
   date ([ADR 0009]), so the totals include it, the section says so, and the chart never shows it.
@@ -449,25 +465,6 @@ It shows the all-time totals (`stats_totals`, plus the running clocks) and a dai
   alert with **Try again**. A failed refresh of the same range leaves the old chart on the screen.
 - **No playtime.** A range with no playtime shows the empty state ("No playtime in …"), not an empty chart
   ([ADR 0093]).
-
-The page still draws its own bar chart (`DailyChart.vue`). The shared chart of
-[§ Stats chart](#stats-chart-gttuichart) replaces it in D4.
-
-This chart is an SVG that the component renders itself, with no chart library ([ADR 0023]):
-
-- Geometry is in SVG attributes, from the pure functions in `stats/layout.ts`. Colors are in classes of the
-  component's style block, and every color is a token that the contrast table already covers: bars in
-  `progressStart`, axis and labels in `textMuted`, today's label in `text`, all on `surface`. No grid lines,
-  gradients, opacity or hover fills.
-- Up to 92 days there is one bar per day. A longer range (a year) has one bar per week (weeks from
-  `stats.week_start`; the first and the last week can be short). The core makes the weeks ([ADR 0098]).
-  So a year stays readable ([ADR 0093]); its caption, tooltips and table then say week.
-- The y axis counts in whole minutes or whole hours, with at most five labels. The x axis labels every day up to 14
-  days, then the first day of each week up to 92 days, then each month (on the week in which it begins).
-- The `<svg>` has `role="img"` and is labelled by the figure's caption (range and total). It is not a tab stop. Each
-  day has a `<title>`, on a column that has no fill but takes the pointer, so a day with a few minutes can be pointed at.
-- **Show as table** (a `<details>`) holds a `<table>` with one row per bar (a day or a week) and a total row: the text alternative,
-  and the way to read the data with the keyboard.
 
 ## Stats chart (`@gtt/ui/chart`)
 
@@ -525,7 +522,11 @@ A palette has ten colors, `#RRGGBB` and no other form. The built-in ones, `Paste
 `applyChartPalette(colors)` writes them on `:root`: `--chart-1` to `--chart-10`, `--chart-other`, and for each the edge
 (`--chart-edge-1` …). It checks every color, and uses `style.setProperty`. It watches the theme's properties on the
 same element, so the edges follow a new theme or a theme preview before the next paint. An app calls it once after
-`applyTheme`, and again when the palette changes.
+`applyTheme`, and again when the palette changes. With another element as the second argument, the colors are on
+that element only, and their edges still follow the theme of the root.
+
+The desktop does this in `src/palette.ts`, next to `theme.ts`: the default palette at once, then the palette of
+`palettes_active`, again on `palettes-changed` and `core-resync`.
 
 - **The edge** (`edgeColor`) is the fill when the fill has 3:1 to the panel. Otherwise it is the nearest color of the
   same hue that has, darker or lighter. A bar, a marker and a legend mark have the fill and the edge. A line has the
@@ -553,6 +554,26 @@ is left. The marker shapes, the tooltips and the table tell the lines apart.
 
 `paletteWarnings(colors, theme)` checks the user's own colors. It warns when a fill is under 0.08 from the panel, or
 when two fills are under 0.06 (0.04 for color blindness). It never blocks. The built-in palettes give no warning.
+
+#### Palette editor
+
+`PaletteEditor` takes a name, the ten colors and the theme, and emits the new list after each change. It calls no
+command, so both apps can use it.
+
+- Ten fields, **Color 1** to **Color 10**: a text field (`#RRGGBB` only) and a color picker. Color 1 belongs to the most
+  played game. Text that is no color shows an error, and it is neither emitted nor drawn.
+- The warnings of `paletteWarnings` as sentences that name the colors by number and value. Five show, and the rest on
+  request.
+- A preview with `PlaytimeChart` and fixed sample data, as bars or lines, in the draft colors. It writes them on its
+  own box, so the page keeps its palette.
+
+`PaletteStrip` is the row of ten squares beside a palette's name.
+
+On the desktop, **Settings → Chart palettes** (`settings/PalettesSection.vue`, `settings/palette/`) lists the palettes.
+A radio picks the palette in use, which is also marked "In use". A built-in palette is marked "Built-in" and can only be
+picked and duplicated. An own palette can also be edited, renamed and deleted; delete asks in the confirmation modal.
+The editor saves 300 ms after the last change with `palettes_update`, as the theme editor does: saves do not overlap,
+**Done** saves what waits, and **Revert changes** puts back the colors of the opening.
 
 ## Import and export (desktop)
 
@@ -704,7 +725,7 @@ decides itself where a visitor who is not logged in goes.
 | Games    | `/games`           | The user games (`GET /user-games`) with total, last played and an identified badge (`GET /stats/games`) |
 | Game     | `/games/:id`       | The totals with the breakdown by source (tracked, manual, imported), and the game's sessions |
 | Sessions | `/sessions`        | All sessions, newest first, paged, with a game filter                                     |
-| Stats    | `/stats`           | A range of 7, 30 or 90 days, a stacked daily chart (the SVG of [ADR 0023]) with its table, and the totals per game |
+| Stats    | `/stats`           | The playtime chart of a week, month, year or custom range ([§ Stats in the web UI](#stats-in-the-web-ui)), and the totals per game |
 | Devices  | `/devices`         | The devices: rename, the upload and download toggles (stored in M6, enforced by the server since M7), and **Revoke** with a confirmation |
 | Consent  | `/oauth/authorize` | "Connect <device name>?" for desktop pairing                                              |
 
@@ -722,6 +743,26 @@ decides itself where a visitor who is not logged in goes.
     page then calls `location.assign(redirect_to)` with the address that the server built. It never builds a redirect
     address itself.
   - A `422` for `client_id` or `redirect_uri` shows an error, and the page never redirects.
+
+### Stats in the web UI
+
+The page draws the shared chart ([§ Stats chart](#stats-chart-gttuichart), [ADR 0099]) from
+`GET /stats/daily` ([ADR 0098]). It turns the server's seconds into milliseconds.
+
+- **Range.** As on the desktop, with the same `useRange` of `@gtt/ui/chart`: **Week**, **Month** and **Year** with
+  **Previous**, **Next** and **Today**, and **Custom** with **From** and **To**, from one day to 7320 days.
+  `unitForRange` chooses days, weeks or months. A range that is not valid says why and sends no request. **Today** is
+  the date in the browser's zone.
+- **Week start.** The web UI has no setting. It takes the first day of the browser's locale (`Intl.Locale` week info)
+  when that is Monday, Saturday or Sunday, and Monday otherwise.
+- **Chart.** Bar or line, the legend and **Show as table** come from the shared chart. The colors are the built-in
+  `Pastel` palette, which `startPalette` applies after the theme; its edges follow Dark and Light. There is no palette
+  choice until theme and palette sync. `app.css` keeps the web UI's table rules out of the chart's table.
+- **Save as image.** The chart's PNG is downloaded through a Blob URL, which is revoked afterwards, as
+  `gtt-playtime-<from>-to-<to>.png`. The server's CSP needs no exception for it.
+- **States.** A range without playtime shows the empty state. While another range loads, the old chart stays, and a
+  late answer of an older range is dropped. A failed load shows its sentence with **Try again**; `429 rate_limited`
+  and `408 request.timeout` have their own.
 
 ### Pages (M7)
 
@@ -838,7 +879,7 @@ shows "Cannot reach the server" with a **Try again** button.
 
   A new token that is drawn as text or as a meaningful mark on another token adds its pairs here, in the table and in
   `contrast.ts`. `apps/desktop/src/library/cards/contrast.test.ts` fails when a card draws a color that no pair covers, and
-  `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and its chart, and
+  `apps/desktop/src/stats/contrast.test.ts` does the same for the stats page and the palette UI, and
   `apps/desktop/src/transfer/contrast.test.ts` for the import UI (the summaries, the Data section and the library
   banner).
   `apps/desktop/src/game/sessionContrast.test.ts` does the same for the sessions part of the game page. It also reads the

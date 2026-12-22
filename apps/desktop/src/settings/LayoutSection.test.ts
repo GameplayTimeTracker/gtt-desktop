@@ -44,10 +44,11 @@ describe('the layout section', () => {
     expect(text()).toContain('hero image on the right')
   })
 
-  it('sits after Appearance and before the images section', async () => {
+  it('sits after the appearance and palette sections', async () => {
     await open()
     const headings = [...document.querySelectorAll('h2')].map((h) => h.textContent)
-    expect(headings.indexOf('Layout')).toBe(headings.indexOf('Appearance') + 1)
+    expect(headings.indexOf('Layout')).toBe(headings.indexOf('Appearance') + 2)
+    expect(headings.indexOf('Chart palettes')).toBe(headings.indexOf('Appearance') + 1)
   })
 
   it('checks horizontal on a new install', async () => {

@@ -1,11 +1,13 @@
+import { ChartPictureError } from '@gtt/ui/chart'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { formatDuration } from '../format'
 import { resetStores } from '../stores'
 import { mountApp } from '../test/app'
-import { commands, emit, fail, ok, resetCore } from '../test/core'
+import { builtinPalettes, commands, emit, fail, ok, resetCore } from '../test/core'
 import { alerts, button, field, hasButton, link, text } from '../test/dom'
+import { deferred } from '../test/deferred'
 import { game, runningSession } from '../test/fixtures'
 import { answerPlaytime, HOUR, playtimeStats, quietStats, totals } from '../test/stats'
 import { formatDay, formatRange } from './dates'
@@ -15,6 +17,12 @@ vi.mock('../bindings', () => import('../test/core'))
 // The zone that the page sends. The tests set it; the real one is whatever the machine has.
 const zone = vi.hoisted(() => ({ name: 'UTC' }))
 vi.mock('./timeZone', () => ({ localTimeZone: () => zone.name }))
+// The test environment has no canvas, so the drawing of the picture is scripted.
+const renderPng = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<Uint8Array>>())
+vi.mock('../../../../packages/ui/src/chart/png.ts', async (original) => ({
+  ...(await original<object>()),
+  renderChartPng: renderPng,
+}))
 
 /** A Thursday, 12:00 UTC. The week of Monday 28 December runs into 2027, and December is the last month. */
 const NOW = new Date('2026-12-31T12:00:00Z')
@@ -48,18 +56,17 @@ const asked = () =>
 const lastBuckets = () => commands.statsPlaytime.mock.calls.at(-1)?.slice(3, 5)
 const lastAsked = () => asked()[asked().length - 1]
 const select = () => field('Game').element as HTMLSelectElement
+/** The bars of the chart; the legend has its own. */
+const bars = () => document.querySelectorAll('.column path.bar')
+/** What each column says in its tooltip. */
+const columnTitles = () =>
+  [...document.querySelectorAll('.column > title')].map((t) => t.textContent)
 
 /** The rows of the totals table, as the texts of their cells. */
 const totalsRows = () =>
   [...document.querySelectorAll('section[aria-labelledby="stats-totals"] tbody tr')].map((tr) =>
     [...tr.children].map((cell) => cell.textContent?.trim()),
   )
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((r) => (resolve = r))
-  return { promise, resolve }
-}
 
 describe('reaching the page', () => {
   it('opens from the library, and has a way back', async () => {
@@ -115,7 +122,7 @@ describe('loading and errors', () => {
   it('shows another error with what failed, and tries again on request', async () => {
     commands.statsPlaytime.mockResolvedValue(fail('internal.database', 'Database error'))
     await open()
-    expect(alerts()[0]).toContain('The daily chart could not be loaded. Database error')
+    expect(alerts()[0]).toContain('The chart could not be loaded. Database error')
 
     answerPlaytime()
     await button('Try again').trigger('click')
@@ -150,13 +157,13 @@ describe('loading and errors', () => {
       ok(playtimeStats('2026-12-28', '2027-01-03', { '2026-12-30': HOUR })),
     )
     await open()
-    expect(document.querySelectorAll('.bar')).toHaveLength(1)
+    expect(bars()).toHaveLength(1)
 
     commands.statsPlaytime.mockResolvedValue(fail('internal.database', 'Database error'))
     emit('games-changed', { game_ids: [] })
     await flushPromises()
     expect(alerts()[0]).toContain('Database error')
-    expect(document.querySelectorAll('.bar')).toHaveLength(1)
+    expect(bars()).toHaveLength(1)
 
     await button('Month').trigger('click')
     await flushPromises()
@@ -299,7 +306,7 @@ describe('the range', () => {
     expect(lastBuckets()).toEqual(['week', 'monday'])
     expect(document.querySelectorAll('.hit')).toHaveLength(53)
     expect(document.querySelectorAll('tbody tr')).toHaveLength(53)
-    expect(document.querySelectorAll('svg title')).toHaveLength(53)
+    expect(columnTitles()).toHaveLength(53)
   })
 
   it('does not go past the range that holds today', async () => {
@@ -430,21 +437,22 @@ describe('the chart and its text alternative', () => {
 
   it('draws a bar for each day with playtime and a tooltip for each day', async () => {
     await open()
-    expect(document.querySelectorAll('rect.bar')).toHaveLength(2)
-    const titles = [...document.querySelectorAll('svg title')].map((t) => t.textContent)
+    expect(bars()).toHaveLength(2)
+    const titles = columnTitles()
     expect(titles).toHaveLength(7)
-    expect(titles[2]).toBe(`${formatDay('2026-12-30')}: 2 h 30 m`)
+    expect(titles[2]).toBe(`${formatDay('2026-12-30')}: 2 h 30 m\nUnknown game: 2 h 30 m`)
     expect(titles[0]).toBe(`${formatDay('2026-12-28')}: 0 m`)
   })
 
-  it('shows the time of all games of a bucket together, the named and the others', async () => {
+  it('splits each bar by game, with the names of the library, and the others in one', async () => {
+    commands.gamesList.mockResolvedValue(ok([game({ id: 'g1', name: 'Hades' })]))
     commands.statsPlaytime.mockResolvedValue(
       ok({
         as_of: Date.now(),
         unit: 'day',
         games: [
           { game_id: 'g1', ms: 2 * HOUR },
-          { game_id: 'g2', ms: HOUR },
+          { game_id: 'gone', ms: HOUR },
         ],
         other_games: 3,
         buckets: [
@@ -454,11 +462,12 @@ describe('the chart and its text alternative', () => {
       }),
     )
     await open()
-    const titles = [...document.querySelectorAll('svg title')].map((t) => t.textContent)
-    expect(titles).toEqual([
-      `${formatDay('2026-12-28')}: 2 h 0 m`,
-      `${formatDay('2026-12-29')}: 1 h 30 m`,
+    expect(columnTitles()).toEqual([
+      `${formatDay('2026-12-28')}: 2 h 0 m\nHades: 2 h 0 m`,
+      `${formatDay('2026-12-29')}: 1 h 30 m\nUnknown game: 1 h 0 m\nOther games: 30 m`,
     ])
+    const legend = [...document.querySelectorAll('.legend__name')].map((e) => e.textContent?.trim())
+    expect(legend).toEqual(['Hades', 'Unknown game', 'Other games'])
   })
 
   it('has no style attribute, and nothing in the picture that takes the keyboard', async () => {
@@ -480,20 +489,20 @@ describe('the chart and its text alternative', () => {
       [...tr.children].map((cell) => cell.textContent),
     )
     expect(rows).toHaveLength(7)
-    expect(rows[0]).toEqual([formatDay('2026-12-28'), '0 m'])
-    expect(rows[2]).toEqual([formatDay('2026-12-30'), '2 h 30 m'])
-    expect(rows[5]).toEqual([formatDay('2027-01-02'), '45 m'])
-    expect(rows[6]).toEqual([formatDay('2027-01-03'), '0 m'])
+    expect(rows[0]).toEqual([formatDay('2026-12-28'), '0 m', '0 m'])
+    expect(rows[2]).toEqual([formatDay('2026-12-30'), '2 h 30 m', '2 h 30 m'])
+    expect(rows[5]).toEqual([formatDay('2027-01-02'), '45 m', '45 m'])
+    expect(rows[6]).toEqual([formatDay('2027-01-03'), '0 m', '0 m'])
     const total = [...details.querySelectorAll('tfoot tr')].map((tr) =>
       [...tr.children].map((cell) => cell.textContent),
     )
-    expect(total).toEqual([['Total', '3 h 15 m']])
+    expect(total).toEqual([['Total', '3 h 15 m', '3 h 15 m']])
     expect(details.querySelector('caption')?.textContent?.trim()).toBe(
       `Playtime per day, ${formatRange(WEEK)}`,
     )
     // Rows are headed, so a screen reader says the date with each time.
     expect(details.querySelectorAll('tbody th[scope="row"]')).toHaveLength(7)
-    expect(details.querySelectorAll('thead th[scope="col"]')).toHaveLength(2)
+    expect(details.querySelectorAll('thead th[scope="col"]')).toHaveLength(3)
   })
 
   it('changes the chart, the caption and the table together when the range changes', async () => {
@@ -506,7 +515,7 @@ describe('the chart and its text alternative', () => {
       `Playtime per day, ${formatRange(range)}: 4 h 0 m`,
     )
     expect(document.querySelectorAll('tbody tr')).toHaveLength(31)
-    expect(document.querySelectorAll('rect.bar')).toHaveLength(1)
+    expect(bars()).toHaveLength(1)
   })
 
   it('shows a day of 25 hours as it is', async () => {
@@ -517,7 +526,7 @@ describe('the chart and its text alternative', () => {
     const row = [...document.querySelectorAll('tbody tr')][2]!
     expect(row.lastElementChild?.textContent).toBe('25 h 0 m')
     expect(document.querySelector('figcaption')?.textContent).toContain('25 h 0 m')
-    expect(document.querySelectorAll('rect.bar')).toHaveLength(1)
+    expect(bars()).toHaveLength(1)
   })
 
   it('shows the empty state, not an empty chart, when nothing was played (ADR 0093)', async () => {
@@ -650,13 +659,13 @@ describe('refreshing', () => {
 
   it('shows what the core answers after the event', async () => {
     await open()
-    expect(document.querySelectorAll('rect.bar')).toHaveLength(0)
+    expect(bars()).toHaveLength(0)
     commands.statsPlaytime.mockResolvedValue(
       ok(playtimeStats('2026-12-28', '2027-01-03', { '2026-12-31': HOUR })),
     )
     emit('games-changed', { game_ids: ['g1'] })
     await flushPromises()
-    expect(document.querySelectorAll('rect.bar')).toHaveLength(1)
+    expect(bars()).toHaveLength(1)
   })
 
   it('does nothing for the events after the page is closed', async () => {
@@ -744,7 +753,7 @@ describe('refreshing', () => {
     answerPlaytime({ '2026-12-10': 2 * HOUR })
     await button('Month').trigger('click')
     await flushPromises()
-    expect(document.querySelectorAll('rect.bar')).toHaveLength(1)
+    expect(bars()).toHaveLength(1)
 
     // The answer for the previous week comes last. It must not replace the month.
     week.resolve(ok(playtimeStats('2026-12-21', '2026-12-27', { '2026-12-22': 9 * HOUR })))
@@ -764,5 +773,228 @@ describe('the controls', () => {
     expect(document.querySelector('[role="group"][aria-label="Range"]')).not.toBeNull()
     // The visible words of a button are in its name, so "Previous" can be said as "Previous week".
     expect(button('Previous week').element.textContent?.trim()).toBe('Previous week')
+  })
+})
+
+const dateField = (label: 'From' | 'To') => field(label).element as HTMLInputElement
+const shownDates = () => [dateField('From').value, dateField('To').value]
+async function setDates(from: string, to: string): Promise<void> {
+  await field('From').setValue(from)
+  await field('To').setValue(to)
+  await flushPromises()
+}
+
+describe('a custom range', () => {
+  it('starts with the range that was on the screen', async () => {
+    await open()
+    await button('Month').trigger('click')
+    await button('Previous month').trigger('click')
+    await button('Custom').trigger('click')
+    await flushPromises()
+    expect(shownDates()).toEqual(['2026-11-01', '2026-11-30'])
+    expect(lastAsked()).toEqual(['2026-11-01', '2026-11-30', 'UTC', null])
+  })
+
+  it('asks for the two dates, with the unit of their length', async () => {
+    await open()
+    await button('Custom').trigger('click')
+    for (const [from, to, unit] of [
+      ['2026-12-05', '2026-12-05', 'day'],
+      ['2026-10-01', '2026-12-31', 'day'],
+      ['2026-09-30', '2026-12-31', 'week'],
+      ['2023-01-01', '2026-12-31', 'month'],
+    ] as const) {
+      await setDates(from, to)
+      expect(lastAsked()).toEqual([from, to, 'UTC', null])
+      expect(lastBuckets()?.[0]).toBe(unit)
+      expect(document.querySelector('#stats-daily')?.textContent).toBe(`Playtime per ${unit}`)
+    }
+  })
+
+  it.each([
+    ['2026-12-10', '2026-12-09', 'The first date must not be after the last one.'],
+    ['2000-01-01', '2026-12-31', 'A range can have at most 7320 days (20 years).'],
+    ['', '2026-12-31', 'Enter both dates.'],
+  ])('keeps the chart and sends nothing for %s to %s', async (from, to, message) => {
+    answerPlaytime({ '2026-12-30': HOUR })
+    await open()
+    await button('Custom').trigger('click')
+    await flushPromises()
+    await field('To').setValue('')
+    const calls = commands.statsPlaytime.mock.calls.length
+    await field('From').setValue(from)
+    await field('To').setValue(to)
+    await flushPromises()
+    expect(alerts()).toEqual([message])
+    expect(dateField('From').getAttribute('aria-invalid')).toBe('true')
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(calls)
+    expect(bars()).toHaveLength(1)
+    expect(text()).toContain(formatRange({ from: '2026-12-28', to: '2027-01-03' }))
+
+    await setDates('2026-12-01', '2026-12-31')
+    expect(alerts()).toEqual([])
+    expect(lastAsked()).toEqual(['2026-12-01', '2026-12-31', 'UTC', null])
+  })
+
+  it('steps by its own length, and Today ends it today', async () => {
+    await open()
+    await button('Custom').trigger('click')
+    await setDates('2026-12-01', '2026-12-10')
+    await button('Previous range').trigger('click')
+    await flushPromises()
+    expect(shownDates()).toEqual(['2026-11-21', '2026-11-30'])
+    expect(lastAsked()).toEqual(['2026-11-21', '2026-11-30', 'UTC', null])
+    await button('Next range').trigger('click')
+    await flushPromises()
+    expect(shownDates()).toEqual(['2026-12-01', '2026-12-10'])
+    await button('Today').trigger('click')
+    await flushPromises()
+    expect(shownDates()).toEqual(['2026-12-22', '2026-12-31'])
+    expect(button('Today').element.disabled).toBe(true)
+    expect(button('Next range').element.disabled).toBe(true)
+  })
+
+  it('takes the page to the end of a changed range, and leaves an unchanged one in place', async () => {
+    await open()
+    await button('Previous week').trigger('click')
+    await button('Custom').trigger('click')
+    await button('Week').trigger('click')
+    await flushPromises()
+    expect(lastAsked()).toEqual(['2026-12-21', '2026-12-27', 'UTC', null])
+
+    await button('Custom').trigger('click')
+    await setDates('2025-03-01', '2025-03-05')
+    await button('Month').trigger('click')
+    await flushPromises()
+    expect(lastAsked()).toEqual(['2025-03-01', '2025-03-31', 'UTC', null])
+  })
+})
+
+describe('bars and lines', () => {
+  it('draws the same answer as lines, without asking again', async () => {
+    answerPlaytime({ '2026-12-30': HOUR, '2026-12-31': 2 * HOUR })
+    await open()
+    expect(document.querySelectorAll('svg.chart path.line')).toHaveLength(0)
+    await button('Line').trigger('click')
+    await flushPromises()
+    expect(document.querySelectorAll('svg.chart path.line')).toHaveLength(1)
+    expect(bars()).toHaveLength(0)
+    expect(commands.statsPlaytime).toHaveBeenCalledTimes(1)
+  })
+})
+
+const paletteField = () => field('Palette').element as HTMLSelectElement
+
+describe('the palette', () => {
+  const [pastel, vivid] = builtinPalettes()
+
+  it('lists the palettes and picks one, the default one as no choice', async () => {
+    commands.palettesSetActive.mockResolvedValue(ok(null))
+    await open()
+    expect([...paletteField().options].map((o) => o.textContent?.trim())).toEqual([
+      'Pastel',
+      'Vivid',
+    ])
+    expect(paletteField().value).toBe(pastel!.id)
+
+    commands.palettesActive.mockResolvedValue(ok({ selected_id: vivid!.id, palette: vivid }))
+    await field('Palette').setValue(vivid!.id)
+    await flushPromises()
+    expect(commands.palettesSetActive).toHaveBeenLastCalledWith(vivid!.id)
+    expect(paletteField().value).toBe(vivid!.id)
+
+    commands.palettesActive.mockResolvedValue(ok({ selected_id: null, palette: pastel }))
+    await field('Palette').setValue(pastel!.id)
+    await flushPromises()
+    expect(commands.palettesSetActive).toHaveBeenLastCalledWith(null)
+  })
+
+  it('stays on the stored one and says why when the choice is refused', async () => {
+    commands.palettesSetActive.mockResolvedValue(fail('palette.not_found'))
+    await open()
+    await field('Palette').setValue(vivid!.id)
+    await flushPromises()
+    expect(paletteField().value).toBe(pastel!.id)
+    expect(alerts()).toEqual(['This palette no longer exists. It may have been deleted.'])
+  })
+
+  it('says that the palettes could not be loaded, and tries again', async () => {
+    commands.palettesList.mockResolvedValue(fail('internal.database', 'Database error'))
+    await open()
+    expect(paletteField().disabled).toBe(true)
+    expect(alerts()[0]).toContain('Your chart palettes could not be loaded. Database error')
+    commands.palettesList.mockResolvedValue(ok(builtinPalettes()))
+    await button('Try again').trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([])
+    expect(paletteField().disabled).toBe(false)
+  })
+})
+
+const save = () => button('Save as image')
+const notice = () => document.querySelector('.status')?.textContent?.trim()
+
+describe('saving the chart as an image', () => {
+  const bytes = new Uint8Array([1, 2, 3])
+  beforeEach(() => {
+    answerPlaytime({ '2026-12-30': HOUR })
+    renderPng.mockReset().mockResolvedValue(bytes)
+    commands.statsChartSaveViaPicker.mockResolvedValue(ok('saved'))
+  })
+
+  it('sends the picture with the dates of the range on the screen', async () => {
+    await open()
+    await save().trigger('click')
+    await flushPromises()
+    expect(renderPng.mock.calls[0]?.[1]).toMatchObject({ type: 'bar' })
+    expect(commands.statsChartSaveViaPicker).toHaveBeenCalledWith(bytes, {
+      headers: { 'gtt-chart-from': '2026-12-28', 'gtt-chart-to': '2027-01-03' },
+    })
+    expect(notice()).toBe('The picture was saved.')
+
+    // The words were about that chart.
+    await button('Line').trigger('click')
+    expect(notice()).toBe('')
+  })
+
+  it('is off while a picture is being saved, and says nothing when the user cancels', async () => {
+    const answer = deferred<unknown>()
+    commands.statsChartSaveViaPicker.mockReturnValue(answer.promise)
+    await open()
+    await save().trigger('click')
+    expect(save().element.disabled).toBe(true)
+    await flushPromises()
+    answer.resolve(ok('cancelled'))
+    await flushPromises()
+    expect(save().element.disabled).toBe(false)
+    expect(notice()).toBe('')
+    expect(alerts()).toEqual([])
+  })
+
+  it.each([
+    [
+      'the core refuses it',
+      () => commands.statsChartSaveViaPicker.mockResolvedValue(fail('io', 'The disk is full.')),
+      'The picture could not be saved. The disk is full.',
+    ],
+    [
+      'it cannot be drawn',
+      () => renderPng.mockRejectedValue(new ChartPictureError('The canvas gave no PNG')),
+      'The picture of the chart could not be made. Try again.',
+    ],
+  ])('says so when %s', async (_, arrange, message) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    arrange()
+    await open()
+    await save().trigger('click')
+    await flushPromises()
+    expect(alerts()).toEqual([message])
+    expect(save().element.disabled).toBe(false)
+  })
+
+  it('is off while there is no chart', async () => {
+    answerPlaytime()
+    await open()
+    expect(save().element.disabled).toBe(true)
   })
 })

@@ -90,6 +90,7 @@ it('has a section navigation whose links lead to the sections, and no id twice (
   expect(links.map((a) => a.textContent?.trim())).toEqual([
     'General',
     'Appearance',
+    'Chart palettes',
     'Layout',
     'SteamGridDB',
     'Game images',

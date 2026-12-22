@@ -87,8 +87,8 @@ const live = new WeakMap<HTMLElement, LivePalette>()
 /**
  * Writes the palette onto `target`, where `applyTheme` writes the theme, and writes the edges again whenever the theme
  * there changes: they depend on the panel's color. Call it again for another palette; it replaces the earlier one.
- * Returns a function that stops following the theme and leaves the properties. On another element than the theme's, the
- * colors are right for the theme at the time of the call, but they do not follow it.
+ * Returns a function that stops following the theme and leaves the properties. Another element than the root, such as
+ * the box of a preview, follows the theme of the root too.
  */
 export function applyChartPalette(
   colors: readonly string[],
@@ -108,7 +108,10 @@ export function applyChartPalette(
   // The theme engine sets its properties on the same element. The observer runs before the next paint, so the page
   // never shows the edges of the old theme.
   const observer = new MutationObserver(write)
-  observer.observe(target, { attributes: true, attributeFilter: ['style'] })
+  const options = { attributes: true, attributeFilter: ['style'] }
+  observer.observe(target, options)
+  const root = target.ownerDocument.documentElement
+  if (target !== root) observer.observe(root, options)
 
   const handle: LivePalette = {
     dispose: () => {

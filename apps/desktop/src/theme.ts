@@ -5,11 +5,15 @@
 // `themes_active` and applies its document. The core has validated the document, and the engine normalises it once
 // more: nothing from IPC reaches CSS unchecked.
 import { applyTheme, DEFAULT_THEME, parseTheme, type Theme } from '@gtt/ui/theme'
-import { shallowRef, watch } from 'vue'
+import { shallowReadonly, shallowRef, watch, type ShallowRef } from 'vue'
 import { commands, events } from './bindings'
 import { toIpcError, unwrap } from './ipc'
 import { useSettings } from './stores'
 import { listenAll } from './stores/events'
+
+/** The theme that `startTheme` last wrote to the page: the active one, or the preview of the theme editor. */
+const shown = shallowRef<Readonly<Theme>>(DEFAULT_THEME)
+export const shownTheme: Readonly<ShallowRef<Readonly<Theme>>> = shallowReadonly(shown)
 
 /** A theme that the theme editor shows instead of the active one; `null` when none. */
 const preview = shallowRef<Readonly<Theme> | null>(null)
@@ -42,9 +46,8 @@ export function startTheme(): () => void {
 
   function apply(): void {
     disposeTheme?.()
-    disposeTheme = applyTheme(preview.value ?? theme, {
-      reducedMotion: settings.reducedMotion.value,
-    })
+    shown.value = preview.value ?? theme
+    disposeTheme = applyTheme(shown.value, { reducedMotion: settings.reducedMotion.value })
   }
 
   async function reload(): Promise<void> {

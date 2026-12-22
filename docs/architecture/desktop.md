@@ -668,7 +668,8 @@ The rules are in [ADR 0025]:
   - The command holds the native-dialog slot from before the decoding until the file is written, so a script gets one
     dialog and one decoded picture at a time. It returns `saved`, or `cancelled` when the user cancels or another native
     dialog is open. The page never learns the path.
-- The stats page draws the days as an SVG bar chart, with a table as its text alternative ([ADR 0023]). It sends the
+- The stats page draws the answer with the shared chart of `@gtt/ui`, as bars or lines, with a table as its text
+  alternative ([ADR 0023], [ADR 0099], [frontend.md § Stats page](frontend.md#stats-page-desktop)). It sends the
   zone from `Intl.DateTimeFormat().resolvedOptions().timeZone`. The week starts on the setting `stats.week_start`.
 - All sessions are kept. The 7-day limit from v2 is gone. Indexes on `(game_id, started_at)` and
   `(local_user_id, started_at)` keep range queries fast. Each session row takes about 100 bytes, so 10 years of

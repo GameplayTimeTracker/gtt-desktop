@@ -27,11 +27,14 @@ const palettes = PALETTES.palettes.map((palette) => ({
   created_at: NOW - 90 * D,
   updated_at: NOW - 90 * D,
 }))
-/** What a duplicate or an edit of a palette gives. */
+/** A palette of the user. Two of its colors are alike and one is dark, so that the editor has warnings. */
 const ownPalette = {
   ...palettes[0]!,
   id: '0e1f8a52-7f6b-4c55-9a43-2d8f0c6f1a12',
-  name: 'Pastel (copy)',
+  name: 'Harbor',
+  colors: palettes[0]!.colors.map((color, i) =>
+    i === 1 ? '#69BFFD' : i === 6 ? '#2A2D3A' : color,
+  ),
   is_builtin: false,
 }
 
@@ -46,6 +49,11 @@ const GAMES: readonly (readonly [string, number, number, boolean, boolean, numbe
   ['Mosswick', 140, 5.3, false, false, 45],
   ['Echoes of Varn', 260, 0.9, true, true, 90],
   ['Paper Comet', 190, 0, false, false, null],
+  // More than the ten games that a chart names, so that "Other games" shows.
+  ['Salt and Signal', 340, 4.1, true, true, 50],
+  ['Ferry to Nowhere', 65, 3.2, false, true, 60],
+  ['Glasswing', 165, 2.4, true, false, 70],
+  ['Orbit Gardeners', 235, 1.8, false, false, 80],
 ]
 
 const slug = (name: string): string =>
@@ -62,7 +70,7 @@ interface Art {
 export const art: Record<string, Art> = {}
 
 export const games = GAMES.map(([name, hue, hours, icon, hero, days], i) => {
-  const id = `00000000-0000-4000-8000-00000000000${i + 1}`
+  const id = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`
   const s = slug(name)
   const iconFile = icon ? `<data>/images/${s}/icon.${(1000 + i).toString(16)}.png` : null
   const heroFile = hero ? `<data>/images/${s}/hero.${(2000 + i).toString(16)}.png` : null
@@ -191,7 +199,7 @@ const backupConfig = (g: Game) => ({
 })
 const snapshots = (g: Game) =>
   ['manual', 'auto', 'auto', 'pre_restore', 'auto', 'cloud_restore'].map((trigger, k) => ({
-    id: `sn-${g.id.slice(-1)}-${k}`,
+    id: `sn-${g.id.slice(-2)}-${k}`,
     game_id: g.id,
     trigger,
     created_at: NOW - k * 2.3 * D - 3 * H,
@@ -460,7 +468,7 @@ export function fixturesFor({
         ? { total_seconds: 0, session_seconds: 0, imported_seconds: 0, games: [] }
         : statsTotals,
       stats_chart_save_via_picker: 'saved',
-      palettes_list: palettes,
+      palettes_list: [...palettes, ownPalette],
       palettes_active: {
         selected_id: null,
         palette: palettes.find((p) => p.id === PALETTES.default),
@@ -477,7 +485,7 @@ export function fixturesFor({
       assets_sgdb_previews_cancel: null,
       updates_check: 'up_to_date',
       cloud_user_games: games.slice(0, 8).map((g, i) => ({
-        id: `ug-${g.id.slice(-1)}`,
+        id: `ug-${g.id.slice(-2)}`,
         display_name: g.name,
         game_id: `cg-${i}`,
         sgdb_id: g.sgdb_id,
@@ -501,7 +509,7 @@ export function fixturesFor({
         [],
       ),
       cloud_game_mapping: perGame(
-        (g) => (cloud && g !== games[8] ? { user_game_id: `ug-${g.id.slice(-1)}` } : null),
+        (g) => (cloud && g !== games[8] ? { user_game_id: `ug-${g.id.slice(-2)}` } : null),
         null,
       ),
       cloud_snapshots: perGame(

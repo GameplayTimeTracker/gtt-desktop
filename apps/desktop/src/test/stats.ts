@@ -5,12 +5,14 @@ import { commands, ok } from './core'
 
 export const HOUR = 3_600_000
 
-/** The days of a range grouped as the core does: one bucket each, or weeks that start on `weekStart`. */
+/** The days of a range grouped as the core does: one bucket each, weeks that start on `weekStart`, or months. */
 function buckets(from: string, to: string, unit: StatsUnit, weekStart: WeekStart): string[][] {
   const all: string[][] = []
   for (const date of eachDay({ from, to })) {
     const current = all.at(-1)
-    if (unit === 'week' && current !== undefined && !isWeekStartDay(date, weekStart)) {
+    const starts =
+      unit === 'day' || (unit === 'week' ? isWeekStartDay(date, weekStart) : date.endsWith('-01'))
+    if (current !== undefined && !starts) {
       current.push(date)
     } else all.push([date])
   }
@@ -18,7 +20,7 @@ function buckets(from: string, to: string, unit: StatsUnit, weekStart: WeekStart
 }
 
 /**
- * What `stats_playtime` returns for one game: a bucket for each day or week from `from` to `to`, with `played` ms on
+ * What `stats_playtime` returns for one game: a bucket for each day, week or month from `from` to `to`, with `played` ms on
  * the dates it names.
  */
 export function playtimeStats(

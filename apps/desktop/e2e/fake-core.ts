@@ -59,7 +59,7 @@ export function installFakeCore(fx: FakeCore): void {
       // Not every game on every day: which one leads depends on the date.
       for (let i = 0; i < ids.length && left > 0; i++) {
         const place = (i * (1 + (roll % 2)) + (roll % 3)) % ids.length
-        const share = i === ids.length - 1 ? left : Math.round(left * 0.55)
+        const share = i === ids.length - 1 ? left : Math.round(left * 0.4)
         bucket.ms[place]! += share
         left = share < 60_000 ? 0 : left - share
       }
