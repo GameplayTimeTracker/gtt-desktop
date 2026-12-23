@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetStores, startStores } from '../stores'
 import { commands, ok, resetCore } from '../test/core'

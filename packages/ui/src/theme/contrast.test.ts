@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { parseHexColor, type Rgba } from './color.ts'
 import { checkContrast, CONTRAST_PAIRS, contrastRatio } from './contrast.ts'

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { estimateTextWidth, niceAxis, xLabels } from './axis.ts'
 import type { ChartData } from './data.ts'

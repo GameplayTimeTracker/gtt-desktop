@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { DARK_THEME, TOKENS, type Theme, type TokenSpec } from '@gtt/ui/theme'
 import { expect, it } from 'vitest'
 import { readToken, withToken } from './tokenValues'

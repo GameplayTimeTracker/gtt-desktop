@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { backupConfig } from '../test/fixtures'
 import { buildPatch, mergeDraft, parseGlobs, sameDraft, toDraft } from './settings'

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { assetUrl, heroBackground, initialOf } from './assets'
 import { DEFAULT_HERO } from './assets/defaults/hero'

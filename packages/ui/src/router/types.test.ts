@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Type tests: vue-tsc (`pnpm --filter @gtt/ui typecheck`) checks the `@ts-expect-error` lines; vitest
 // runs the file so that the expectTypeOf calls also count as tests.
 import { describe, expectTypeOf, it } from 'vitest'

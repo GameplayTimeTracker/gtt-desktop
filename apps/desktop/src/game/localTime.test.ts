@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { useTimeZone } from '../test/timezone'
 import {
@@ -285,7 +286,12 @@ describe('resolveLocal in the webview zone (America/New_York, 2026)', () => {
   })
 })
 
-/** The offset of an IANA zone, from `Intl`. It follows the tz database of this Node, not the machine's zone. */
+const QUARTER = 15 * MINUTE
+
+/**
+ * The offset of an IANA zone, from `Intl`. It follows the tz database of this Node, not the machine's zone. It is
+ * read once for each quarter of an hour: `Intl` is slow, and the zones below change only on a full quarter.
+ */
 function zoneOffsetAt(timeZone: string): OffsetAt {
   const format = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -297,7 +303,8 @@ function zoneOffsetAt(timeZone: string): OffsetAt {
     minute: 'numeric',
     second: 'numeric',
   })
-  return (epochMs) => {
+  const known = new Map<number, number>()
+  const read = (epochMs: number): number => {
     const parts = Object.fromEntries(
       format.formatToParts(epochMs).map((part) => [part.type, Number(part.value)]),
     ) as Record<string, number>
@@ -310,6 +317,12 @@ function zoneOffsetAt(timeZone: string): OffsetAt {
       parts.second!,
     )
     return wall - Math.floor(epochMs / 1000) * 1000
+  }
+  return (epochMs) => {
+    const quarter = Math.floor(epochMs / QUARTER) * QUARTER
+    let offset = known.get(quarter)
+    if (offset === undefined) known.set(quarter, (offset = read(quarter)))
+    return offset
   }
 }
 
@@ -369,6 +382,7 @@ describe('resolveLocal against the real time zone database', () => {
     '%s around %s: %i minutes skipped, %i repeated',
     (zone, center, skipped, repeated) => {
       const result = compare(zone, center)
+      expect(result.wrong).toEqual([])
       expect(result.checked).toBe(4 * 24 * 60 + 1)
       expect(result.skipped).toBe(skipped)
       expect(result.repeated).toBe(repeated)

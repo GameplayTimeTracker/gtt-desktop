@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { ChartData } from './data.ts'
 import { SERIES_NAMES } from './palettes.ts'

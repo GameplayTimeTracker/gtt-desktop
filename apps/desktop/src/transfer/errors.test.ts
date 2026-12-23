@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { IpcError } from '../ipc'
 import { describeExportError, describeImportError, describeLegacyError } from './errors'

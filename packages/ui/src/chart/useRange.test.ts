@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { computed, nextTick, ref } from 'vue'
 import { describe, expect, it } from 'vitest'
 import type { WeekStart } from './dates.ts'
